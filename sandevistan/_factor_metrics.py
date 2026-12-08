@@ -1,0 +1,140 @@
+"""Reuse the same ordering of forward returns in wide single-GPU factor batches."""
+
+from dataclasses import dataclass
+
+import torch
+import triton
+from triton.experimental import gluon
+from triton.experimental.gluon import language as gl
+
+from .cross_triton import (
+    _average_rank_twice, _launch_rank_radix, _rank_add, _rank_bitonic_sort,
+    _scan_max, _scan_min, _sort_rank_row, _use_rank_radix,
+)
+from .eval import (
+    _PAIR_RANK_TILE_LIMIT, _RANK_TILE_LIMIT, _RANK_LOCK, _average_ranks,
+    _correlation, _daily_pearson, _rank_pair_moments, _spearman_radix_ranks,
+)
+
+
+@dataclass(frozen=True)
+class WideReturnOrder:
+    values: torch.Tensor
+    indices: torch.Tensor
+
+
+def prepare_wide_return_order(returns: torch.Tensor) -> WideReturnOrder:
+    values, indices = returns.masked_fill(~returns.isfinite(), torch.inf).sort(dim=-1)
+    return WideReturnOrder(values, indices.to(torch.int32) if returns.shape[-1] <= _RANK_TILE_LIMIT else indices)
+
+
+@gluon.jit
+def _paired_rank_twice(values, valid, cols, BLOCK: gl.constexpr):
+    # Keep ties in the sorted return order while removing assets that have a
+    # nonfinite factor. The compacted ordinal is only counted for valid pairs.
+    previous = gl.gather(values, gl.maximum(cols - 1, 0), axis=0)
+    following = gl.gather(values, gl.minimum(cols + 1, BLOCK - 1), axis=0)
+    eligible = valid.to(gl.int32)
+    ordinal = gl.associative_scan(eligible, 0, _rank_add)
+    lo = gl.associative_scan(gl.where((cols == 0) | (values != previous), ordinal - eligible + 1, 0), 0, _scan_max)
+    hi = gl.associative_scan(gl.where((cols == BLOCK - 1) | (values != following), ordinal, BLOCK),
+                             0, _scan_min, reverse=True)
+    return lo + hi
+
+
+@gluon.jit(noinline=True)
+def _ordered_pair_reduce(values, indices, ranks, N, count, BLOCK: gl.constexpr):
+    layout: gl.constexpr = gl.BlockedLayout([1], [32], [gl.num_warps()], [0])
+    cols = gl.arange(0, BLOCK, layout=layout)
+    y = gl.load(values + cols, cols < N, other=float("inf"))
+    original = gl.load(indices + cols, cols < N, other=0)
+    x_rank = gl.load(ranks + original, cols < N, other=0, volatile=True).to(gl.int32)
+    valid = x_rank != 0
+    y_rank = _paired_rank_twice(y, valid, cols, BLOCK)
+    cov, vx, vy = _rank_pair_moments(x_rank, y_rank, valid, count)
+    return _correlation(cov.to(gl.float64), vx.to(gl.float64), vy.to(gl.float64), count)
+
+
+@gluon.jit(
+    do_not_specialize=("rows", "N"),
+    do_not_specialize_on_alignment=("factor", "returns", "sorted_returns", "return_indices", "out"),
+)
+def _ordered_spearman_radix(factor, returns, sorted_returns, return_indices, out, rows: gl.int32, N: gl.int32,
+                            keys_buf, indices_buf, ranks_buf, BLOCK: gl.constexpr):
+    pid = gl.program_id(0)
+    keys_buf += pid * (2 * BLOCK)
+    indices_buf += pid * (2 * BLOCK)
+    ranks_buf += pid * (2 * BLOCK)
+    for day in range(pid, rows, gl.num_programs(0)):
+        offset = day.to(gl.int64) * N
+        count = _spearman_radix_ranks(factor + offset, returns + offset, N,
+                                      ranks_buf, keys_buf, indices_buf, BLOCK)
+        score = _ordered_pair_reduce(sorted_returns + offset, return_indices + offset, ranks_buf, N, count, BLOCK)
+        gl.store(out + day, score)
+        gl.thread_barrier()
+
+
+@gluon.jit(
+    do_not_specialize=("N",),
+    do_not_specialize_on_alignment=("factor", "returns", "sorted_returns", "return_indices", "out"),
+)
+def _ordered_spearman_bitonic(factor, returns, sorted_returns, return_indices, out, N: gl.int32, LOG: gl.constexpr):
+    BLOCK: gl.constexpr = 2**LOG
+    layout: gl.constexpr = gl.BlockedLayout([4], [32], [gl.num_warps()], [0])
+    day = gl.program_id(0).to(gl.int64)
+    cols = gl.arange(0, BLOCK, layout=layout)
+    offset = day * N
+    x = gl.load(factor + offset + cols, cols < N, other=float("nan"))
+    y = gl.load(returns + offset + cols, cols < N, other=float("nan"))
+    valid = (gl.abs(x) < float("inf")) & (gl.abs(y) < float("inf"))
+    count = gl.sum(valid.to(gl.int32), 0)
+
+    keys, original = _sort_rank_row(x, valid, cols, LOG)
+    ranks = gl.where(cols < count, _average_rank_twice(keys, cols, BLOCK), 0)
+    inverse = _rank_bitonic_sort((original.to(gl.uint32) << 15) | ranks.to(gl.uint32), cols, LOG)
+    restored = gl.allocate_shared_memory(
+        gl.int16, (BLOCK,), gl.SwizzledSharedLayout(1, 1, 1, [0]), (inverse & 0x7fff).to(gl.int16),
+    )
+    y = gl.load(sorted_returns + offset + cols, cols < N, other=float("inf"))
+    original = gl.load(return_indices + offset + cols, cols < N, other=0)
+    x_rank = gl.gather(restored.load(layout), original, axis=0).to(gl.int32)
+    valid = (cols < N) & (x_rank != 0)
+    y_rank = _paired_rank_twice(y, valid, cols, BLOCK)
+    cov, vx, vy = _rank_pair_moments(x_rank, y_rank, valid, count)
+    gl.store(out + day, _correlation(cov.to(gl.float64), vx.to(gl.float64), vy.to(gl.float64), count))
+
+
+def _ultrawide_pairwise(factor, returns, out, order):
+    _, t, n = factor.shape
+    edge = torch.ones((1, 1), dtype=torch.bool, device=factor.device)
+    row_tile = max(1, (1024 * 1024) // n)
+    for start in range(0, t, row_tile):
+        stop = start + row_tile
+        rows = factor[0, start:stop]
+        values, indices = order.values[start:stop], order.indices[start:stop]
+        valid = rows.isfinite() & returns[start:stop].isfinite()
+        eligible = valid.gather(-1, indices)
+        ordinal = eligible.cumsum(-1, dtype=torch.int32)
+        breaks = values[:, 1:] != values[:, :-1]
+        edges = edge.expand(len(rows), 1)
+        left = torch.where(torch.cat((edges, breaks), dim=-1), ordinal - eligible.int() + 1, 0).cummax(-1).values
+        right = torch.where(torch.cat((breaks, edges), dim=-1), ordinal, n).flip((-1,)).cummin(-1).values.flip((-1,))
+        yrank = ((left + right).float() * .5).masked_fill_(~eligible, torch.nan)
+        yrank = torch.empty_like(yrank).scatter_(-1, indices, yrank)
+        xrank = _average_ranks(rows.masked_fill(~valid, torch.inf))
+        _daily_pearson(xrank.unsqueeze(0), yrank, out[:, start:stop])
+
+
+def daily_wide_factor_spearman(factor, returns, out, order):
+    """Match the existing paired average ranks using a previously sorted return panel."""
+    _, t, n = factor.shape
+    if not _PAIR_RANK_TILE_LIMIT < n <= _RANK_TILE_LIMIT:
+        _ultrawide_pairwise(factor, returns, out, order)
+        return
+    if _use_rank_radix(factor.device, n, t, spearman=True):
+        _launch_rank_radix(_ordered_spearman_radix, factor, t, triton.next_power_of_2(n),
+                           returns, order.values, order.indices, out, t, n, spearman=True, num_warps=8)
+    else:
+        with _RANK_LOCK, torch.cuda.device(factor.device):
+            _ordered_spearman_bitonic[(t,)](factor, returns, order.values, order.indices, out, n,
+                                            LOG=(n - 1).bit_length(), num_warps=16, enable_fp_fusion=False)
