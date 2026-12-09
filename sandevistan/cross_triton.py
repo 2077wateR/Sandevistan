@@ -23,13 +23,6 @@ _RANK_RADIX_MIN_WIDTH = 1025
 _RANK_RADIX_WORKSPACE_LIMIT = 32 * 1024**2
 _RANK_RADIX_LOCK = Lock()
 _RANK_RADIX_WORKSPACES = {}
-# Minimum (width, rows) with measured gains, keyed by GPU and rank operation.
-_RANK_RADIX_CROSSOVERS = {
-    ("NVIDIA A100-SXM4-40GB", False): (4096, 256),
-    ("NVIDIA A100-SXM4-40GB", True): (4097, 256),
-    ("NVIDIA GeForce RTX 4060 Laptop GPU", False): (4097, 64),
-    ("NVIDIA GeForce RTX 4060 Laptop GPU", True): (4097, 64),
-}
 
 
 @triton.jit
@@ -510,18 +503,17 @@ def _use_rank_radix(device, width, rows, *, spearman=False):
     algo = getenv("SANDEVISTAN_RANK_ALGO", "auto")
     if algo == "bitonic":
         return False
-    if algo == "auto":
-        crossover = _RANK_RADIX_CROSSOVERS.get((torch.cuda.get_device_name(device), spearman))
-        if crossover is None or width < crossover[0] or rows < crossover[1]:
-            return False
-    elif algo == "radix":
-        if torch.cuda.get_device_capability(device)[0] < 7:
-            return False
-    else:
+    if algo not in ("auto", "radix"):
         raise ValueError("SANDEVISTAN_RANK_ALGO must be auto, radix or bitonic")
     with torch.cuda.device(device):
-        # Graph replays can outlive and race ordinary launches that use the cache.
-        return not torch.cuda.is_current_stream_capturing()
+        # Captured graphs can outlive the workspace's cross-stream fences.
+        if torch.cuda.is_current_stream_capturing():
+            return False
+        if algo == "radix":
+            return torch.cuda.get_device_capability(device) >= (8, 0)
+        from ._autotune import prefer_radix
+
+        return prefer_radix(device, width, rows, spearman=spearman)
 
 
 def _launch_rank_radix(kernel, x, rows, block, *args, spearman=False, num_warps=16, **meta):

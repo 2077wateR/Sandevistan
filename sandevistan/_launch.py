@@ -1,22 +1,36 @@
-"""Static launch profiles. Shape changes only affect the number of blocks."""
+"""Select stable launch geometries from CUDA resources and the device profile."""
 
 from functools import lru_cache
 
-import torch
+from ._autotune import cached_profile
+from ._device_model import device_profile
 
 
-@lru_cache(maxsize=None)
+@lru_cache(maxsize=32)
+def _analytical(profile):
+    # One warp is sufficient for a 128-column online tile when several lane
+    # values fit in registers. Use a second warp when that estimate does not fit.
+    # The sm_86 FP64 path uses the verified two-warp geometry.
+    online64 = 1 if profile.arch != (8, 6) and profile.resident_blocks(1, 96) >= 12 else 2
+    online32 = 1 if profile.resident_blocks(1, 64) >= 12 else 2
+    return 128, 4, online64, online32
+
+
 def _profile(device):
-    props = torch.cuda.get_device_properties(device)
-    # (base online width, ordinary warps, online FP64 warps, online FP32 warps).
-    # On lower-SM Ada GPUs, warp-local reductions leave more room for CTAs.
-    if (props.major, props.minor) == (8, 9) and props.multi_processor_count <= 48:
-        return 128, 4, 1, 1
-    if props.major >= 9 and props.multi_processor_count >= 80:
-        return 256, 4, 2, 4
-    if props.major >= 8:
-        return 128, 4, 2, 4
-    return 128, 4, 2, 2
+    width, normal, online64, online32 = _analytical(device_profile(device))
+    tune = cached_profile(device).get("launch", {})
+    if not isinstance(tune, dict) or tune.get("width") not in (128, 256):
+        return width, normal, online64, online32
+    selected = tune.get("selected")
+
+    def calibrated(name, default, choices):
+        record = selected.get(name) if isinstance(selected, dict) else None
+        if isinstance(record, dict) and record.get("spills") == 0 and record.get("warps") in choices:
+            return record["warps"]
+        return default
+
+    return (tune["width"], calibrated("normal", normal, (4, 8)),
+            calibrated("float64", online64, (1, 2, 4)), calibrated("float32", online32, (1, 2, 4)))
 
 
 def online_width(device, width, stage):
@@ -28,8 +42,7 @@ def launch_warps(device, width, stage, *, online=False):
     preferred, normal, online64, online32 = _profile(device)
     if not online:
         if width >= 1024 and not stage.lowered.is_stateful and stage.lowered.compute_dtype == "float64":
-            # Reduce elements per thread so wide FP64 kernels can keep their
-            # intermediate values in registers without another stage store.
+            # Wide FP64 pointwise kernels need fewer elements per thread.
             return max(normal, 8)
         return normal
     requested = online64 if stage.lowered.compute_dtype == "float64" else online32

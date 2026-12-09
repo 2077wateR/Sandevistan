@@ -241,9 +241,11 @@ def test_neutralize_fp32_matches_fp64_at_ridge_floor_on_collinear_rows():
     x[5, 6:] = torch.nan  # Insufficient observations after including the intercept.
     x[7, ::11] = -torch.inf
 
-    previous = torch.backends.cuda.matmul.fp32_precision
+    matmul = torch.backends.cuda.matmul
+    precision_attr = "fp32_precision" if hasattr(matmul, "fp32_precision") else "allow_tf32"
+    previous = getattr(matmul, precision_attr)
     result = cross_triton.neutralize(x, exposures, 0.0, True, compute_dtype="float32")
-    assert torch.backends.cuda.matmul.fp32_precision == previous
+    assert getattr(matmul, precision_attr) == previous
     reference = cross_triton.neutralize(x, exposures, 1e-5, True)
     assert result.isfinite().sum() == reference.isfinite().sum()
     torch.testing.assert_close(result, reference, atol=1e-3, rtol=0, equal_nan=True)

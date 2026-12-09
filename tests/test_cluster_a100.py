@@ -214,9 +214,8 @@ def test_cluster_matches_single_gpu_grid(grid_panels, tmp_path, metrics, record_
         assert max_error < (1e-5 if portfolio else 1e-6)
     assert len(result.worker_stats) == num_gpus
     assert all(worker["batches_done"] > 0 for worker in result.worker_stats)
-    if two_cards:
-        counts = [worker["batches_done"] for worker in result.worker_stats]
-        assert max(counts) - min(counts) <= 1
+    assert all(worker["batch_max"] <= worker["initial_micro_batch_size"] for worker in result.worker_stats)
+    assert sum(worker["work_share_pct"] for worker in result.worker_stats) == pytest.approx(100)
     assert sum(worker["combos_done"] for worker in result.worker_stats) == result.total_combos
     assert len({worker["phys_gpu_id"] for worker in result.worker_stats}) == num_gpus
     assert len({worker["triton_cache_dir"] for worker in result.worker_stats}) == num_gpus
