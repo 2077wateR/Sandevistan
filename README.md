@@ -48,28 +48,10 @@
 
 **Sandevistan** 是为中高频与日频量化研究打造的 **GPU 惰性因子计算图编译与向量化回测引擎**。接上你自己的 CSV / Parquet 行情数据，像写 NumPy / Pandas 一样写表达式，其余超频工作全部交给底层义体：
 
-<table>
-<tr>
-<td width="50%">
-<img src="https://api.iconify.design/lucide/cpu.svg?color=%2300c8d7&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>惰性计算图 + Triton 算子融合</strong><br />
-自动公共子表达式消除（CSE）、图切分与动态 Triton / Gluon 核生成，<strong>零 C++ / NVCC 编译依赖</strong>，编译产物跨尺寸直接复用。
-</td>
-<td width="50%">
-<img src="https://api.iconify.design/lucide/gauge.svg?color=%23ff003c&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>在线归约 + 显存精准控盘</strong><br />
-大规模参数网格直接在线归约 Pearson IC，不物化巨型三维中间张量；<strong>8 GB 笔记本 GPU</strong> 也能零 OOM 跑穿全市场。
-</td>
-</tr>
-<tr>
-<td width="50%">
-<img src="https://api.iconify.design/lucide/database.svg?color=%23eab308&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>一行接入自有行情 + 原生降频</strong><br />
-<code>sdv.load()</code> 原生支持 CSV / Parquet 目录自动对齐、日期剪枝、多周期并行降频与 mmap 秒级二次缓存。
-</td>
-<td width="50%">
-<img src="https://api.iconify.design/lucide/server.svg?color=%2300c8d7&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>跨因子复用 + 多卡无缝扩展</strong><br />
-批量评估数百上千因子自动共享公共阶段（逐比特 <strong>0.0</strong> 误差）；通过 Ray Core 无缝扩展多卡（无需 NVLink）。
-</td>
-</tr>
-</table>
+- <img src="https://api.iconify.design/lucide/cpu.svg?color=%2300c8d7&width=18&height=18" width="18" height="18" align="absmiddle" /> **惰性计算图 + Triton 算子融合**：自动公共子表达式消除（CSE）、图切分与动态 Triton / Gluon 核生成，**零 C++ / NVCC 编译依赖**，编译产物跨尺寸直接复用。
+- <img src="https://api.iconify.design/lucide/gauge.svg?color=%23ff003c&width=18&height=18" width="18" height="18" align="absmiddle" /> **在线归约 + 显存精准控盘**：大规模参数网格直接在线归约 Pearson IC，不物化巨型三维中间张量；**8 GB 笔记本 GPU** 也能零 OOM 跑穿全市场。
+- <img src="https://api.iconify.design/lucide/database.svg?color=%23eab308&width=18&height=18" width="18" height="18" align="absmiddle" /> **一行接入自有行情 + 原生降频**：**sdv.load()** 原生支持 CSV / Parquet 目录自动对齐、日期剪枝、多周期并行降频与 mmap 秒级二次缓存。
+- <img src="https://api.iconify.design/lucide/server.svg?color=%2300c8d7&width=18&height=18" width="18" height="18" align="absmiddle" /> **跨因子复用 + 多卡无缝扩展**：批量评估数百上千因子自动共享公共阶段（逐比特 **0.0** 误差）；通过 Ray Core 无缝扩展多卡（无需 NVLink）。
 
 <p align="center">
   <picture>
@@ -111,7 +93,7 @@
 
 > [!NOTE]
 > **为什么要求 Triton ≥ 3.6？**  
-> 宽截面片上排序核（`cs_rank` / Spearman）使用 Triton 3.6+ Gluon 接口（如 `num_warps`），在 Triton 3.4 环境下会触发属性缺失。如果你的机器是旧版 Triton / PyTorch，欢迎在 Issue 反馈以便我们评估兼容回退路径。
+> 宽截面片上排序核（cs_rank / Spearman）使用 Triton 3.6+ Gluon 接口（如 num_warps），在 Triton 3.4 环境下会触发属性缺失。如果你的机器是旧版 Triton / PyTorch，欢迎在 Issue 反馈以便我们评估兼容回退路径。
 
 ```bash
 git clone https://github.com/2077wateR/Sandevistan.git
@@ -139,12 +121,12 @@ Sandevistan 原生面向用户本地的 **CSV / Parquet 行情数据**，无需�
 
 ### 你的数据长什么样都能直接接？
 
-- **路径形式全兼容**：单个 Parquet / CSV 文件、目录（自动递归扫描，按日期文件名如 2024-01-02.parquet 或 20240102.parquet 自动剪枝）、通配符（如 `my_data/*.parquet`）或路径列表。
+- **路径形式全兼容**：单个 Parquet / CSV 文件、目录（自动递归扫描，按日期文件名如 2024-01-02.parquet 或 20240102.parquet 自动剪枝）、通配符（如 my_data/*.parquet）或路径列表。
 - **长表结构极简**：只需包含 **时间列**、**标的代码列** 和 **量价字段**（open / high / low / close / volume / amount）：
-  - 时间列默认自动识别 `trade_time`、`datetime`、`timestamp`、`date` 中的首个匹配列；
-  - 成交量列自动兼容 `vol` → `volume`；
+  - 时间列默认自动识别 **trade_time**、**datetime**、**timestamp**、**date** 中的首个匹配列；
+  - 成交量列自动兼容 **vol → volume**；
   - 按单标的分文件存放的 CSV 若缺少代码列，自动取**文件名**作为标的代码；
-  - 任意自定义列名，通过 `column_map={"你的列名": "标准名"}` 一行映射即可。
+  - 任意自定义列名，通过 **column_map={"你的列名": "标准名"}** 一行映射即可。
 
 ### 场景 1：接入自有行情 → 写因子 → 一行 GPU 回测
 
@@ -185,9 +167,9 @@ report.show()                         # 控制台打印中英双语绩效表（�
 nav_df = report.to_dataframe()        # 导出 pandas DataFrame（net_return / turnover / nav / cum_pnl）
 ```
 
-### 场景 2：在自有数据上扫大规模参数网格（`sdv.grid_search`）
+### 场景 2：在自有数据上扫大规模参数网格（sdv.grid_search）
 
-用 `sdv.param("参数名")` 声明待扫参数，交给 `sdv.grid_search` 自动完成显存分块控盘与在线 IC 融合：
+用 **sdv.param("参数名")** 声明待扫参数，交给 **sdv.grid_search()** 自动完成显存分块控盘与在线 IC 融合：
 
 ```python
 import itertools
@@ -276,61 +258,61 @@ cluster_zoo = sdv.cluster_eval_factors(
 <a id="api-reference"></a>
 ## <img src="https://api.iconify.design/lucide/book-open.svg?color=%2300c8d7&width=22&height=22" width="22" height="22" align="absmiddle" /> 05 · 常用函数、模式与默认参数速查
 
-### 1. 数据接入：`sdv.load(...)` → `MarketData`
+### 1. 数据接入：sdv.load(...) → MarketData
 
-返回 `MarketData` 对象，可直接访问 `data.dates`、`data.codes`、`data.close`（或 `data["字段名"]`）、`data.fwd_ret`、`data.tradable_mask`、`data.annual_periods`。
+返回 **MarketData** 对象，可直接访问 data.dates、data.codes、data.close（或 data["字段名"]）、data.fwd_ret、data.tradable_mask、data.annual_periods。
 
 | 参数 | 默认值 | 可选模式 / 说明 |
 | :--- | :--- | :--- |
-| `sources` | *(必填)* | 单个 CSV / Parquet 文件、目录路径（递归扫描）、glob 通配符或路径列表 |
-| `fields` | `("open", "high", "low", "close", "volume", "amount")` | 需要加载的数值字段；缺失字段自动跳过，标签价格与成交量会自动内部读取 |
-| `date_col` | `None` | 时间列名；None 时自动探测 trade_time / datetime / timestamp / date |
-| `code_col` | `"code"` | 标的代码列名；单标的 CSV 缺此列时自动用文件名作为代码 |
-| `column_map` | `None` | 源列名 → 标准名映射字典，如 `{"ts": "date", "vol": "volume"}`；为 None 时自动兼容 vol |
-| `freq` | `None` | 目标降频周期，如 `"5m"` / `"15m"` / `"60m"` / `"1d"`；None 保留原始频率 |
-| `session` | `"calendar"` | 降频分箱模式：**calendar**（自然时间分箱）或 **cn_a**（A 股上午/下午交易时段精确分箱） |
-| `agg_map` | `None` | 降频自定义聚合规则，可选 first / max / min / last / sum / mean |
-| `start_date` / `end_date` | `None` | 闭区间起止日期字符串（如 `"2023-01-01"`），支持文件级日期剪枝 |
-| `fwd_horizon` | `1` | 未来收益标签跨度（Bar 数） |
-| `price_mode` | `"close_to_close"` | 收益口径：**close_to_close**（收盘到收盘）或 **next_open_to_open**（次日开盘到开盘） |
-| `cache_dir` | `".sdv_cache"` | mmap 缓存目录（命中时零 polars 秒开）；设为 None 关闭缓存 |
-| `device` | `"cuda"` | 目标设备，如 `"cuda"`、`"cuda:0"` 或 `"cpu"` |
+| **sources** | *(必填)* | 单个 CSV / Parquet 文件、目录路径（递归扫描）、glob 通配符或路径列表 |
+| **fields** | ("open", "high", "low", "close", "volume", "amount") | 需要加载的数值字段；缺失字段自动跳过，标签价格与成交量会自动内部读取 |
+| **date_col** | None | 时间列名；None 时自动探测 trade_time / datetime / timestamp / date |
+| **code_col** | "code" | 标的代码列名；单标的 CSV 缺此列时自动用文件名作为代码 |
+| **column_map** | None | 源列名 → 标准名映射字典，如 {"ts": "date", "vol": "volume"}；为 None 时自动兼容 vol |
+| **freq** | None | 目标降频周期，如 "5m" / "15m" / "60m" / "1d"；None 保留原始频率 |
+| **session** | "calendar" | 降频分箱模式：**calendar**（自然时间分箱）或 **cn_a**（A 股上午/下午交易时段精确分箱） |
+| **agg_map** | None | 降频自定义聚合规则，可选 first / max / min / last / sum / mean |
+| **start_date / end_date** | None | 闭区间起止日期字符串（如 "2023-01-01"），支持文件级日期剪枝 |
+| **fwd_horizon** | 1 | 未来收益标签跨度（Bar 数） |
+| **price_mode** | "close_to_close" | 收益口径：**close_to_close**（收盘到收盘）或 **next_open_to_open**（次日开盘到开盘） |
+| **cache_dir** | ".sdv_cache" | mmap 缓存目录（命中时零 polars 秒开）；设为 None 关闭缓存 |
+| **device** | "cuda" | 目标设备，如 "cuda"、"cuda:0" 或 "cpu" |
 
 ---
 
-### 2. 回测与组合配置：`sdv.quick_backtest(...)` / `sdv.PortfolioConfig`
+### 2. 回测与组合配置：sdv.quick_backtest(...) / sdv.PortfolioConfig
 
-#### `sdv.quick_backtest(signal, data, ...)` → `StrategyReport`
+#### sdv.quick_backtest(signal, data, ...) → StrategyReport
 
 | 参数 | 默认值 | 可选模式 / 说明 |
 | :--- | :--- | :--- |
-| `signal` | *(必填)* | 惰性 Expr、CUDA Tensor 或 NumPy 数组，形状 [T, N] |
-| `data` | *(必填)* | `sdv.load()` 返回的 MarketData |
-| `start` / `end` | `None` | 回测起止日期；start 为 None 时自动按 lookback 跳过预热期并从首个有效截面开仓 |
-| `mode` | `"top_k"` | 组合构建模式：<br>• **top_k**：等权做多得分最高的前 `top_k` 只（或前 `top_pct` 比例）<br>• **quantiles**：等分 `quantiles` 组并额外输出多空对冲 Q_top − Q_01<br>• **long_short**：按 `quantiles` 仅输出多空组合 |
-| `top_k` | `30` | top_k 模式下的持股数量（传入 `top_pct` 时会被替代） |
-| `top_pct` | `None` | top_k 模式下的头部选股比例，范围 (0, 1]（如 0.1 表示前 10%） |
-| `quantiles` | `10` | quantiles / long_short 模式下的分层组数（≥ 2） |
-| `rebalance_every` | `1` | 调仓周期（每 k 根 Bar 调仓一次）；停牌期间自动锁仓不强行换手 |
-| `fee_rate` | `0.001` | 单边换手费率（0.001 即千分之一） |
-| `annual_periods` | `None` | 年化周期数；None 自动继承 `data.annual_periods`（日线默认 252） |
-| `split_half` | `True` | 自动在报表中附带「前半段 / 后半段」样本稳定性拆解 |
-| `slices` | `None` | 自定义统计切片，如 `{"2024": ("2024-01-01", "2024-12-31")}` |
-| `compute_dtype` | `"float32"` | 执行精度：**float32**（极速）或 **float64**（高精度） |
+| **signal** | *(必填)* | 惰性 Expr、CUDA Tensor 或 NumPy 数组，形状 [T, N] |
+| **data** | *(必填)* | sdv.load() 返回的 MarketData |
+| **start / end** | None | 回测起止日期；start 为 None 时自动按 lookback 跳过预热期并从首个有效截面开仓 |
+| **mode** | "top_k" | 组合构建模式：<br>• **top_k**：等权做多得分最高的前 top_k 只（或前 top_pct 比例）<br>• **quantiles**：等分 quantiles 组并额外输出多空对冲 Q_top − Q_01<br>• **long_short**：按 quantiles 仅输出多空组合 |
+| **top_k** | 30 | top_k 模式下的持股数量（传入 top_pct 时会被替代） |
+| **top_pct** | None | top_k 模式下的头部选股比例，范围 (0, 1]（如 0.1 表示前 10%） |
+| **quantiles** | 10 | quantiles / long_short 模式下的分层组数（≥ 2） |
+| **rebalance_every** | 1 | 调仓周期（每 k 根 Bar 调仓一次）；停牌期间自动锁仓不强行换手 |
+| **fee_rate** | 0.001 | 单边换手费率（0.001 即千分之一） |
+| **annual_periods** | None | 年化周期数；None 自动继承 data.annual_periods（日线默认 252） |
+| **split_half** | True | 自动在报表中附带「前半段 / 后半段」样本稳定性拆解 |
+| **slices** | None | 自定义统计切片，如 {"2024": ("2024-01-01", "2024-12-31")} |
+| **compute_dtype** | "float32" | 执行精度：**float32**（极速）或 **float64**（高精度） |
 
-> 报表对象 `StrategyReport` 提供 `report.show(digits=2)`、`report.to_dataframe()` 与 `report.metrics`（含 annual_return / annual_vol / sharpe / max_drawdown / calmar / avg_turnover / win_rate）。
+> 报表对象 **StrategyReport** 提供 **report.show(digits=2)**、**report.to_dataframe()** 与 **report.metrics**（含 annual_return / annual_vol / sharpe / max_drawdown / calmar / avg_turnover / win_rate）。
 
-#### 底层组合配置 `sdv.PortfolioConfig(...)`（供 `grid_search` / `eval_factors` / `backtest` 共用）
+#### 底层组合配置 sdv.PortfolioConfig(...)（供 grid_search / eval_factors / backtest 共用）
 
 | 参数 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `mode` | `"quantiles"` | 可选 quantiles / long_short / top_k |
-| `quantiles` | `5` | 分层组数（≥ 2） |
-| `top_k` / `top_pct` | `None` / `None` | 仅在 top_k 模式下二选一使用 |
-| `rebalance_every` | `1` | 调仓间隔 Bar 数 |
-| `fee_rate` | `0.001` | 换手交易费率 |
-| `annual_periods` | `252` | 年化周期基数 |
-| `return_mode` | `"daily"` | 收益记录模式：**daily**（逐 Bar 盯市）或 **rebalance**（调仓期口径） |
+| **mode** | "quantiles" | 可选 **quantiles** / **long_short** / **top_k** |
+| **quantiles** | 5 | 分层组数（≥ 2） |
+| **top_k / top_pct** | None / None | 仅在 top_k 模式下二选一使用 |
+| **rebalance_every** | 1 | 调仓间隔 Bar 数 |
+| **fee_rate** | 0.001 | 换手交易费率 |
+| **annual_periods** | 252 | 年化周期基数 |
+| **return_mode** | "daily" | 收益记录模式：**daily**（逐 Bar 盯市）或 **rebalance**（调仓期口径） |
 
 ---
 
@@ -338,28 +320,28 @@ cluster_zoo = sdv.cluster_eval_factors(
 
 | 函数 / 配置类 | 常用参数与默认值 | 模式与关键行为说明 |
 | :--- | :--- | :--- |
-| `sdv.compute` | `(exprs, *, config=None, use_cuda_graph=None)` | 编译并计算单个或多个表达式，返回 float32 CUDA Tensor；`use_cuda_graph=True` 开启静态形状 Graph 回放 |
-| `sdv.CompileConfig` | `compute_dtype="float64"`, `block_n=128`, `pointwise_block=1024`, `fuse_epilogues=True`, `fuse_online_ic="auto"`, `use_cuda_graph=False`, `locality_first=True`, `reuse_param_subgraphs=True` | 精细控制融合精度、在线 IC 触发策略、局部性显存调度与参数子图复用；大规模探索推荐 float32 |
-| `sdv.grid_search` | `(expr, params, forward_returns, *, metrics=("ic",), slices=None, param_chunk_size="auto", config=None, warmup_bars=None, fuse_online_ic=None, portfolio_config=None, tradable_mask=None)` | `metrics` 支持任意组合：ic / rank_ic / portfolio / long_short / top_k；auto 分块根据空闲显存与 SM 数自动决策，纯 Pearson IC 压力下自动启用在线融合避免 OOM |
-| `sdv.eval_factors` | `(factors, forward_returns, *, data=None, metrics=("ic", "rank_ic"), slices=None, warmup_bars=None, config=None, portfolio_config=None, tradable_mask=None, reuse_factor_stages="auto", cache_vram_mb=None)` | 批量评估命名因子字典；`reuse_factor_stages="auto"` 自动开启跨因子公共阶段 CSE 与共享收益排序 |
-| `sdv.cs_ic` | `(x, fwd_ret, method="spearman")` | 独立计算逐截面 IC；`method` 可选 **spearman**（默认）或 **pearson** |
-| `sdv.combine_factors` | `(factors, fwd_ret=None, *, method="icir", win=60, lag=1, shrinkage=0.1, min_periods=None)` | 多因子合成，严格滞后防未来函数；`method` 支持 **equal**（等权）、**ic**（滚动 IC）、**icir**（默认）、**max_icir**（带收缩协方差最优 ICIR 权重） |
+| **sdv.compute** | (exprs, *, config=None, use_cuda_graph=None) | 编译并计算单个或多个表达式，返回 float32 CUDA Tensor；use_cuda_graph=True 开启静态形状 Graph 回放 |
+| **sdv.CompileConfig** | compute_dtype="float64", block_n=128, pointwise_block=1024, fuse_epilogues=True, fuse_online_ic="auto", use_cuda_graph=False, locality_first=True, reuse_param_subgraphs=True | 精细控制融合精度、在线 IC 触发策略、局部性显存调度与参数子图复用；大规模探索推荐 float32 |
+| **sdv.grid_search** | (expr, params, forward_returns, *, metrics=("ic",), slices=None, param_chunk_size="auto", config=None, warmup_bars=None, fuse_online_ic=None, portfolio_config=None, tradable_mask=None) | metrics 支持任意组合：ic / rank_ic / portfolio / long_short / top_k；auto 分块根据空闲显存与 SM 数自动决策，纯 Pearson IC 压力下自动启用在线融合避免 OOM |
+| **sdv.eval_factors** | (factors, forward_returns, *, data=None, metrics=("ic", "rank_ic"), slices=None, warmup_bars=None, config=None, portfolio_config=None, tradable_mask=None, reuse_factor_stages="auto", cache_vram_mb=None) | 批量评估命名因子字典；reuse_factor_stages="auto" 自动开启跨因子公共阶段 CSE 与共享收益排序 |
+| **sdv.cs_ic** | (x, fwd_ret, method="spearman") | 独立计算逐截面 IC；method 可选 **spearman**（默认）或 **pearson** |
+| **sdv.combine_factors** | (factors, fwd_ret=None, *, method="icir", win=60, lag=1, shrinkage=0.1, min_periods=None) | 多因子合成，严格滞后防未来函数；method 支持 **equal**（等权）、**ic**（滚动 IC）、**icir**（默认）、**max_icir**（带收缩协方差最优 ICIR 权重） |
 
 ---
 
-### 4. 多卡分布式调度：`sdv.cluster_grid_search` & `sdv.cluster_eval_factors`
+### 4. 多卡分布式调度：sdv.cluster_grid_search & sdv.cluster_eval_factors
 
 | 参数 | 默认值 | 可选模式 / 说明 |
 | :--- | :--- | :--- |
-| `data_source` | *(必填)* | CSV / Parquet 文件或目录路径（配合 `load_kwargs`），或内存面板字典 |
-| `load_kwargs` | `None` | 透传给 `sdv.load` 的参数字典（如 `{"freq": "1d", "start_date": "2020-01-01"}`） |
-| `num_gpus` | `2` | 参与计算的 GPU 数量（Ray 自动为每张卡起独立 Actor 与编译缓存，无需 NVLink） |
-| `metrics` | `("ic",)` | 与 `grid_search` 一致（ic / rank_ic / portfolio / long_short / top_k） |
-| `micro_batch_size` | `None` | 单次派发微批大小；None 时按各卡显存与算力自动决策 |
-| `scheduling` | `"guided"` | 仅 `cluster_grid_search`：**guided**（WGSS 动态引导派块，消除快慢卡/异构显存木桶效应）或 **static** |
-| `reuse_factor_stages` | `True` | 仅 `cluster_eval_factors`：开启每卡独立的跨因子 Stage 复用缓存 |
-| `out_memmap_path` | `None` | 指定 .npy 路径将超大网格汇总流式落盘（支持 mmap 零拷贝读取） |
-| `placement` | `"auto"` | Ray 调度策略，默认 auto（本地无卡时自动跨节点调度） |
+| **data_source** | *(必填)* | CSV / Parquet 文件或目录路径（配合 load_kwargs），或内存面板字典 |
+| **load_kwargs** | None | 透传给 sdv.load 的参数字典（如 {"freq": "1d", "start_date": "2020-01-01"}） |
+| **num_gpus** | 2 | 参与计算的 GPU 数量（Ray 自动为每张卡起独立 Actor 与编译缓存，无需 NVLink） |
+| **metrics** | ("ic",) | 与 grid_search 一致（ic / rank_ic / portfolio / long_short / top_k） |
+| **micro_batch_size** | None | 单次派发微批大小；None 时按各卡显存与算力自动决策 |
+| **scheduling** | "guided" | 仅 cluster_grid_search：**guided**（WGSS 动态引导派块，消除快慢卡/异构显存木桶效应）或 **static** |
+| **reuse_factor_stages** | True | 仅 cluster_eval_factors：开启每卡独立的跨因子 Stage 复用缓存 |
+| **out_memmap_path** | None | 指定 .npy 路径将超大网格汇总流式落盘（支持 mmap 零拷贝读取） |
+| **placement** | "auto" | Ray 调度策略，默认 auto（本地无卡时自动跨节点调度） |
 
 ---
 
@@ -370,12 +352,12 @@ cluster_zoo = sdv.cluster_eval_factors(
 
 | 分类 | 可用算子 |
 | :--- | :--- |
-| **基础与逻辑** | `abs`, `exp`, `log`, `sqrt`, `power`, `signedpower`, `sign`, `maximum`, `minimum`, `where`, `eq`, `ne`, `gt`, `ge`, `lt`, `le`, `logical_and`, `logical_or`, `logical_not`, `ffill`, `cummax` |
-| **时间位移与有状态指标** | `delay`, `shift`, `diff`, `pct_change`, `ema`, `ewm_mean`, `ewm_std`, `ewm_var`, `rsi`, `macd`, `trange`, `atr`, `bbands`, `drawdown` |
-| **滚动窗口算子** | `rolling_sum`, `rolling_mean`, `rolling_std`, `rolling_prod`, `rolling_max`, `rolling_min`（Van Herk O(1)）, `rolling_corr`, `rolling_cov`（重锚定 O(1)）, `ts_rank`, `ts_argmax`, `ts_argmin`, `decay_linear` |
-| **宽截面算子** | `cs_rank`（支持 ties="first" / "average"）, `cs_demean`, `cs_zscore`, `cs_winsorize`, `cs_scale`, `cs_neutralize`（岭回归中性化） |
-| **多周期工具** | `build_timeframe_index`, `resample_ohlcv`, `resample_series`, `align_to_base`（mtf_mode="closed" / "live"） |
-| **内置因子库** | `sdv.ALPHA101`（全部 101 个 WorldQuant Alpha101 因子函数字典） |
+| **基础与逻辑** | abs, exp, log, sqrt, power, signedpower, sign, maximum, minimum, where, eq, ne, gt, ge, lt, le, logical_and, logical_or, logical_not, ffill, cummax |
+| **时间位移与有状态指标** | delay, shift, diff, pct_change, ema, ewm_mean, ewm_std, ewm_var, rsi, macd, trange, atr, bbands, drawdown |
+| **滚动窗口算子** | rolling_sum, rolling_mean, rolling_std, rolling_prod, rolling_max, rolling_min (Van Herk O(1)), rolling_corr, rolling_cov (重锚定 O(1)), ts_rank, ts_argmax, ts_argmin, decay_linear |
+| **宽截面算子** | cs_rank (支持 ties="first" / "average"), cs_demean, cs_zscore, cs_winsorize, cs_scale, cs_neutralize (岭回归中性化) |
+| **多周期工具** | build_timeframe_index, resample_ohlcv, resample_series, align_to_base (mtf_mode="closed" / "live") |
+| **内置因子库** | sdv.ALPHA101（全部 101 个 WorldQuant Alpha101 因子函数字典） |
 
 </details>
 
@@ -393,26 +375,17 @@ cluster_zoo = sdv.cluster_eval_factors(
 > [!TIP]
 > 义体装上去才知道哪根线会过载。欢迎把你自己的真实行情、奇葩因子和手头显卡丢进来猛操一顿，把所有 Bug 和优化灵感砸进 **Issues / PRs**！
 
-<table>
-<tr>
-<td width="50%" valign="top">
-<img src="https://api.iconify.design/lucide/bug.svg?color=%23ff003c&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>最欢迎的 Bug 反馈</strong>
-<ul>
-  <li><strong>数值对账偏差</strong>：因子计算或回测结果与 NumPy / Pandas / TA-Lib 存在异常差异，或 NaN / ±Inf / 平局 / 停牌掩码边界问题；</li>
-  <li><strong>显存与 OOM</strong>：在特定卡型或大规模 [T, N, P] 尺寸下出现意外 OOM 或显存释放异常；</li>
-  <li><strong>硬件与环境兼容</strong>：RTX 30/40/50、A100/H100/L40S、多卡异构或不同 PyTorch / Triton 版本报错。</li>
-</ul>
-</td>
-<td width="50%" valign="top">
-<img src="https://api.iconify.design/lucide/sparkles.svg?color=%23eab308&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>期待的优化方向与 PR</strong>
-<ul>
-  <li><strong>算子补齐</strong>：原生 GPU <code>rolling_quantile</code>（补全 Qlib Alpha158 剩余 10 个因子）、<code>delay</code> / <code>rolling_*</code> 动态参数窗口；</li>
-  <li><strong>实盘真实度</strong>：A 股非对称涨跌停掩码（<code>buyable_mask</code> / <code>sellable_mask</code>）、原生复权因子、基准超额与 Walk-Forward 滚动验证；</li>
-  <li><strong>体验与生态</strong>：超宽截面排序（N &gt; 8,192）、旧版 Triton 优雅回退、交互式 HTML Tear Sheet。</li>
-</ul>
-</td>
-</tr>
-</table>
+### <img src="https://api.iconify.design/lucide/bug.svg?color=%23ff003c&width=18&height=18" width="18" height="18" align="absmiddle" /> 最欢迎的 Bug 反馈
+
+- **数值对账偏差**：因子计算或回测结果与 NumPy / Pandas / TA-Lib 存在异常差异，或 NaN / ±Inf / 平局 / 停牌掩码边界问题；
+- **显存与 OOM**：在特定卡型或大规模 [T, N, P] 尺寸下出现意外 OOM 或显存释放异常；
+- **硬件与环境兼容**：RTX 30/40/50、A100/H100/L40S、多卡异构或不同 PyTorch / Triton 版本报错。
+
+### <img src="https://api.iconify.design/lucide/sparkles.svg?color=%23eab308&width=18&height=18" width="18" height="18" align="absmiddle" /> 期待的优化方向与 PR
+
+- **算子补齐**：原生 GPU rolling_quantile（补全 Qlib Alpha158 剩余 10 个因子）、delay / rolling_* 动态参数窗口；
+- **实盘真实度**：A 股非对称涨跌停掩码（buyable_mask / sellable_mask）、原生复权因子、基准超额与 Walk-Forward 滚动验证；
+- **体验与生态**：超宽截面排序（N > 8,192）、旧版 Triton 优雅回退、交互式 HTML Tear Sheet。
 
 > 提 Issue 时附上你的 **GPU 型号与显存**、PyTorch / Triton / Python 版本、数据维度 [T, N, P] 与最小复现代码，能帮我们秒速定位根因。
 
@@ -473,7 +446,7 @@ cluster_zoo = sdv.cluster_eval_factors(
 
 <br />
 
-单一 Ray 会话连续执行 16 类策略共 **180,384** 组参数，总耗时 **242.32 s**，全部通过。全程 50 ms `nvidia-smi` 物理采样（每卡 4,844 次）峰值 **GPU 0: 33,076 MiB / GPU 1: 33,020 MiB**（严格低于 34,000 MiB），策略间稳态占存锁定在 **[634.375, 578.375] MiB**，**零泄漏**。
+单一 Ray 会话连续执行 16 类策略共 **180,384** 组参数，总耗时 **242.32 s**，全部通过。全程 50 ms nvidia-smi 物理采样（每卡 4,844 次）峰值 **GPU 0: 33,076 MiB / GPU 1: 33,020 MiB**（严格低于 34,000 MiB），策略间稳态占存锁定在 **[634.375, 578.375] MiB**，**零泄漏**。
 
 | 策略类型 | 算子与任务特征 | 面板尺度 [T, N] | 组合数 P | 实测吞吐 | 关键精度与显存证据 |
 | :--- | :--- | :--- | ---: | ---: | :--- |
@@ -554,10 +527,10 @@ cluster_zoo = sdv.cluster_eval_factors(
 
 ## <img src="https://api.iconify.design/lucide/alert-triangle.svg?color=%23ff003c&width=22&height=22" width="22" height="22" align="absmiddle" /> 08 · 当前已知边界与使用提醒
 
-1. **价格复权**：`sdv.load()` 读取原始行情字段，尚未内置 `adj_factor` 自动前复权；进行跨日策略研究前请先对 OHLC 做前复权处理。
-2. **交易限制掩码**：当前 `tradable_mask` 为对称掩码（适合停牌锁仓），尚未原生支持 A 股非对称涨跌停（涨停可卖不可买 / 跌停可买不可卖）。
-3. **动态窗口参数**：`delay` / `shift` 与 `rolling_*` 窗口长度目前需为静态整数（阈值、周期类有状态指标如 `ema` / `rsi` / `macd` 等已支持 `sdv.param()`）。
-4. **分位数滚动算子**：`rolling_quantile` 尚未原生实现。
+1. **价格复权**：sdv.load() 读取原始行情字段，尚未内置 adj_factor 自动前复权；进行跨日策略研究前请先对 OHLC 做前复权处理。
+2. **交易限制掩码**：当前 tradable_mask 为对称掩码（适合停牌锁仓），尚未原生支持 A 股非对称涨跌停（涨停可卖不可买 / 跌停可买不可卖）。
+3. **动态窗口参数**：delay / shift 与 rolling_* 窗口长度目前需为静态整数（阈值、周期类有状态指标如 ema / rsi / macd 等已支持 sdv.param()）。
+4. **分位数滚动算子**：rolling_quantile 尚未原生实现。
 5. **Triton 版本**：宽截面 Gluon 排序核当前依赖 Triton ≥ 3.6。
 
 <p align="center">

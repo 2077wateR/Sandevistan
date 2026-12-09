@@ -48,28 +48,10 @@ In Night City, hesitation gets you flatlined. In quant research, slow loops cost
 
 **Sandevistan** is a **lazy GPU factor-graph compiler and vectorized backtesting engine** built for daily and intraday quantitative research. Plug in your own CSV / Parquet market files, write clean NumPy-style expressions, and let the cyberware handle the overclocking:
 
-<table>
-<tr>
-<td width="50%">
-<img src="https://api.iconify.design/lucide/cpu.svg?color=%2300c8d7&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>Lazy Graph + Triton Kernel Fusion</strong><br />
-Automatic CSE, stage partitioning, and dynamic Triton / Gluon codegen — <strong>zero C++ / NVCC build dependencies</strong>, with compiled binaries reused across tensor shapes.
-</td>
-<td width="50%">
-<img src="https://api.iconify.design/lucide/gauge.svg?color=%23ff003c&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>Online Reduction &amp; Strict VRAM Control</strong><br />
-Large parameter sweeps reduce Pearson IC online without materializing giant 3D buffers — even an <strong>8 GB laptop GPU</strong> sweeps full-market grids cleanly.
-</td>
-</tr>
-<tr>
-<td width="50%">
-<img src="https://api.iconify.design/lucide/database.svg?color=%23eab308&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>Bring Your Own Data + Native Resampling</strong><br />
-<code>sdv.load()</code> ingests CSV / Parquet directories with auto schema mapping, file-level date pruning, parallel resampling, and sub-second mmap caching.
-</td>
-<td width="50%">
-<img src="https://api.iconify.design/lucide/server.svg?color=%2300c8d7&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>Cross-Factor Reuse &amp; Multi-GPU Scaling</strong><br />
-Batch factor evaluation shares common stages with <strong>bitwise 0.0 parity</strong>; scale out across GPUs via Ray Core with no NVLink required.
-</td>
-</tr>
-</table>
+- <img src="https://api.iconify.design/lucide/cpu.svg?color=%2300c8d7&width=18&height=18" width="18" height="18" align="absmiddle" /> **Lazy Graph + Triton Kernel Fusion**: Automatic CSE, stage partitioning, and dynamic Triton / Gluon codegen — **zero C++ / NVCC build dependencies**, with compiled binaries reused across tensor shapes.
+- <img src="https://api.iconify.design/lucide/gauge.svg?color=%23ff003c&width=18&height=18" width="18" height="18" align="absmiddle" /> **Online Reduction & Strict VRAM Control**: Large parameter sweeps reduce Pearson IC online without materializing giant 3D buffers — even an **8 GB laptop GPU** sweeps full-market grids cleanly.
+- <img src="https://api.iconify.design/lucide/database.svg?color=%23eab308&width=18&height=18" width="18" height="18" align="absmiddle" /> **Bring Your Own Data + Native Resampling**: **sdv.load()** ingests CSV / Parquet directories with auto schema mapping, file-level date pruning, parallel resampling, and sub-second mmap caching.
+- <img src="https://api.iconify.design/lucide/server.svg?color=%2300c8d7&width=18&height=18" width="18" height="18" align="absmiddle" /> **Cross-Factor Reuse & Multi-GPU Scaling**: Batch factor evaluation shares common stages with **bitwise 0.0 parity**; scale out across GPUs via Ray Core with no NVLink required.
 
 <p align="center">
   <picture>
@@ -111,7 +93,7 @@ From your local CSV / Parquet market files, through lazy expression compilation 
 
 > [!NOTE]
 > **Why Triton ≥ 3.6?**  
-> Wide cross-sectional on-chip sorting (`cs_rank` / Spearman) uses Triton 3.6+ Gluon primitives (such as `num_warps`), which raise AttributeError on Triton 3.4. If you need a fallback path for older Triton / PyTorch stacks, let us know in an Issue!
+> Wide cross-sectional on-chip sorting (cs_rank / Spearman) uses Triton 3.6+ Gluon primitives (such as num_warps), which raise AttributeError on Triton 3.4. If you need a fallback path for older Triton / PyTorch stacks, let us know in an Issue!
 
 ```bash
 git clone https://github.com/2077wateR/Sandevistan.git
@@ -139,12 +121,12 @@ Sandevistan works directly on your own **CSV / Parquet** files — no manual piv
 
 ### What Input Layouts Are Supported?
 
-- **Flexible path inputs**: a single Parquet / CSV file, a directory (recursively scanned, with automatic file-level date pruning for date-named files like 2024-01-02.parquet or 20240102.parquet), a glob pattern (`my_data/*.parquet`), or a list of paths.
+- **Flexible path inputs**: a single Parquet / CSV file, a directory (recursively scanned, with automatic file-level date pruning for date-named files like 2024-01-02.parquet or 20240102.parquet), a glob pattern (my_data/*.parquet), or a list of paths.
 - **Long-form table schema**: just include a **timestamp column**, a **symbol/code column**, and **OHLCV/amount fields** (open / high / low / close / volume / amount):
-  - Timestamp columns auto-detect across `trade_time`, `datetime`, `timestamp`, and `date` when `date_col=None`;
-  - `vol` automatically maps to `volume`;
+  - Timestamp columns auto-detect across **trade_time**, **datetime**, **timestamp**, and **date** when date_col=None;
+  - **vol** automatically maps to **volume**;
   - Per-symbol CSV files without a code column automatically use the **filename stem** as the symbol code;
-  - Any custom column naming maps cleanly via `column_map={"your_col": "standard_col"}`.
+  - Any custom column naming maps cleanly via **column_map={"your_col": "standard_col"}**.
 
 ### Workflow 1: Load Your Data → Express a Factor → Backtest on GPU
 
@@ -185,9 +167,9 @@ report.show()                         # prints tear-sheet table (including H1/H2
 nav_df = report.to_dataframe()        # pandas DataFrame (net_return / turnover / nav / cum_pnl)
 ```
 
-### Workflow 2: Parameter Grid Search on Your Data (`sdv.grid_search`)
+### Workflow 2: Parameter Grid Search on Your Data (sdv.grid_search)
 
-Declare sweepable parameters with `sdv.param("name")` and let `sdv.grid_search` handle automatic VRAM chunking and online IC fusion:
+Declare sweepable parameters with **sdv.param("name")** and let **sdv.grid_search()** handle automatic VRAM chunking and online IC fusion:
 
 ```python
 import itertools
@@ -276,61 +258,61 @@ cluster_zoo = sdv.cluster_eval_factors(
 <a id="api-reference"></a>
 ## <img src="https://api.iconify.design/lucide/book-open.svg?color=%2300c8d7&width=22&height=22" width="22" height="22" align="absmiddle" /> 05 · Common Functions, Modes & Default Parameters
 
-### 1. Data Loading: `sdv.load(...)` → `MarketData`
+### 1. Data Loading: sdv.load(...) → MarketData
 
-Returns a `MarketData` object exposing `data.dates`, `data.codes`, `data.close` (or `data["field"]`), `data.fwd_ret`, `data.tradable_mask`, and `data.annual_periods`.
+Returns a **MarketData** object exposing data.dates, data.codes, data.close (or data["field"]), data.fwd_ret, data.tradable_mask, and data.annual_periods.
 
 | Parameter | Default | Modes & Description |
 | :--- | :--- | :--- |
-| `sources` | *(required)* | Single CSV / Parquet file, directory (recursive scan), glob pattern, or list of paths |
-| `fields` | `("open", "high", "low", "close", "volume", "amount")` | Numeric fields to load; missing fields are skipped while label price & volume are read internally |
-| `date_col` | `None` | Timestamp column name; None auto-detects trade_time / datetime / timestamp / date |
-| `code_col` | `"code"` | Asset identifier column; single-asset CSVs missing this column fall back to filename stem |
-| `column_map` | `None` | Source-to-target rename dict, e.g. `{"ts": "date", "vol": "volume"}`; auto-maps vol when None |
-| `freq` | `None` | Target resample frequency such as `"5m"`, `"15m"`, `"60m"`, `"1d"`; None keeps native bars |
-| `session` | `"calendar"` | Resampling bucket mode: **calendar** (epoch-aligned bins) or **cn_a** (China A-share morning/afternoon schedule) |
-| `agg_map` | `None` | Custom per-field aggregations: first / max / min / last / sum / mean |
-| `start_date` / `end_date` | `None` | Inclusive date bounds (e.g. `"2023-01-01"`), with file-level pruning |
-| `fwd_horizon` | `1` | Forward return label horizon in bars |
-| `price_mode` | `"close_to_close"` | Label formula: **close_to_close** or **next_open_to_open** |
-| `cache_dir` | `".sdv_cache"` | mmap cache directory (cache hits skip Polars entirely); set None to disable caching |
-| `device` | `"cuda"` | Target PyTorch device (`"cuda"`, `"cuda:0"`, `"cpu"`, etc.) |
+| **sources** | *(required)* | Single CSV / Parquet file, directory (recursive scan), glob pattern, or list of paths |
+| **fields** | ("open", "high", "low", "close", "volume", "amount") | Numeric fields to load; missing fields are skipped while label price & volume are read internally |
+| **date_col** | None | Timestamp column name; None auto-detects trade_time / datetime / timestamp / date |
+| **code_col** | "code" | Asset identifier column; single-asset CSVs missing this column fall back to filename stem |
+| **column_map** | None | Source-to-target rename dict, e.g. {"ts": "date", "vol": "volume"}; auto-maps vol when None |
+| **freq** | None | Target resample frequency such as "5m", "15m", "60m", "1d"; None keeps native bars |
+| **session** | "calendar" | Resampling bucket mode: **calendar** (epoch-aligned bins) or **cn_a** (China A-share morning/afternoon schedule) |
+| **agg_map** | None | Custom per-field aggregations: first / max / min / last / sum / mean |
+| **start_date / end_date** | None | Inclusive date bounds (e.g. "2023-01-01"), with file-level pruning |
+| **fwd_horizon** | 1 | Forward return label horizon in bars |
+| **price_mode** | "close_to_close" | Label formula: **close_to_close** or **next_open_to_open** |
+| **cache_dir** | ".sdv_cache" | mmap cache directory (cache hits skip Polars entirely); set None to disable caching |
+| **device** | "cuda" | Target PyTorch device ("cuda", "cuda:0", "cpu", etc.) |
 
 ---
 
-### 2. Backtesting & Portfolio Config: `sdv.quick_backtest(...)` / `sdv.PortfolioConfig`
+### 2. Backtesting & Portfolio Config: sdv.quick_backtest(...) / sdv.PortfolioConfig
 
-#### `sdv.quick_backtest(signal, data, ...)` → `StrategyReport`
+#### sdv.quick_backtest(signal, data, ...) → StrategyReport
 
 | Parameter | Default | Modes & Description |
 | :--- | :--- | :--- |
-| `signal` | *(required)* | Lazy Expr, CUDA Tensor, or NumPy array of shape [T, N] |
-| `data` | *(required)* | MarketData returned by `sdv.load()` |
-| `start` / `end` | `None` | Backtest date bounds; start=None automatically skips expression lookback to the first finite score row |
-| `mode` | `"top_k"` | Portfolio construction mode:<br>• **top_k**: equal-weight long top `top_k` (or top `top_pct` fraction) names<br>• **quantiles**: `quantiles` long-only buckets plus long-short spread Q_top − Q_01<br>• **long_short**: returns only the top-minus-bottom portfolio |
-| `top_k` | `30` | Fixed holding count in top_k mode (overridden if `top_pct` is supplied) |
-| `top_pct` | `None` | Top fraction in (0, 1] for top_k mode (e.g. 0.1 for top 10%) |
-| `quantiles` | `10` | Number of quantile buckets (≥ 2) for quantiles / long_short modes |
-| `rebalance_every` | `1` | Rebalance cadence in bars; suspended assets lock positions cleanly without forced turnover |
-| `fee_rate` | `0.001` | One-way transaction cost rate (0.001 = 10 bps) |
-| `annual_periods` | `None` | Annualization periods; None inherits `data.annual_periods` (252 for daily) |
-| `split_half` | `True` | Automatically includes first-half / second-half stability breakdown in the report |
-| `slices` | `None` | Custom evaluation windows, e.g. `{"2024": ("2024-01-01", "2024-12-31")}` |
-| `compute_dtype` | `"float32"` | Execution precision: **float32** (fastest) or **float64** (highest precision) |
+| **signal** | *(required)* | Lazy Expr, CUDA Tensor, or NumPy array of shape [T, N] |
+| **data** | *(required)* | MarketData returned by sdv.load() |
+| **start / end** | None | Backtest date bounds; start=None automatically skips expression lookback to the first finite score row |
+| **mode** | "top_k" | Portfolio construction mode:<br>• **top_k**: equal-weight long top top_k (or top top_pct fraction) names<br>• **quantiles**: quantiles long-only buckets plus long-short spread Q_top − Q_01<br>• **long_short**: returns only the top-minus-bottom portfolio |
+| **top_k** | 30 | Fixed holding count in top_k mode (overridden if top_pct is supplied) |
+| **top_pct** | None | Top fraction in (0, 1] for top_k mode (e.g. 0.1 for top 10%) |
+| **quantiles** | 10 | Number of quantile buckets (≥ 2) for quantiles / long_short modes |
+| **rebalance_every** | 1 | Rebalance cadence in bars; suspended assets lock positions cleanly without forced turnover |
+| **fee_rate** | 0.001 | One-way transaction cost rate (0.001 = 10 bps) |
+| **annual_periods** | None | Annualization periods; None inherits data.annual_periods (252 for daily) |
+| **split_half** | True | Automatically includes first-half / second-half stability breakdown in the report |
+| **slices** | None | Custom evaluation windows, e.g. {"2024": ("2024-01-01", "2024-12-31")} |
+| **compute_dtype** | "float32" | Execution precision: **float32** (fastest) or **float64** (highest precision) |
 
-> `StrategyReport` exposes `report.show(digits=2)`, `report.to_dataframe()`, and `report.metrics` (annual_return, annual_vol, sharpe, max_drawdown, calmar, avg_turnover, win_rate).
+> **StrategyReport** exposes **report.show(digits=2)**, **report.to_dataframe()**, and **report.metrics** (annual_return, annual_vol, sharpe, max_drawdown, calmar, avg_turnover, win_rate).
 
-#### Low-Level `sdv.PortfolioConfig(...)` (shared by `grid_search`, `eval_factors`, and `backtest`)
+#### Low-Level sdv.PortfolioConfig(...) (shared by grid_search, eval_factors, and backtest)
 
 | Parameter | Default | Description |
 | :--- | :--- | :--- |
-| `mode` | `"quantiles"` | quantiles / long_short / top_k |
-| `quantiles` | `5` | Number of quantile groups (≥ 2) |
-| `top_k` / `top_pct` | `None` / `None` | Mutually exclusive selectors for top_k mode |
-| `rebalance_every` | `1` | Rebalance interval in bars |
-| `fee_rate` | `0.001` | Transaction cost rate |
-| `annual_periods` | `252` | Annualization factor |
-| `return_mode` | `"daily"` | Return accounting mode: **daily** (mark-to-market every bar) or **rebalance** |
+| **mode** | "quantiles" | **quantiles** / **long_short** / **top_k** |
+| **quantiles** | 5 | Number of quantile groups (≥ 2) |
+| **top_k / top_pct** | None / None | Mutually exclusive selectors for top_k mode |
+| **rebalance_every** | 1 | Rebalance interval in bars |
+| **fee_rate** | 0.001 | Transaction cost rate |
+| **annual_periods** | 252 | Annualization factor |
+| **return_mode** | "daily" | Return accounting mode: **daily** (mark-to-market every bar) or **rebalance** |
 
 ---
 
@@ -338,28 +320,28 @@ Returns a `MarketData` object exposing `data.dates`, `data.codes`, `data.close` 
 
 | Function / Config | Parameters & Defaults | Modes & Behavior |
 | :--- | :--- | :--- |
-| `sdv.compute` | `(exprs, *, config=None, use_cuda_graph=None)` | Compiles and evaluates one or more expressions into float32 CUDA tensors; set `use_cuda_graph=True` for static-shape Graph replay |
-| `sdv.CompileConfig` | `compute_dtype="float64"`, `block_n=128`, `pointwise_block=1024`, `fuse_epilogues=True`, `fuse_online_ic="auto"`, `use_cuda_graph=False`, `locality_first=True`, `reuse_param_subgraphs=True` | Controls fusion precision, online IC routing, locality-first VRAM scheduling, and partial-param subgraph reuse; use float32 for large sweeps |
-| `sdv.grid_search` | `(expr, params, forward_returns, *, metrics=("ic",), slices=None, param_chunk_size="auto", config=None, warmup_bars=None, fuse_online_ic=None, portfolio_config=None, tradable_mask=None)` | `metrics` accepts any subset of ic / rank_ic / portfolio / long_short / top_k; auto chunking adapts to live VRAM & SM count and enables online IC fusion under memory pressure |
-| `sdv.eval_factors` | `(factors, forward_returns, *, data=None, metrics=("ic", "rank_ic"), slices=None, warmup_bars=None, config=None, portfolio_config=None, tradable_mask=None, reuse_factor_stages="auto", cache_vram_mb=None)` | Evaluates a named factor dictionary; `reuse_factor_stages="auto"` enables cross-factor Stage CSE & shared return pre-sorting |
-| `sdv.cs_ic` | `(x, fwd_ret, method="spearman")` | Cross-sectional IC per bar; `method` is **spearman** (default) or **pearson** |
-| `sdv.combine_factors` | `(factors, fwd_ret=None, *, method="icir", win=60, lag=1, shrinkage=0.1, min_periods=None)` | Strictly lagged multi-factor combination; `method` supports **equal**, **ic**, **icir** (default), and **max_icir** (shrunk-covariance optimal ICIR weights) |
+| **sdv.compute** | (exprs, *, config=None, use_cuda_graph=None) | Compiles and evaluates one or more expressions into float32 CUDA tensors; set use_cuda_graph=True for static-shape Graph replay |
+| **sdv.CompileConfig** | compute_dtype="float64", block_n=128, pointwise_block=1024, fuse_epilogues=True, fuse_online_ic="auto", use_cuda_graph=False, locality_first=True, reuse_param_subgraphs=True | Controls fusion precision, online IC routing, locality-first VRAM scheduling, and partial-param subgraph reuse; use float32 for large sweeps |
+| **sdv.grid_search** | (expr, params, forward_returns, *, metrics=("ic",), slices=None, param_chunk_size="auto", config=None, warmup_bars=None, fuse_online_ic=None, portfolio_config=None, tradable_mask=None) | metrics accepts any subset of ic / rank_ic / portfolio / long_short / top_k; auto chunking adapts to live VRAM & SM count and enables online IC fusion under memory pressure |
+| **sdv.eval_factors** | (factors, forward_returns, *, data=None, metrics=("ic", "rank_ic"), slices=None, warmup_bars=None, config=None, portfolio_config=None, tradable_mask=None, reuse_factor_stages="auto", cache_vram_mb=None) | Evaluates a named factor dictionary; reuse_factor_stages="auto" enables cross-factor Stage CSE & shared return pre-sorting |
+| **sdv.cs_ic** | (x, fwd_ret, method="spearman") | Cross-sectional IC per bar; method is **spearman** (default) or **pearson** |
+| **sdv.combine_factors** | (factors, fwd_ret=None, *, method="icir", win=60, lag=1, shrinkage=0.1, min_periods=None) | Strictly lagged multi-factor combination; method supports **equal**, **ic**, **icir** (default), and **max_icir** (shrunk-covariance optimal ICIR weights) |
 
 ---
 
-### 4. Multi-GPU Distributed APIs: `sdv.cluster_grid_search` & `sdv.cluster_eval_factors`
+### 4. Multi-GPU Distributed APIs: sdv.cluster_grid_search & sdv.cluster_eval_factors
 
 | Parameter | Default | Modes & Description |
 | :--- | :--- | :--- |
-| `data_source` | *(required)* | Path/directory of CSV or Parquet files (paired with `load_kwargs`), or an in-memory panel dict |
-| `load_kwargs` | `None` | Dict forwarded to `sdv.load` (e.g. `{"freq": "1d", "start_date": "2020-01-01"}`) |
-| `num_gpus` | `2` | Number of GPUs to utilize (Ray spawns one Actor per GPU with isolated Triton caches; no NVLink required) |
-| `metrics` | `("ic",)` | Same options as `grid_search` (ic / rank_ic / portfolio / long_short / top_k) |
-| `micro_batch_size` | `None` | Combos per dispatched chunk; None auto-tunes per GPU |
-| `scheduling` | `"guided"` | `cluster_grid_search` only: **guided** (WGSS dynamic chunking to eliminate straggler/heterogeneous bottlenecks) or **static** |
-| `reuse_factor_stages` | `True` | `cluster_eval_factors` only: enables per-GPU cross-factor Stage CSE caching |
-| `out_memmap_path` | `None` | Optional .npy path for streaming huge grid summaries directly to disk (zero-copy mmap read) |
-| `placement` | `"auto"` | Ray placement strategy; auto spans cluster nodes when the local node has no GPUs |
+| **data_source** | *(required)* | Path/directory of CSV or Parquet files (paired with load_kwargs), or an in-memory panel dict |
+| **load_kwargs** | None | Dict forwarded to sdv.load (e.g. {"freq": "1d", "start_date": "2020-01-01"}) |
+| **num_gpus** | 2 | Number of GPUs to utilize (Ray spawns one Actor per GPU with isolated Triton caches; no NVLink required) |
+| **metrics** | ("ic",) | Same options as grid_search (ic / rank_ic / portfolio / long_short / top_k) |
+| **micro_batch_size** | None | Combos per dispatched chunk; None auto-tunes per GPU |
+| **scheduling** | "guided" | cluster_grid_search only: **guided** (WGSS dynamic chunking to eliminate straggler/heterogeneous bottlenecks) or **static** |
+| **reuse_factor_stages** | True | cluster_eval_factors only: enables per-GPU cross-factor Stage CSE caching |
+| **out_memmap_path** | None | Optional .npy path for streaming huge grid summaries directly to disk (zero-copy mmap read) |
+| **placement** | "auto" | Ray placement strategy; auto spans cluster nodes when the local node has no GPUs |
 
 ---
 
@@ -370,12 +352,12 @@ Returns a `MarketData` object exposing `data.dates`, `data.codes`, `data.close` 
 
 | Category | Available Operators |
 | :--- | :--- |
-| **Pointwise & Logic** | `abs`, `exp`, `log`, `sqrt`, `power`, `signedpower`, `sign`, `maximum`, `minimum`, `where`, `eq`, `ne`, `gt`, `ge`, `lt`, `le`, `logical_and`, `logical_or`, `logical_not`, `ffill`, `cummax` |
-| **Lags & Stateful Indicators** | `delay`, `shift`, `diff`, `pct_change`, `ema`, `ewm_mean`, `ewm_std`, `ewm_var`, `rsi`, `macd`, `trange`, `atr`, `bbands`, `drawdown` |
-| **Rolling Time-Series** | `rolling_sum`, `rolling_mean`, `rolling_std`, `rolling_prod`, `rolling_max`, `rolling_min` (Van Herk O(1)), `rolling_corr`, `rolling_cov` (re-anchored O(1)), `ts_rank`, `ts_argmax`, `ts_argmin`, `decay_linear` |
-| **Cross-Sectional** | `cs_rank` (ties="first" / "average"), `cs_demean`, `cs_zscore`, `cs_winsorize`, `cs_scale`, `cs_neutralize` (batched Ridge neutralization) |
-| **Multi-Timeframe** | `build_timeframe_index`, `resample_ohlcv`, `resample_series`, `align_to_base` (mtf_mode="closed" / "live") |
-| **Factor Library** | `sdv.ALPHA101` (dictionary of all 101 WorldQuant Alpha101 factor builders) |
+| **Pointwise & Logic** | abs, exp, log, sqrt, power, signedpower, sign, maximum, minimum, where, eq, ne, gt, ge, lt, le, logical_and, logical_or, logical_not, ffill, cummax |
+| **Lags & Stateful Indicators** | delay, shift, diff, pct_change, ema, ewm_mean, ewm_std, ewm_var, rsi, macd, trange, atr, bbands, drawdown |
+| **Rolling Time-Series** | rolling_sum, rolling_mean, rolling_std, rolling_prod, rolling_max, rolling_min (Van Herk O(1)), rolling_corr, rolling_cov (re-anchored O(1)), ts_rank, ts_argmax, ts_argmin, decay_linear |
+| **Cross-Sectional** | cs_rank (ties="first" / "average"), cs_demean, cs_zscore, cs_winsorize, cs_scale, cs_neutralize (batched Ridge neutralization) |
+| **Multi-Timeframe** | build_timeframe_index, resample_ohlcv, resample_series, align_to_base (mtf_mode="closed" / "live") |
+| **Factor Library** | sdv.ALPHA101 (dictionary of all 101 WorldQuant Alpha101 factor builders) |
 
 </details>
 
@@ -393,26 +375,17 @@ Returns a `MarketData` object exposing `data.dates`, `data.codes`, `data.close` 
 > [!TIP]
 > Chrome only gets battle-tested in the wild. Run Sandevistan on your own market files, weirdest alpha expressions, and local GPUs — then drop every bug and optimization idea into **Issues / PRs**!
 
-<table>
-<tr>
-<td width="50%" valign="top">
-<img src="https://api.iconify.design/lucide/bug.svg?color=%23ff003c&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>Bug Reports We Love</strong>
-<ul>
-  <li><strong>Numerical parity</strong>: discrepancies vs NumPy / Pandas / TA-Lib, or edge cases with NaN, ±Inf, ties, suspension masks, or non-contiguous inputs;</li>
-  <li><strong>VRAM &amp; OOM</strong>: unexpected OOMs, memory spikes, or retention on specific GPUs or [T, N, P] shapes;</li>
-  <li><strong>Hardware &amp; stacks</strong>: RTX 30/40/50, A100/H100/L40S, heterogeneous multi-GPU rigs, or PyTorch / Triton version issues.</li>
-</ul>
-</td>
-<td width="50%" valign="top">
-<img src="https://api.iconify.design/lucide/sparkles.svg?color=%23eab308&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>Optimization Ideas &amp; PRs</strong>
-<ul>
-  <li><strong>New operators</strong>: native GPU <code>rolling_quantile</code> (completing Qlib Alpha158 to 158/158), dynamic parameter windows for <code>delay</code> / <code>rolling_*</code>;</li>
-  <li><strong>Market realism</strong>: asymmetric limit-up/down masks (<code>buyable_mask</code> / <code>sellable_mask</code>), native adjustment factors, benchmark excess &amp; walk-forward pipelines;</li>
-  <li><strong>Performance &amp; UX</strong>: ultra-wide sorting (N &gt; 8,192), graceful fallback for older Triton versions, interactive HTML Tear Sheets.</li>
-</ul>
-</td>
-</tr>
-</table>
+### <img src="https://api.iconify.design/lucide/bug.svg?color=%23ff003c&width=18&height=18" width="18" height="18" align="absmiddle" /> Bug Reports We Love
+
+- **Numerical parity**: discrepancies vs NumPy / Pandas / TA-Lib, or edge cases with NaN, ±Inf, ties, suspension masks, or non-contiguous inputs;
+- **VRAM & OOM**: unexpected OOMs, memory spikes, or retention on specific GPUs or [T, N, P] shapes;
+- **Hardware & stacks**: RTX 30/40/50, A100/H100/L40S, heterogeneous multi-GPU rigs, or PyTorch / Triton version issues.
+
+### <img src="https://api.iconify.design/lucide/sparkles.svg?color=%23eab308&width=18&height=18" width="18" height="18" align="absmiddle" /> Optimization Ideas & PRs
+
+- **New operators**: native GPU rolling_quantile (completing Qlib Alpha158 to 158/158), dynamic parameter windows for delay / rolling_*;
+- **Market realism**: asymmetric limit-up/down masks (buyable_mask / sellable_mask), native adjustment factors, benchmark excess & walk-forward pipelines;
+- **Performance & UX**: ultra-wide sorting (N > 8,192), graceful fallback for older Triton versions, interactive HTML Tear Sheets.
 
 > Including your **GPU model & VRAM**, PyTorch / Triton / Python versions, shape [T, N, P], and a minimal repro snippet helps us diagnose and patch bugs fast.
 
@@ -473,7 +446,7 @@ Workload: 2× wide cross-sectional ranking (average tie) + 3-slice Pearson IC (F
 
 <br />
 
-16 strategy families (**180,384** total combos) executed back-to-back in a single Ray session in **242.32 s**. Continuous 50 ms `nvidia-smi` polling (4,844 samples/GPU) recorded physical peaks of **GPU 0: 33,076 MiB / GPU 1: 33,020 MiB** (< 34,000 MiB), with steady-state memory locked at **[634.375, 578.375] MiB** (**zero leak**).
+16 strategy families (**180,384** total combos) executed back-to-back in a single Ray session in **242.32 s**. Continuous 50 ms nvidia-smi polling (4,844 samples/GPU) recorded physical peaks of **GPU 0: 33,076 MiB / GPU 1: 33,020 MiB** (< 34,000 MiB), with steady-state memory locked at **[634.375, 578.375] MiB** (**zero leak**).
 
 | Strategy Family | Operator / Workload Profile | Shape [T, N] | Combos P | Throughput | Key Accuracy & Memory Evidence |
 | :--- | :--- | :--- | ---: | ---: | :--- |
@@ -554,10 +527,10 @@ Workload: 2× wide cross-sectional ranking (average tie) + 3-slice Pearson IC (F
 
 ## <img src="https://api.iconify.design/lucide/alert-triangle.svg?color=%23ff003c&width=22&height=22" width="22" height="22" align="absmiddle" /> 08 · Known Boundaries & Practical Notes
 
-1. **Price Adjustment**: `sdv.load()` reads raw OHLCV columns without automatic `adj_factor` adjustment; apply forward-adjustment factors before cross-day production research.
-2. **Symmetric Tradability Mask**: `tradable_mask` is currently symmetric (ideal for halted/suspended stocks) and does not yet distinguish asymmetric limit-up/limit-down rules.
-3. **Static Rolling/Delay Windows**: `delay`, `shift`, and `rolling_*` window lengths currently require static integers (thresholds and stateful indicator periods like `ema` / `rsi` / `macd` support `sdv.param()`).
-4. **Rolling Quantile**: Native GPU `rolling_quantile` is not yet implemented.
+1. **Price Adjustment**: sdv.load() reads raw OHLCV columns without automatic adj_factor adjustment; apply forward-adjustment factors before cross-day production research.
+2. **Symmetric Tradability Mask**: tradable_mask is currently symmetric (ideal for halted/suspended stocks) and does not yet distinguish asymmetric limit-up/limit-down rules.
+3. **Static Rolling/Delay Windows**: delay, shift, and rolling_* window lengths currently require static integers (thresholds and stateful indicator periods like ema / rsi / macd support sdv.param()).
+4. **Rolling Quantile**: Native GPU rolling_quantile is not yet implemented.
 5. **Triton Version**: Wide cross-sectional Gluon sorting currently requires Triton ≥ 3.6.
 
 <p align="center">
