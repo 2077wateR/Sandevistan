@@ -43,6 +43,7 @@ class CompileConfig:
     use_cuda_graph: bool = False
     locality_first: bool = True
     reuse_param_subgraphs: bool = True
+    fuse_shifts: bool = True
 
     def __post_init__(self):
         dtype = self.compute_dtype
@@ -65,7 +66,7 @@ class CompileConfig:
                 raise ValueError(f"{name} must be a positive integer")
         if not isinstance(self.fuse_online_ic, bool) and self.fuse_online_ic != "auto":
             raise ValueError('fuse_online_ic must be True, False, or "auto"')
-        for name in ("use_cuda_graph", "locality_first", "reuse_param_subgraphs"):
+        for name in ("use_cuda_graph", "locality_first", "reuse_param_subgraphs", "fuse_shifts"):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a bool")
 
@@ -101,6 +102,7 @@ class LoweredFusedStage:
     compute_dtype: str
     timeframes: tuple[TimeframeIndex, ...]
     timeframe_nodes: tuple[tuple[int, int, str], ...]
+    has_shifted_inputs: bool = False
 
 
 @dataclass(frozen=True)
@@ -197,12 +199,13 @@ def _lower_fused(
     is_batched: bool,
     batched_gids: set[int],
     compute_dtype: str,
+    shifted_inputs: tuple[int, ...] = (),
 ) -> LoweredFusedStage:
     literals = {
         dep for gid in node_gids for dep in _value_inputs(graph[gid])
         if graph[dep].op in ("const", "param")
     }
-    gids = sorted(literals.union(node_gids, input_gids))
+    gids = sorted(literals.union(node_gids, input_gids, shifted_inputs))
     local = {gid: idx for idx, gid in enumerate(gids)}
     input_slots = {gid: idx for idx, gid in enumerate(input_gids)}
     nodes = []
@@ -236,7 +239,10 @@ def _lower_fused(
             axis = timeframes.setdefault(clock, len(timeframes))
             timeframe_nodes.append((local[gid], axis, node.attrs["mtf_mode"]))
         op, slot = node.op, None
-        if node.op == "const":
+        if gid in shifted_inputs:
+            op = "shifted_input"
+            slot = bind(node.attrs["periods"])
+        elif node.op == "const":
             slot = bind(node.attrs["val"])
         elif node.op == "param":
             slot = bind(ParamSlot(node.attrs["name"]))
@@ -273,7 +279,7 @@ def _lower_fused(
     struct_hash = hashlib.sha256(repr(structure).encode("ascii")).hexdigest()[:16]
     return LoweredFusedStage(
         nodes, out_ids, len(input_gids), tuple(params), struct_hash, is_stateful, is_batched, batched_inputs,
-        compute_dtype, tuple(timeframes), tuple(timeframe_nodes),
+        compute_dtype, tuple(timeframes), tuple(timeframe_nodes), bool(shifted_inputs),
     )
 
 
@@ -567,6 +573,52 @@ def _split_pointwise_branches(stages, graph, batched_gids):
                               output_gids=output_gids, lowered=lowered)
 
 
+def _absorb_shifts(stages, graph, roots, batched_gids, config):
+    """Replace lag-only buffers while preserving existing FP32 store boundaries."""
+    uses = defaultdict(list)
+    for index, stage in enumerate(stages):
+        for gid in stage.input_gids:
+            uses[gid].append(index)
+    clocked = set()
+    for gid, node in enumerate(graph):
+        if "timeframe" in node.attrs or any(dep in clocked for dep in node.input_gids):
+            clocked.add(gid)
+    elided = {}
+    bindings = defaultdict(list)
+    for stage in stages:
+        if not isinstance(stage, StandaloneStage) or stage.op != "shift" or not stage.input_gids:
+            continue
+        gid = stage.output_gid
+        (source,) = stage.input_gids
+        consumers = uses[gid]
+        if (gid in roots or gid in clocked or not consumers or source in elided
+                or stage.attrs["periods"] >= 2**63):
+            continue
+        if any(
+            not isinstance(stages[index], FusedStage)
+            or stages[index].lowered.timeframes
+            or len(stages[index].node_gids) + len(bindings[index]) >= config.max_fused_nodes
+            for index in consumers
+        ):
+            continue
+        elided[gid] = source
+        for index in consumers:
+            bindings[index].append(gid)
+
+    for index, stage in enumerate(stages):
+        if isinstance(stage, StandaloneStage) and stage.output_gid in elided:
+            continue
+        shifted = tuple(bindings.get(index, ()))
+        if shifted:
+            input_gids = tuple(dict.fromkeys(elided.get(gid, gid) for gid in stage.input_gids))
+            lowered = _lower_fused(
+                graph, stage.node_gids, input_gids, stage.output_gids, stage.lowered.is_stateful,
+                stage.lowered.is_batched, batched_gids, stage.lowered.compute_dtype, shifted,
+            )
+            stage = replace(stage, input_gids=input_gids, lowered=lowered)
+        yield stage
+
+
 def _locality_ranks(dependencies, outputs, root_stages):
     # Sethi–Ullman priorities estimate how many panels each prerequisite
     # needs, assuming earlier prerequisites leave one result live.
@@ -801,6 +853,9 @@ def _partition(
     )
     if config.locality_first and len(stages) > 1:
         stages = tuple(_split_pointwise_branches(stages, graph, batched_gids))
+    if config.fuse_shifts and any(node.op == "shift" for node in graph):
+        stages = tuple(_absorb_shifts(stages, graph, root_set, batched_gids, config))
+    if config.locality_first and len(stages) > 1:
         stages = tuple(_locality_schedule(stages, root_set))
     stage_params = tuple(
         frozenset().union(*(gid_params[gid] for gid in (

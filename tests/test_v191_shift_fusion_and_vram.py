@@ -50,3 +50,157 @@ def test_single_factor_memory_audit_separates_graph_capacity_from_runtime():
     assert "single-factor graph exceeds" in matrix._render_markdown({
         "tests": {"M3": {"example": {"memory_audit": audit, "error": "OOM"}}},
     })
+
+
+def test_shift_folding_preserves_hard_lookback():
+    sdv = matrix.sdv
+    source = torch.zeros((8, 4))
+    nested = sdv.shift(sdv.shift(source, 3), 5)
+    assert nested.attrs["periods"] == 8
+    assert nested.inputs[0].op == "input"
+    assert sdv.infer_lookback(nested) == 8
+    assert sdv.shift(nested, 0) is nested
+
+
+@pytest.mark.parametrize("name", ["CORD60", "CORR60", "RANK60", "BETA60"])
+def test_alpha158_has_no_standalone_shift_and_matches_baseline(name):
+    from sandevistan.partition import CompileConfig, StandaloneStage, _partition
+    from sandevistan.runtime import _grid_peak_planes
+
+    sdv = matrix.sdv
+    builder = matrix._pure_pv_factors(("alpha158",))[f"alpha158.{name}"]
+    fields = {key: torch.full((96, 65), 1.0) for key in matrix.ALPHA158_FIELDS}
+    plan = _partition(builder(fields))
+    baseline = _partition(builder(fields), CompileConfig(fuse_shifts=False))
+    shifts = sum(isinstance(stage, StandaloneStage) and stage.op == "shift" for stage in plan.stages)
+    if name in ("CORD60", "CORR60"):
+        assert shifts == 0
+    else:
+        assert shifts <= 6
+    assert _grid_peak_planes(plan, 4096, batch_planes=1, static_planes=1) < _grid_peak_planes(
+        baseline, 4096, batch_planes=1, static_planes=1,
+    )
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required for numerical validation")
+    generator = torch.Generator(device="cuda").manual_seed(191)
+    fields = {key: torch.rand((96, 65), generator=generator, device="cuda") + 1
+              for key in matrix.ALPHA158_FIELDS}
+    fields["close"][12, :] = torch.nan
+    expr = builder(fields)
+    _assert_bits(sdv.compute(expr), sdv.compute(expr, config=CompileConfig(fuse_shifts=False)))
+
+
+def _assert_bits(actual, expected):
+    assert torch.equal(torch.isnan(actual), torch.isnan(expected))
+    finite = ~torch.isnan(expected)
+    assert torch.equal(actual[finite].view(torch.int32), expected[finite].view(torch.int32))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA")
+@pytest.mark.parametrize("dtype", ["float64", "float32"])
+def test_shift_paths_match_materialization(dtype):
+    from sandevistan.partition import CompileConfig, _partition
+
+    sdv = matrix.sdv
+    x = torch.randn((71, 129), device="cuda")
+    x[5] = torch.nan
+    changed = (sdv.shift(x, 3) + x) / 3
+    pointwise = sdv.where(changed > 0, sdv.shift(changed, 2), sdv.shift(x, 71))
+    stateful = sdv.ewm_mean(sdv.shift(x, 5), span=9, ignore_na=True)
+    cfg = CompileConfig(compute_dtype=dtype)
+    old = CompileConfig(compute_dtype=dtype, fuse_shifts=False)
+    for expr in (pointwise, stateful):
+        _assert_bits(sdv.compute(expr, config=cfg), sdv.compute(expr, config=old))
+    lag = sdv.shift(x, 3)
+    mixed = [lag, (lag + x) * 2, sdv.rolling_std(lag, 8)]
+    for out, ref in zip(sdv.compute(mixed, config=cfg), sdv.compute(mixed, config=old), strict=True):
+        _assert_bits(out, ref)
+    expr = sdv.shift(x, 3) * sdv.param("scale") + sdv.shift(x, 2)
+    params = {"scale": [0.5, 1.0, 2.0]}
+    _assert_bits(sdv.compute_grid(expr, params, config=cfg), sdv.compute_grid(expr, params, config=old))
+    online = sdv.grid_search(expr, params, x, config=cfg, metrics=("ic",), fuse_online_ic=True)
+    offline = sdv.grid_search(expr, params, x, config=old, metrics=("ic",), fuse_online_ic=False)
+    _assert_bits(online.daily_ic, offline.daily_ic)
+    assert len(_partition(expr, cfg).stages) == 1
+
+
+def test_shift_lag_is_in_cse_key_but_not_kernel_structure():
+    from sandevistan._factor_cse import stage_output_keys
+    from sandevistan.partition import CompileConfig, _partition
+
+    sdv = matrix.sdv
+    x = torch.zeros((8, 4))
+    config = CompileConfig()
+    plans = [_partition(sdv.shift(x, lag) + 1, config) for lag in (1, 2, 1)]
+    stages = [plan.stages[-1].lowered for plan in plans]
+    assert stages[0].has_shifted_inputs
+    assert len({stage.struct_hash for stage in stages}) == 1
+    keys = [stage_output_keys(plan, config) for plan in plans]
+    assert keys[0] == keys[2]
+    assert keys[0] != keys[1]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA")
+@pytest.mark.parametrize(("rows", "width"), [(433, 97), (1200, 5500)])
+def test_halo_ic_matches_full_path_under_pressure(monkeypatch, rows, width):
+    from sandevistan import runtime
+
+    x = torch.randn((rows, width), device="cuda")
+    x[37] = torch.nan
+    returns = torch.randn_like(x)
+    sdv = matrix.sdv
+    expr = sdv.cs_rank(sdv.where(sdv.gt(x, 0), sdv.shift(x, 7), sdv.shift(x, 37)), ties="average")
+    options = {"metrics": ("ic", "rank_ic"), "slices": {"first": (40, 200), "last": (201, 432)}}
+    expected = sdv.eval_factors({"ranked": expr}, returns, **options)
+    full_workspace = runtime._grid_reuse_workspace(
+        runtime._partition(expr), x.shape, 1, rank_ic=True,
+    )
+    monkeypatch.setattr(runtime, "_device_room", lambda *args, **kwargs: full_workspace * 9 // 10)
+    actual = sdv.eval_factors({"ranked": expr}, returns, **options)
+    assert actual.cache_stats["time_chunked_factors"] == 1
+    _assert_bits(actual.ic, expected.ic)
+    _assert_bits(actual.rank_ic, expected.rank_ic)
+    torch.testing.assert_close(actual.summary, expected.summary, rtol=0, atol=0, equal_nan=True)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA")
+def test_lookback_fallback_preserves_rolling_accumulator_history(monkeypatch):
+    from sandevistan import runtime
+
+    x = torch.randn((331, 769), device="cuda")
+    x[0] = 1e20
+    returns = torch.randn_like(x)
+    sdv = matrix.sdv
+    expr = sdv.rolling_std(x + sdv.shift(x, 2), 17)
+    expected = sdv.eval_factors({"rolling": expr}, returns, metrics=("ic",))
+    full_workspace = runtime._grid_reuse_workspace(runtime._partition(expr), x.shape, 1)
+    monkeypatch.setattr(runtime, "_device_room", lambda *args, **kwargs: full_workspace + x.nbytes // 2)
+    first = runtime._execute_factor_plan
+    attempts = 0
+
+    def raise_oom_on_full(*args):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise torch.OutOfMemoryError("injected CUDA OOM")
+        return first(*args)
+
+    monkeypatch.setattr(runtime, "_execute_factor_plan", raise_oom_on_full)
+    actual = sdv.eval_factors({"rolling": expr}, returns, metrics=("ic",))
+    assert actual.cache_stats["column_chunked_factors"] == 1
+    assert actual.cache_stats["memory_retries"] == 1
+    _assert_bits(actual.ic, expected.ic)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA")
+def test_halo_rejects_recursive_state_after_oom(monkeypatch):
+    from sandevistan import runtime
+
+    x = torch.randn((70, 129), device="cuda")
+
+    def oom(*args):
+        raise torch.OutOfMemoryError("injected CUDA OOM")
+
+    monkeypatch.setattr(runtime, "_execute_factor_plan", oom)
+    with pytest.raises(torch.OutOfMemoryError, match="complete history"):
+        matrix.sdv.eval_factors({"ewm": matrix.sdv.ema(x, 3)}, x, metrics=("ic",))

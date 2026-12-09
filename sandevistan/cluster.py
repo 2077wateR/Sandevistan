@@ -412,6 +412,7 @@ class GPUGridActor:
         self.oom_retries = 0
         self.stage_totals = [0, 0]
         self.factor_cache_peak_mb = 0.0
+        self.time_chunked_factors = self.column_chunked_factors = 0
         self.factor_names = tuple(self.builders) if factor_mode else ()
         self.prefix_cache = None
         self.param_order = tuple(maxima)
@@ -511,6 +512,9 @@ class GPUGridActor:
         self.stage_totals[0] += result.cache_stats["stages_total"]
         self.stage_totals[1] += result.cache_stats["stages_skipped"]
         self.factor_cache_peak_mb = max(self.factor_cache_peak_mb, result.cache_stats["peak_cache_mb"])
+        self.oom_retries += result.cache_stats["memory_retries"]
+        self.time_chunked_factors += result.cache_stats["time_chunked_factors"]
+        self.column_chunked_factors += result.cache_stats["column_chunked_factors"]
         elapsed = self._record_batch(len(indices), started)
         return tuple(indices), block, elapsed
 
@@ -594,6 +598,8 @@ class GPUGridActor:
             "stages_skipped": self.stage_totals[1],
             "stage_skip_ratio": self.stage_totals[1] / self.stage_totals[0] if self.stage_totals[0] else 0.0,
             "factor_cache_peak_mb": self.factor_cache_peak_mb,
+            "time_chunked_factors": self.time_chunked_factors,
+            "column_chunked_factors": self.column_chunked_factors,
             "kernel_spills": self.kernel_spills,
             "kernels_observed": self.kernels_observed,
         }
