@@ -3,68 +3,82 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/hero-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="./assets/hero-light.svg">
-  <img alt="Sandevistan — Lazy GPU Factor Graph Compiler & Backtest Engine" src="./assets/hero-light.svg" width="100%">
+  <img alt="SANDEVISTAN — Cyberpunk 2077 Styled Lazy GPU Factor Graph Compiler & Backtest Engine" src="./assets/hero-light.svg" width="100%">
 </picture>
 
 <br />
 
-[简体中文](./README.md) &nbsp;·&nbsp; **English**
+`// LANG:` &nbsp; [简体中文](./README.md) &nbsp;·&nbsp; **English**
 
 <br />
 
-[![Python](https://img.shields.io/badge/Python-%E2%89%A53.10-0284C7?style=flat-square&labelColor=0F172A&logo=python&logoColor=38BDF8)](#install)
-[![PyTorch](https://img.shields.io/badge/PyTorch-%E2%89%A52.11-EA580C?style=flat-square&labelColor=0F172A&logo=pytorch&logoColor=FB923C)](#install)
-[![Triton](https://img.shields.io/badge/Triton-%E2%89%A53.6-16A34A?style=flat-square&labelColor=0F172A&logo=nvidia&logoColor=4ADE80)](#install)
-[![Factor Zoo](https://img.shields.io/badge/Factor%20Zoo-435%2F435%20Verified-059669?style=flat-square&labelColor=0F172A)](#benchmarks)
-[![Multi-GPU](https://img.shields.io/badge/2%C3%97%20A100-7.93%20B%20cells%2Fs-6366F1?style=flat-square&labelColor=0F172A)](#a100-benchmarks)
+[![Python](https://img.shields.io/badge/Python-%E2%89%A53.10-FCEE0A?style=flat-square&labelColor=05050A&logo=python&logoColor=FCEE0A)](#install)
+[![PyTorch](https://img.shields.io/badge/PyTorch-%E2%89%A52.11-FF003C?style=flat-square&labelColor=05050A&logo=pytorch&logoColor=FF003C)](#install)
+[![Triton](https://img.shields.io/badge/Triton-%E2%89%A53.6-00F0FF?style=flat-square&labelColor=05050A&logo=nvidia&logoColor=00F0FF)](#install)
+[![Factor Zoo](https://img.shields.io/badge/Factor%20Zoo-435%2F435%20PASS-FCEE0A?style=flat-square&labelColor=05050A)](#benchmarks)
+[![Multi-GPU](https://img.shields.io/badge/2%C3%97%20A100-7.93B%20CELLS%2FS-00F0FF?style=flat-square&labelColor=05050A)](#a100-benchmarks)
+[![License](https://img.shields.io/badge/LICENSE-MIT-FF003C?style=flat-square&labelColor=05050A)](./LICENSE)
 
 <br />
 
-**Chrome up your quant research — NumPy-style lazy factor expressions fused into blazing-fast single- and multi-GPU Triton kernels.**
+> **Chrome up your quant research** — before everyone else's CPU fan spins up, shred hundreds of alpha factors and 100,000 parameter combos on single- or multi-GPU Triton kernels.
 
-[Quick Start](#quickstart) &nbsp;·&nbsp; [Architecture](#architecture) &nbsp;·&nbsp; [API & Defaults](#api-reference) &nbsp;·&nbsp; [Benchmarks](#benchmarks) &nbsp;·&nbsp; [Feedback & PRs](#community)
+[`01 Cyberware`](#why) &nbsp;·&nbsp; [`02 Architecture`](#architecture) &nbsp;·&nbsp; [`03 Install`](#install) &nbsp;·&nbsp; [`04 Your Data`](#quickstart) &nbsp;·&nbsp; [`05 API & Defaults`](#api-reference) &nbsp;·&nbsp; [`06 Netrunner Feedback`](#community) &nbsp;·&nbsp; [`07 Telemetry`](#benchmarks)
 
 </div>
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
+    <img alt="" src="./assets/divider-light.svg" width="100%">
+  </picture>
+</p>
 
-## <img src="https://api.iconify.design/lucide/zap.svg?color=%2306b6d4&width=22&height=22" width="22" height="22" align="absmiddle" /> Why Sandevistan?
+<a id="why"></a>
+## <img src="https://api.iconify.design/lucide/zap.svg?color=%23eab308&width=22&height=22" width="22" height="22" align="absmiddle" /> `// 01` Why Jack In Sandevistan?
 
-Quantitative factor research usually stalls on the same three walls:
+In Night City, hesitation gets you flatlined. In quant research, slow loops cost you the alpha. Most pipelines hit the exact same three walls:
 
 - Your alpha idea is 5 lines of math — yet sweeping **5,000+ symbols × tens of thousands of bars × thousands of parameter combos** turns your CPU into a space heater;
-- Naive GPU tensor execution materializes giant `[B, T, N]` intermediates and crashes with **OOM**;
-- Writing custom CUDA/C++ extensions means fighting build chains, recompiling on every formula tweak, and chasing subtle numerical drift.
+- Naive GPU tensor execution materializes giant `[B, T, N]` intermediates and blows straight into **OOM**;
+- Hand-rolling CUDA/C++ extensions means fighting toolchains, recompiling on every formula tweak, and chasing subtle numerical drift.
 
-**Sandevistan** is a **lazy GPU factor-graph compiler and vectorized backtesting engine** built for daily and intraday quantitative research. Point it at your own CSV / Parquet market data, write clean NumPy-style factor expressions, and let the engine handle the rest:
+**Sandevistan** is a **lazy GPU factor-graph compiler and vectorized backtesting engine** built for daily and intraday quantitative research. Plug in your own CSV / Parquet market files, write clean NumPy-style expressions, and let the cyberware handle the overclocking:
 
 <table>
 <tr>
 <td width="50%">
-<img src="https://api.iconify.design/lucide/cpu.svg?color=%2306b6d4&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>Lazy Graph + Triton Kernel Fusion</strong><br />
+<img src="https://api.iconify.design/lucide/cpu.svg?color=%2300c8d7&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>Lazy Graph + Triton Kernel Fusion</strong><br />
 Automatic CSE, stage partitioning, and dynamic Triton / Gluon codegen — <strong>zero C++ / NVCC build dependencies</strong>, with compiled binaries reused across tensor shapes.
 </td>
 <td width="50%">
-<img src="https://api.iconify.design/lucide/gauge.svg?color=%2306b6d4&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>Online Reduction &amp; Strict VRAM Control</strong><br />
-Large parameter sweeps reduce Pearson IC online without materializing <code>[B, T, N]</code> tensors — even an <strong>8 GB laptop GPU</strong> sweeps full-market grids smoothly.
+<img src="https://api.iconify.design/lucide/gauge.svg?color=%23ff003c&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>Online Reduction &amp; Strict VRAM Control</strong><br />
+Large parameter sweeps reduce Pearson IC online without materializing <code>[B, T, N]</code> tensors — even an <strong>8 GB laptop GPU</strong> sweeps full-market grids cleanly.
 </td>
 </tr>
 <tr>
 <td width="50%">
-<img src="https://api.iconify.design/lucide/database.svg?color=%2306b6d4&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>Bring Your Own Data + Native Resampling</strong><br />
+<img src="https://api.iconify.design/lucide/database.svg?color=%23eab308&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>Bring Your Own Data + Native Resampling</strong><br />
 <code>sdv.load()</code> ingests CSV / Parquet directories with auto schema mapping, file-level date pruning, parallel resampling, and sub-second <code>mmap</code> caching.
 </td>
 <td width="50%">
-<img src="https://api.iconify.design/lucide/server.svg?color=%2306b6d4&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>Cross-Factor Reuse &amp; Multi-GPU Scaling</strong><br />
+<img src="https://api.iconify.design/lucide/server.svg?color=%2300c8d7&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>Cross-Factor Reuse &amp; Multi-GPU Scaling</strong><br />
 Batch factor evaluation shares common stages with <strong>bitwise <code>0.0</code> parity</strong>; scale out across GPUs via Ray Core with no NVLink required.
 </td>
 </tr>
 </table>
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
+    <img alt="" src="./assets/divider-light.svg" width="100%">
+  </picture>
+</p>
 
 <a id="architecture"></a>
-## <img src="https://api.iconify.design/lucide/layers.svg?color=%2306b6d4&width=22&height=22" width="22" height="22" align="absmiddle" /> System Architecture
+## <img src="https://api.iconify.design/lucide/layers.svg?color=%2300c8d7&width=22&height=22" width="22" height="22" align="absmiddle" /> `// 02` System Architecture
 
 From your local CSV / Parquet market files, through lazy expression compilation and Triton kernel fusion, straight to single- or multi-GPU execution and strategy outputs:
 
@@ -74,16 +88,23 @@ From your local CSV / Parquet market files, through lazy expression compilation 
 
 > For detailed engine layers, Ray multi-GPU deployment topology, grid-search dataflow, and module dependencies, see the full [**Architecture Atlas (`docs/architecture.md`)**](./docs/architecture.md#architecture-en).
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
+    <img alt="" src="./assets/divider-light.svg" width="100%">
+  </picture>
+</p>
 
 <a id="install"></a>
-## <img src="https://api.iconify.design/lucide/terminal.svg?color=%2306b6d4&width=22&height=22" width="22" height="22" align="absmiddle" /> Requirements & Installation
+## <img src="https://api.iconify.design/lucide/terminal.svg?color=%23ff003c&width=22&height=22" width="22" height="22" align="absmiddle" /> `// 03` Requirements & Installation
 
 - **Hardware**: CUDA-capable NVIDIA GPU (verified on RTX 4060 Laptop 8 GB, RTX 3090 24 GB, and A100-SXM4-40GB)
 - **OS**: Linux + CUDA (CUDA 12.8 recommended)
 - **Core Dependencies**: `Python >= 3.10`, `numpy >= 1.24`, `torch >= 2.11`, `triton >= 3.6`
 
-> **Why `triton >= 3.6`?** Wide cross-sectional on-chip sorting (`cs_rank` / Spearman) uses Triton 3.6+ Gluon primitives (such as `num_warps`), which raise `AttributeError` on Triton 3.4. If you need a fallback path for older Triton/PyTorch environments, let us know in an Issue!
+> **`[SYS.NOTE]` Why `triton >= 3.6`?**  
+> Wide cross-sectional on-chip sorting (`cs_rank` / Spearman) uses Triton 3.6+ Gluon primitives (such as `num_warps`), which raise `AttributeError` on Triton 3.4. If you need a fallback path for older Triton/PyTorch stacks, let us know in an Issue!
 
 ```bash
 git clone https://github.com/2077wateR/Sandevistan.git
@@ -96,10 +117,16 @@ pip install -e ".[io]"
 pip install -e ".[io,cluster]"
 ```
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
+    <img alt="" src="./assets/divider-light.svg" width="100%">
+  </picture>
+</p>
 
 <a id="quickstart"></a>
-## <img src="https://api.iconify.design/lucide/rocket.svg?color=%2306b6d4&width=22&height=22" width="22" height="22" align="absmiddle" /> Quick Start: Using Your Own Market Data
+## <img src="https://api.iconify.design/lucide/rocket.svg?color=%23eab308&width=22&height=22" width="22" height="22" align="absmiddle" /> `// 04` Quick Start: Using Your Own Market Data
 
 Sandevistan works directly on your own **CSV / Parquet** files — no manual pivoting into 2D matrices required.
 
@@ -107,7 +134,7 @@ Sandevistan works directly on your own **CSV / Parquet** files — no manual piv
 
 - **Flexible path inputs**: a single `.parquet` / `.csv` file, a directory (recursively scanned, with automatic file-level date pruning for date-named files like `2024-01-02.parquet` or `20240102.parquet`), a glob pattern (`"my_data/*.parquet"`), or a list of paths.
 - **Long-form table schema**: just include a **timestamp column**, a **symbol/code column**, and **OHLCV/amount fields** (`open`, `high`, `low`, `close`, `volume`, `amount`):
-  - Timestamp columns are auto-detected across `trade_time`, `datetime`, `timestamp`, and `date` when `date_col=None`;
+  - Timestamp columns auto-detect across `trade_time`, `datetime`, `timestamp`, and `date` when `date_col=None`;
   - `vol` automatically maps to `volume`;
   - Per-symbol CSV files without a code column automatically use the **filename stem** as the symbol code;
   - Any custom column naming maps cleanly via `column_map={"your_col": "standard_col"}`.
@@ -118,7 +145,7 @@ Sandevistan works directly on your own **CSV / Parquet** files — no manual piv
 import sandevistan as sdv
 
 # 1. Load your own CSV / Parquet file or directory
-#    If your raw files are minute bars, pass freq="1d" (or "15m" / "60m") to resample
+#    If raw files are minute bars, pass freq="1d" (or "15m" / "60m") to resample
 #    in parallel on the fly and persist an instant mmap cache for subsequent runs
 data = sdv.load(
     "path/to/your_market_data",
@@ -231,10 +258,16 @@ cluster_zoo = sdv.cluster_eval_factors(
 )
 ```
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
+    <img alt="" src="./assets/divider-light.svg" width="100%">
+  </picture>
+</p>
 
 <a id="api-reference"></a>
-## <img src="https://api.iconify.design/lucide/book-open.svg?color=%2306b6d4&width=22&height=22" width="22" height="22" align="absmiddle" /> Common Functions, Modes & Default Parameters
+## <img src="https://api.iconify.design/lucide/book-open.svg?color=%2300c8d7&width=22&height=22" width="22" height="22" align="absmiddle" /> `// 05` Common Functions, Modes & Default Parameters
 
 ### 1. Data Loading: `sdv.load(...)` → `MarketData`
 
@@ -243,12 +276,12 @@ Returns a `MarketData` object exposing `data.dates`, `data.codes`, `data.close` 
 | Parameter | Default | Modes & Description |
 | :--- | :--- | :--- |
 | `sources` | *(required)* | Single CSV/Parquet file, directory (recursive scan), glob pattern, or list of paths |
-| `fields` | `("open", "high", "low", "close", "volume", "amount")` | Numeric fields to load; missing fields are gracefully skipped while label price & volume are always read internally |
+| `fields` | `("open", "high", "low", "close", "volume", "amount")` | Numeric fields to load; missing fields are skipped while label price & volume are read internally |
 | `date_col` | `None` | Timestamp column name; `None` auto-detects `trade_time` / `datetime` / `timestamp` / `date` |
 | `code_col` | `"code"` | Asset identifier column; single-asset CSVs missing this column fall back to filename stem |
 | `column_map` | `None` | Source-to-target rename dict, e.g. `{"ts": "date", "vol": "volume"}`; auto-maps `vol` when `None` |
 | `freq` | `None` | Target resample frequency such as `"5m"`, `"15m"`, `"60m"`, `"1d"`; `None` keeps native bars |
-| `session` | `"calendar"` | Resampling bucket mode: `"calendar"` (epoch-aligned bins using last observed bar timestamp) or `"cn_a"` (China A-share morning/afternoon session schedule) |
+| `session` | `"calendar"` | Resampling bucket mode: `"calendar"` (epoch-aligned bins) or `"cn_a"` (China A-share morning/afternoon session schedule) |
 | `agg_map` | `None` | Custom per-field aggregations: `"first"` / `"max"` / `"min"` / `"last"` / `"sum"` / `"mean"` |
 | `start_date` / `end_date` | `None` | Inclusive date bounds (e.g. `"2023-01-01"`), with file-level pruning |
 | `fwd_horizon` | `1` | Forward return label horizon in bars |
@@ -301,7 +334,7 @@ Returns a `MarketData` object exposing `data.dates`, `data.codes`, `data.close` 
 | `sdv.compute` | `(exprs, *, config=None, use_cuda_graph=None)` | Compiles and evaluates one or more `Expr` into `float32` CUDA tensors; set `use_cuda_graph=True` for static-shape Graph replay |
 | `sdv.CompileConfig` | `compute_dtype="float64"`, `block_n=128`, `pointwise_block=1024`, `fuse_epilogues=True`, `fuse_online_ic="auto"`, `use_cuda_graph=False`, `locality_first=True`, `reuse_param_subgraphs=True` | Controls fusion precision, online IC routing, locality-first VRAM scheduling, and partial-param subgraph reuse; use `compute_dtype="float32"` for large sweeps |
 | `sdv.grid_search` | `(expr, params, forward_returns, *, metrics=("ic",), slices=None, param_chunk_size="auto", config=None, warmup_bars=None, fuse_online_ic=None, portfolio_config=None, tradable_mask=None)` | `metrics` accepts any subset of `"ic"`, `"rank_ic"`, `"portfolio"`, `"long_short"`, `"top_k"`; `param_chunk_size="auto"` adapts to live VRAM & SM count and enables online IC fusion under memory pressure |
-| `sdv.eval_factors` | `(factors, forward_returns, *, data=None, metrics=("ic", "rank_ic"), slices=None, warmup_bars=None, config=None, portfolio_config=None, tradable_mask=None, reuse_factor_stages="auto", cache_vram_mb=None)` | Evaluates a `{name: Expr | callable}` library; `reuse_factor_stages="auto"` enables cross-factor Stage CSE & shared return pre-sorting |
+| `sdv.eval_factors` | `(factors, forward_returns, *, data=None, metrics=("ic", "rank_ic"), slices=None, warmup_bars=None, config=None, portfolio_config=None, tradable_mask=None, reuse_factor_stages="auto", cache_vram_mb=None)` | Evaluates a `{name: Expr \| callable}` library; `reuse_factor_stages="auto"` enables cross-factor Stage CSE & shared return pre-sorting |
 | `sdv.cs_ic` | `(x, fwd_ret, method="spearman")` | Cross-sectional IC per bar; `method` is `"spearman"` (default) or `"pearson"` |
 | `sdv.combine_factors` | `(factors, fwd_ret=None, *, method="icir", win=60, lag=1, shrinkage=0.1, min_periods=None)` | Strictly lagged multi-factor combination; `method` supports `"equal"`, `"ic"`, `"icir"` (default), and `"max_icir"` (shrunk-covariance optimal ICIR weights) |
 
@@ -339,17 +372,23 @@ Returns a `MarketData` object exposing `data.dates`, `data.codes`, `data.close` 
 
 </details>
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
+    <img alt="" src="./assets/divider-light.svg" width="100%">
+  </picture>
+</p>
 
 <a id="community"></a>
-## <img src="https://api.iconify.design/lucide/git-pull-request.svg?color=%2306b6d4&width=22&height=22" width="22" height="22" align="absmiddle" /> Try It, Break It, Help Make It Faster!
+## <img src="https://api.iconify.design/lucide/git-pull-request.svg?color=%23ff003c&width=22&height=22" width="22" height="22" align="absmiddle" /> `// 06` Try It, Break It, Help Overclock It!
 
-Sandevistan is under active development — **we want you to run it on your own datasets, your own alpha ideas, and your own GPUs, and tell us where it breaks or where it can go even faster!**
+> **`[NETRUNNER CALL]`** Chrome only gets battle-tested in the wild. Run Sandevistan on your own market files, weirdest alpha expressions, and local GPUs — then drop every bug and optimization idea into **Issues / PRs**!
 
 <table>
 <tr>
 <td width="50%" valign="top">
-<img src="https://api.iconify.design/lucide/bug.svg?color=%23f59e0b&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>Bug Reports We Love</strong>
+<img src="https://api.iconify.design/lucide/bug.svg?color=%23ff003c&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>Bug Reports We Love</strong>
 <ul>
   <li><strong>Numerical parity</strong>: discrepancies vs NumPy / Pandas / TA-Lib, or edge cases with <code>NaN</code>, <code>±Inf</code>, ties, suspension masks, or non-contiguous inputs;</li>
   <li><strong>VRAM &amp; OOM</strong>: unexpected OOMs, memory spikes, or retention on specific GPUs or <code>[T, N, P]</code> shapes;</li>
@@ -357,7 +396,7 @@ Sandevistan is under active development — **we want you to run it on your own 
 </ul>
 </td>
 <td width="50%" valign="top">
-<img src="https://api.iconify.design/lucide/sparkles.svg?color=%23818cf8&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>Optimization Ideas &amp; PRs</strong>
+<img src="https://api.iconify.design/lucide/sparkles.svg?color=%23eab308&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>Optimization Ideas &amp; PRs</strong>
 <ul>
   <li><strong>New operators</strong>: native GPU <code>rolling_quantile</code> (completing Qlib Alpha158 to 158/158), dynamic <code>sdv.param()</code> windows for <code>delay</code> / <code>rolling_*</code>;</li>
   <li><strong>Market realism</strong>: asymmetric limit-up/down masks (<code>buyable_mask</code> / <code>sellable_mask</code>), native <code>adj_factor</code> adjustment, benchmark excess &amp; walk-forward pipelines;</li>
@@ -367,16 +406,22 @@ Sandevistan is under active development — **we want you to run it on your own 
 </tr>
 </table>
 
-> Including your **GPU model & VRAM**, `torch / triton / python` versions, shape `[T, N, P]`, and a minimal repro snippet helps us diagnose and fix issues fast.
+> Including your **GPU model & VRAM**, `torch / triton / python` versions, shape `[T, N, P]`, and a minimal repro snippet helps us diagnose and patch bugs fast.
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
+    <img alt="" src="./assets/divider-light.svg" width="100%">
+  </picture>
+</p>
 
 <a id="benchmarks"></a>
-## <img src="https://api.iconify.design/lucide/bar-chart-3.svg?color=%2306b6d4&width=22&height=22" width="22" height="22" align="absmiddle" /> Audited Benchmarks & Verification Data
+## <img src="https://api.iconify.design/lucide/bar-chart-3.svg?color=%2300c8d7&width=22&height=22" width="22" height="22" align="absmiddle" /> `// 07` Audited Benchmarks & Multi-GPU Telemetry
 
-> Every number below comes from real GPU hardware runs backed by independent audits (locked source SHA-256 manifests, zero-spill kernel verification `0 spills`, physical VRAM telemetry, and independent numerical oracles) — no synthetic extrapolations.
+> **`[TELEMETRY MODE]`** Switching to strict engineering mode. Every figure below comes from real GPU hardware runs backed by independent audits (locked source SHA-256 manifests, zero-spill verification `0 spills`, physical VRAM polling, and independent numerical oracles) — zero synthetic extrapolations.
 
-### <img src="https://api.iconify.design/lucide/shield-check.svg?color=%2310b981&width=18&height=18" width="18" height="18" align="absmiddle" /> 1. Accuracy & Correctness Verification
+### <img src="https://api.iconify.design/lucide/shield-check.svg?color=%23eab308&width=18&height=18" width="18" height="18" align="absmiddle" /> 1. Accuracy & Correctness Verification
 
 | Verification Scope | Coverage | Audited Result |
 | :--- | :--- | :--- |
@@ -387,7 +432,7 @@ Sandevistan is under active development — **we want you to run it on your own 
 ---
 
 <a id="a100-benchmarks"></a>
-### <img src="https://api.iconify.design/lucide/server.svg?color=%236366f1&width=18&height=18" width="18" height="18" align="absmiddle" /> 2. Dual-GPU `2× NVIDIA A100-SXM4-40GB` Benchmarks
+### <img src="https://api.iconify.design/lucide/server.svg?color=%23ff003c&width=18&height=18" width="18" height="18" align="absmiddle" /> 2. Dual-GPU `2× NVIDIA A100-SXM4-40GB` Benchmarks
 
 **Environment**: `2× NVIDIA A100-SXM4-40GB` (`sm_80`, `108 SMs` / `40,536 MiB` VRAM per GPU, `PHB` interconnect **without NVLink**), Python `3.12.3`, PyTorch `2.11.0+cu128`, Triton `3.6.0`, Ray `2.61.0`.
 
@@ -428,7 +473,7 @@ Workload: `2× cs_rank(ties="average")` cross-sectional reversal + 3-slice Pears
 
 ---
 
-### <img src="https://api.iconify.design/lucide/cpu.svg?color=%2306b6d4&width=18&height=18" width="18" height="18" align="absmiddle" /> 3. Single-GPU Consumer Baseline (`1× RTX 4060 Laptop 8 GB` + `i9-12900HX`)
+### <img src="https://api.iconify.design/lucide/cpu.svg?color=%2300c8d7&width=18&height=18" width="18" height="18" align="absmiddle" /> 3. Single-GPU Consumer Baseline (`1× RTX 4060 Laptop 8 GB` + `i9-12900HX`)
 
 #### 3.1 Cross-Engine Comparison & 50,000-Bar Tracks
 
@@ -460,9 +505,9 @@ Workload: `2× cs_rank(ties="average")` cross-sectional reversal + 3-slice Pears
 
 ---
 
-### <img src="https://api.iconify.design/lucide/activity.svg?color=%2338bdf8&width=18&height=18" width="18" height="18" align="absmiddle" /> 4. Dual-GPU `2× RTX 3090 (24 GB)` Hardware-Adaptive Preview (`v1.9`, In Progress)
+### <img src="https://api.iconify.design/lucide/activity.svg?color=%23eab308&width=18&height=18" width="18" height="18" align="absmiddle" /> 4. Dual-GPU `2× RTX 3090 (24 GB)` Hardware-Adaptive Preview (`v1.9`, In Progress)
 
-> **Status Note**: Measured on **`2× NVIDIA GeForce RTX 3090 (24 GB, sm_86, 82 SMs)`** for the upcoming `v1.9` hardware-adaptive & heterogeneous scheduling release (all `0 spills`, `0` VRAM leak, bitwise `0.0` IC/RankIC parity). Final dual-GPU re-verification of the dynamic online-IC workspace budget fix is underway before merging to `main`.
+> **`[STATUS]`** Measured on **`2× NVIDIA GeForce RTX 3090 (24 GB, sm_86, 82 SMs)`** for the upcoming `v1.9` hardware-adaptive & heterogeneous scheduling release (all `0 spills`, `0` VRAM leak, bitwise `0.0` IC/RankIC parity). Final dual-GPU re-verification of the dynamic online-IC workspace budget fix is underway before merging to `main`.
 
 | Capability | Scenario (`2× RTX 3090`) | Measured Result | Engineering Highlight |
 | :--- | :--- | :--- | :--- |
@@ -472,9 +517,15 @@ Workload: `2× cs_rank(ties="average")` cross-sectional reversal + 3-slice Pears
 | **Heterogeneous VRAM Cap** | Hardware-capped GPU1 VRAM to `6%` / `10%` of GPU0 | Top-K `static 15.16 s → guided 14.55 s`<br>1,035 factors `20.18 s → 16.06 s` (`1.44×` dispatch) | **Zero straggler bottleneck**: GPU0 keeps full batch/cache while GPU1 auto-scales down, zero OOM |
 | **Multi-GPU Factor CSE** | 435 open factors / 1,035 mining factors | 435 cold `118.67 s → 23.01 s` (**`5.16×`**)<br>1,035 `25.14 s → 13.10 s` (**`1.92×`** E2E / `2.18×` dispatch) | Per-GPU Belady Stage cache, `49%–64%` stages skipped |
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
+    <img alt="" src="./assets/divider-light.svg" width="100%">
+  </picture>
+</p>
 
-## <img src="https://api.iconify.design/lucide/alert-triangle.svg?color=%23f59e0b&width=22&height=22" width="22" height="22" align="absmiddle" /> Known Boundaries & Practical Notes
+## <img src="https://api.iconify.design/lucide/alert-triangle.svg?color=%23ff003c&width=22&height=22" width="22" height="22" align="absmiddle" /> `// 08` Known Boundaries & Practical Notes
 
 1. **Price Adjustment**: `sdv.load()` reads raw OHLCV columns without automatic `adj_factor` adjustment; apply forward-adjustment factors before cross-day production research.
 2. **Symmetric Tradability Mask**: `tradable_mask` is currently symmetric (ideal for halted/suspended stocks) and does not yet distinguish asymmetric limit-up/limit-down rules.
@@ -482,10 +533,17 @@ Workload: `2× cs_rank(ties="average")` cross-sectional reversal + 3-slice Pears
 4. **Rolling Quantile**: Native GPU `rolling_quantile` is not yet implemented.
 5. **Triton Version**: Wide cross-sectional Gluon sorting currently requires `triton >= 3.6`.
 
----
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
+    <img alt="" src="./assets/divider-light.svg" width="100%">
+  </picture>
+</p>
 
 <div align="center">
 
-<img src="https://api.iconify.design/lucide/zap.svg?color=%2306b6d4&width=18&height=18" width="18" height="18" align="absmiddle" /> **Find it useful? Drop a Star, try it on your own data, and open an Issue with any bugs or optimization ideas!**
+<img src="https://api.iconify.design/lucide/zap.svg?color=%23eab308&width=18&height=18" width="18" height="18" align="absmiddle" /> **`WAKE UP, QUANT. WE HAVE FACTORS TO BURN.`**<br />
+Like the chrome? Drop a **Star**, overclock your own data, and open an **Issue** with any bugs or optimization ideas!
 
 </div>
