@@ -83,7 +83,11 @@ Batch factor evaluation shares common stages with <strong>bitwise <code>0.0</cod
 From your local CSV / Parquet market files, through lazy expression compilation and Triton kernel fusion, straight to single- or multi-GPU execution and strategy outputs:
 
 <p align="center">
-  <img src="./docs/assets/architecture-overview-en.svg" alt="Sandevistan System Architecture Overview" width="100%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/architecture-en-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/architecture-en-light.svg">
+    <img src="./assets/architecture-en-light.svg" alt="Sandevistan System Architecture Overview" width="100%">
+  </picture>
 </p>
 
 > For detailed engine layers, Ray multi-GPU deployment topology, grid-search dataflow, and module dependencies, see the full [**Architecture Atlas (`docs/architecture.md`)**](./docs/architecture.md#architecture-en).

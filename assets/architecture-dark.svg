@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="520" viewBox="0 0 960 520" fill="none" role="img" aria-labelledby="arch-zh-dark-title">
+  <title id="arch-zh-dark-title">Sandevistan 系统架构全景图（赛博朋克深色版）</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="960" y2="520" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#05050A"/>
+      <stop offset="55%" stop-color="#0B0C16"/>
+      <stop offset="100%" stop-color="#110914"/>
+    </linearGradient>
+    <linearGradient id="topBar" x1="0" y1="0" x2="960" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FCEE0A"/>
+      <stop offset="55%" stop-color="#00F0FF"/>
+      <stop offset="100%" stop-color="#FF003C"/>
+    </linearGradient>
+    <radialGradient id="gpuGlow" cx="62%" cy="56%" r="32%">
+      <stop offset="0%" stop-color="#FF003C" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#FF003C" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="cyanGlow" cx="15%" cy="32%" r="34%">
+      <stop offset="0%" stop-color="#00F0FF" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#00F0FF" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1E2438" stroke-width="0.7" stroke-opacity="0.7"/>
+    </pattern>
+    <pattern id="scan" width="4" height="4" patternUnits="userSpaceOnUse">
+      <line x1="0" y1="0" x2="4" y2="0" stroke="#00F0FF" stroke-opacity="0.045" stroke-width="1"/>
+    </pattern>
+    <marker id="arrowCyan" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M 0,1 L 8.5,4.5 L 0,8 z" fill="#00F0FF"/>
+    </marker>
+    <marker id="arrowRed" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M 0,1 L 8.5,4.5 L 0,8 z" fill="#FF003C"/>
+    </marker>
+    <marker id="arrowYellow" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M 0,1 L 8.5,4.5 L 0,8 z" fill="#FCEE0A"/>
+    </marker>
+    <clipPath id="frameClip">
+      <polygon points="20,0 960,0 960,500 940,520 0,520 0,20"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#frameClip)">
+    <rect width="960" height="520" fill="url(#bg)"/>
+    <rect width="960" height="520" fill="url(#grid)"/>
+    <rect width="960" height="520" fill="url(#cyanGlow)"/>
+    <rect width="960" height="520" fill="url(#gpuGlow)"/>
+    <rect width="960" height="520" fill="url(#scan)"/>
+
+    <!-- Top Tactical Bar -->
+    <rect x="0" y="0" width="960" height="3.5" fill="url(#topBar)"/>
+    <polygon points="20,0 264,0 250,24 0,24 0,20" fill="#FCEE0A"/>
+    <text x="22" y="16" fill="#05050A" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="11" font-weight="800" letter-spacing="1.2">SYS.MAP // SANDEVISTAN PIPELINE</text>
+    <text x="936" y="17" text-anchor="end" fill="#00F0FF" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="10.5" font-weight="600" letter-spacing="1">ZERO C++ BUILD  ·  ONLINE IC  ·  0 SPILLS</text>
+
+    <!-- Column Headers -->
+    <text x="36" y="64" fill="#FCEE0A" font-family="'JetBrains Mono', 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="700" letter-spacing="0.8">// 01 输入层</text>
+    <line x1="36" y1="74" x2="224" y2="74" stroke="#FCEE0A" stroke-opacity="0.55" stroke-width="1.2"/>
+
+    <text x="276" y="64" fill="#00F0FF" font-family="'JetBrains Mono', 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="700" letter-spacing="0.8">// 02 编译与 GPU 执行</text>
+    <line x1="276" y1="74" x2="696" y2="74" stroke="#00F0FF" stroke-opacity="0.55" stroke-width="1.2"/>
+
+    <text x="748" y="64" fill="#FF003C" font-family="'JetBrains Mono', 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13" font-weight="700" letter-spacing="0.8">// 03 研究产出</text>
+    <line x1="748" y1="74" x2="926" y2="74" stroke="#FF003C" stroke-opacity="0.65" stroke-width="1.2"/>
+
+    <!-- Routing Paths -->
+    <!-- Market panels -> Factors -->
+    <path d="M 130,188 L 130,264" fill="none" stroke="#00F0FF" stroke-width="1.8" marker-end="url(#arrowCyan)"/>
+    <!-- Market panels -> GPU execution -->
+    <path d="M 224,142 L 594,142 L 604,152 L 604,264" fill="none" stroke="#00F0FF" stroke-width="1.8" marker-end="url(#arrowCyan)"/>
+    <rect x="316" y="114" width="236" height="22" rx="3" fill="#080B14" stroke="#00F0FF" stroke-opacity="0.45" stroke-width="1"/>
+    <text x="434" y="129" text-anchor="middle" fill="#94E2FF" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="500">已对齐行情面板 · fwd_ret · 停牌掩码</text>
+
+    <!-- Factors -> Execution plan -->
+    <path d="M 224,310 L 274,310" fill="none" stroke="#00F0FF" stroke-width="1.8" marker-end="url(#arrowCyan)"/>
+    <!-- Execution plan -> GPU execution (focus crimson) -->
+    <path d="M 464,310 L 514,310" fill="none" stroke="#FF003C" stroke-width="2.2" marker-end="url(#arrowRed)"/>
+
+    <!-- GPU execution -> 3 Research Outputs -->
+    <path d="M 696,284 L 716,284 L 722,278 L 722,148 L 728,142 L 746,142" fill="none" stroke="#FCEE0A" stroke-width="1.8" marker-end="url(#arrowYellow)"/>
+    <path d="M 696,310 L 746,310" fill="none" stroke="#FCEE0A" stroke-width="1.8" marker-end="url(#arrowYellow)"/>
+    <path d="M 696,336 L 716,336 L 722,342 L 722,424 L 728,430 L 746,430" fill="none" stroke="#FCEE0A" stroke-width="1.8" marker-end="url(#arrowYellow)"/>
+
+    <!-- Node 1: 行情面板 -->
+    <g transform="translate(36, 98)">
+      <polygon points="10,0 188,0 188,80 178,90 0,90 0,10" fill="#0B1120" stroke="#00F0FF" stroke-width="1.5"/>
+      <polygon points="10,0 44,0 38,5 5,5 5,32 0,38 0,10" fill="#FCEE0A"/>
+      <text x="16" y="32" fill="#F8FAFC" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="16" font-weight="700">用户行情面板</text>
+      <text x="16" y="54" fill="#00F0FF" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="11.5" font-weight="600">sdv.load() · CSV / Parquet</text>
+      <text x="16" y="74" fill="#94A3B8" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">自动对齐 · 多周期降频 · mmap</text>
+    </g>
+
+    <!-- Node 2: 因子表达式与参数 -->
+    <g transform="translate(36, 266)">
+      <polygon points="10,0 188,0 188,80 178,90 0,90 0,10" fill="#0B1120" stroke="#00F0FF" stroke-width="1.5"/>
+      <rect x="0" y="24" width="3.5" height="42" fill="#00F0FF"/>
+      <text x="16" y="32" fill="#F8FAFC" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="16" font-weight="700">因子与参数表达</text>
+      <text x="16" y="54" fill="#FCEE0A" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="11.5" font-weight="600">Expr · Param · Alpha101</text>
+      <text x="16" y="74" fill="#94A3B8" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">60+ 量化算子 · 惰性建图</text>
+    </g>
+
+    <!-- Node 3: 编译与执行计划 -->
+    <g transform="translate(276, 266)">
+      <polygon points="10,0 188,0 188,80 178,90 0,90 0,10" fill="#0B1120" stroke="#00F0FF" stroke-width="1.5"/>
+      <rect x="0" y="24" width="3.5" height="42" fill="#00F0FF"/>
+      <text x="16" y="32" fill="#F8FAFC" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="16" font-weight="700">编译与执行计划</text>
+      <text x="16" y="54" fill="#00F0FF" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="11.5" font-weight="600">partition / codegen / CSE</text>
+      <text x="16" y="74" fill="#94A3B8" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">去重切分 · 动态生成 Triton 核</text>
+    </g>
+
+    <!-- Node 4: GPU 执行核心 (Focal Crimson + Yellow) -->
+    <g transform="translate(516, 266)">
+      <polygon points="10,0 180,0 180,80 170,90 0,90 0,10" fill="#1C0B15" stroke="#FF003C" stroke-width="2"/>
+      <polygon points="10,0 56,0 50,6 6,6 6,30 0,36 0,10" fill="#FF003C"/>
+      <polygon points="180,62 180,80 170,90 144,90 150,84 166,84 174,76 174,68" fill="#FCEE0A"/>
+      <text x="16" y="32" fill="#FCEE0A" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="16" font-weight="800">GPU 超频执行</text>
+      <text x="16" y="54" fill="#FF6B8B" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="11.5" font-weight="700">runtime / cluster (Ray)</text>
+      <text x="16" y="74" fill="#F1F5F9" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">显存控盘 · Gluon 排序 · 多卡</text>
+    </g>
+
+    <!-- Output 1: 因子值 -->
+    <g transform="translate(748, 98)">
+      <polygon points="10,0 178,0 178,80 168,90 0,90 0,10" fill="#0B1120" stroke="#FCEE0A" stroke-opacity="0.85" stroke-width="1.5"/>
+      <text x="16" y="32" fill="#F8FAFC" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="15.5" font-weight="700">因子值与合成</text>
+      <text x="16" y="54" fill="#FCEE0A" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="11.5" font-weight="600">compute() / combine</text>
+      <text x="16" y="74" fill="#94A3B8" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">按时间 × 标的精确输出</text>
+    </g>
+
+    <!-- Output 2: IC 与网格搜索 -->
+    <g transform="translate(748, 266)">
+      <polygon points="10,0 178,0 178,80 168,90 0,90 0,10" fill="#0B1120" stroke="#FCEE0A" stroke-opacity="0.85" stroke-width="1.5"/>
+      <text x="16" y="32" fill="#F8FAFC" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="15.5" font-weight="700">IC 与参数快筛</text>
+      <text x="16" y="54" fill="#FCEE0A" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="11.5" font-weight="600">grid_search / eval</text>
+      <text x="16" y="74" fill="#94A3B8" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">在线归约 · 多切片 · memmap</text>
+    </g>
+
+    <!-- Output 3: 组合回测 -->
+    <g transform="translate(748, 386)">
+      <polygon points="10,0 178,0 178,80 168,90 0,90 0,10" fill="#0B1120" stroke="#FCEE0A" stroke-opacity="0.85" stroke-width="1.5"/>
+      <text x="16" y="32" fill="#F8FAFC" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="15.5" font-weight="700">组合回测与报表</text>
+      <text x="16" y="54" fill="#FCEE0A" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="11.5" font-weight="600">quick_backtest()</text>
+      <text x="16" y="74" fill="#94A3B8" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">停牌锁仓 · 扣费净值 · 绩效表</text>
+    </g>
+
+    <!-- Footer Legend -->
+    <line x1="36" y1="490" x2="926" y2="490" stroke="#1E293B" stroke-width="1"/>
+    <line x1="36" y1="505" x2="62" y2="505" stroke="#00F0FF" stroke-width="2"/>
+    <text x="70" y="509" fill="#94A3B8" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">数据与表达流</text>
+    <line x1="176" y1="505" x2="202" y2="505" stroke="#FF003C" stroke-width="2.2"/>
+    <text x="210" y="509" fill="#94A3B8" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">编译计划进入 GPU 执行</text>
+    <line x1="366" y1="505" x2="392" y2="505" stroke="#FCEE0A" stroke-width="2"/>
+    <text x="400" y="509" fill="#94A3B8" font-family="'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">研究结果产出</text>
+  </g>
+
+  <polygon points="20,1 959,1 959,500 940,519 1,519 1,20" fill="none" stroke="#00F0FF" stroke-opacity="0.55" stroke-width="1.5"/>
+</svg>

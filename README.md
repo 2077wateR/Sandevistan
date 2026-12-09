@@ -83,7 +83,11 @@
 从你本地的 CSV / Parquet 行情目录出发，经惰性表达式编译与 Triton 算子融合，直达单卡 / 多卡 GPU 执行与策略输出：
 
 <p align="center">
-  <img src="./docs/assets/architecture-overview.svg" alt="Sandevistan 系统全景架构图" width="100%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/architecture-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/architecture-light.svg">
+    <img src="./assets/architecture-light.svg" alt="Sandevistan 系统全景架构图" width="100%">
+  </picture>
 </p>
 
 > 更多分层设计、Ray 双卡部署拓扑、网格搜索流转与模块依赖图，请查看完整 [**架构图集 (`docs/architecture.md`)**](./docs/architecture.md)。

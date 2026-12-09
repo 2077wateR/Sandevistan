@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="520" viewBox="0 0 960 520" fill="none" role="img" aria-labelledby="arch-en-light-title">
+  <title id="arch-en-light-title">Sandevistan System Architecture Overview (Cyberpunk Light)</title>
+  <defs>
+    <linearGradient id="bgEL" x1="0" y1="0" x2="960" y2="520" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FAFBF5"/>
+      <stop offset="55%" stop-color="#F4F6FA"/>
+      <stop offset="100%" stop-color="#FFFBEB"/>
+    </linearGradient>
+    <pattern id="gridEL" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#CBD5E1" stroke-width="0.7" stroke-opacity="0.55"/>
+    </pattern>
+    <marker id="arrowCyanEL" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M 0,1 L 8.5,4.5 L 0,8 z" fill="#0E7490"/>
+    </marker>
+    <marker id="arrowRedEL" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M 0,1 L 8.5,4.5 L 0,8 z" fill="#FF003C"/>
+    </marker>
+    <marker id="arrowInkEL" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto">
+      <path d="M 0,1 L 8.5,4.5 L 0,8 z" fill="#0A0B14"/>
+    </marker>
+    <clipPath id="frameClipEL">
+      <polygon points="20,0 960,0 960,500 940,520 0,520 0,20"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#frameClipEL)">
+    <rect width="960" height="520" fill="url(#bgEL)"/>
+    <rect width="960" height="520" fill="url(#gridEL)"/>
+
+    <rect x="0" y="0" width="960" height="4.5" fill="#FCEE0A"/>
+    <polygon points="20,0 264,0 250,25 0,25 0,20" fill="#0A0B14"/>
+    <text x="22" y="17" fill="#FCEE0A" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="11" font-weight="800" letter-spacing="1.2">SYS.MAP // SANDEVISTAN PIPELINE</text>
+    <text x="936" y="18" text-anchor="end" fill="#0E7490" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="10.5" font-weight="700" letter-spacing="1">ZERO C++ BUILD  ·  ONLINE IC  ·  0 SPILLS</text>
+
+    <text x="36" y="64" fill="#0A0B14" font-family="'JetBrains Mono', 'Inter', sans-serif" font-size="13" font-weight="800" letter-spacing="0.8">// 01 INPUTS</text>
+    <line x1="36" y1="74" x2="224" y2="74" stroke="#0A0B14" stroke-width="1.5"/>
+
+    <text x="276" y="64" fill="#0E7490" font-family="'JetBrains Mono', 'Inter', sans-serif" font-size="13" font-weight="800" letter-spacing="0.8">// 02 COMPILE &amp; GPU EXECUTION</text>
+    <line x1="276" y1="74" x2="696" y2="74" stroke="#0E7490" stroke-width="1.5"/>
+
+    <text x="748" y="64" fill="#E11D48" font-family="'JetBrains Mono', 'Inter', sans-serif" font-size="13" font-weight="800" letter-spacing="0.8">// 03 OUTPUTS</text>
+    <line x1="748" y1="74" x2="926" y2="74" stroke="#E11D48" stroke-width="1.5"/>
+
+    <path d="M 130,188 L 130,264" fill="none" stroke="#0E7490" stroke-width="1.8" marker-end="url(#arrowCyanEL)"/>
+    <path d="M 224,142 L 594,142 L 604,152 L 604,264" fill="none" stroke="#0E7490" stroke-width="1.8" marker-end="url(#arrowCyanEL)"/>
+    <rect x="296" y="114" width="276" height="22" rx="3" fill="#FFFFFF" stroke="#0E7490" stroke-width="1.1"/>
+    <text x="434" y="129" text-anchor="middle" fill="#0F172A" font-family="'Inter', -apple-system, sans-serif" font-size="11.5" font-weight="600">Aligned panels · fwd_ret · tradable_mask</text>
+
+    <path d="M 224,310 L 274,310" fill="none" stroke="#0E7490" stroke-width="1.8" marker-end="url(#arrowCyanEL)"/>
+    <path d="M 464,310 L 514,310" fill="none" stroke="#FF003C" stroke-width="2.2" marker-end="url(#arrowRedEL)"/>
+
+    <path d="M 696,284 L 716,284 L 722,278 L 722,148 L 728,142 L 746,142" fill="none" stroke="#0A0B14" stroke-width="1.8" marker-end="url(#arrowInkEL)"/>
+    <path d="M 696,310 L 746,310" fill="none" stroke="#0A0B14" stroke-width="1.8" marker-end="url(#arrowInkEL)"/>
+    <path d="M 696,336 L 716,336 L 722,342 L 722,424 L 728,430 L 746,430" fill="none" stroke="#0A0B14" stroke-width="1.8" marker-end="url(#arrowInkEL)"/>
+
+    <g transform="translate(36, 98)">
+      <polygon points="10,0 188,0 188,80 178,90 0,90 0,10" fill="#FFFFFF" stroke="#0A0B14" stroke-width="1.6"/>
+      <polygon points="10,0 44,0 38,5 5,5 5,32 0,38 0,10" fill="#FCEE0A"/>
+      <text x="16" y="32" fill="#0F172A" font-family="'Inter', -apple-system, sans-serif" font-size="15.5" font-weight="700">Market Panels</text>
+      <text x="16" y="54" fill="#0E7490" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="11.5" font-weight="700">sdv.load() · CSV / Parquet</text>
+      <text x="16" y="74" fill="#475569" font-family="'Inter', -apple-system, sans-serif" font-size="11.5">Align · Resample · mmap</text>
+    </g>
+
+    <g transform="translate(36, 266)">
+      <polygon points="10,0 188,0 188,80 178,90 0,90 0,10" fill="#FFFFFF" stroke="#0A0B14" stroke-width="1.6"/>
+      <rect x="0" y="24" width="4" height="42" fill="#0E7490"/>
+      <text x="16" y="32" fill="#0F172A" font-family="'Inter', -apple-system, sans-serif" font-size="15.5" font-weight="700">Factors &amp; Params</text>
+      <text x="16" y="54" fill="#0E7490" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="11.5" font-weight="700">Expr · Param · Alpha101</text>
+      <text x="16" y="74" fill="#475569" font-family="'Inter', -apple-system, sans-serif" font-size="11.5">60+ Quant Ops · Lazy IR</text>
+    </g>
+
+    <g transform="translate(276, 266)">
+      <polygon points="10,0 188,0 188,80 178,90 0,90 0,10" fill="#FFFFFF" stroke="#0E7490" stroke-width="1.6"/>
+      <rect x="0" y="24" width="4" height="42" fill="#0E7490"/>
+      <text x="16" y="32" fill="#0F172A" font-family="'Inter', -apple-system, sans-serif" font-size="15.5" font-weight="700">Execution Plan</text>
+      <text x="16" y="54" fill="#0E7490" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="11.5" font-weight="700">partition / codegen / CSE</text>
+      <text x="16" y="74" fill="#475569" font-family="'Inter', -apple-system, sans-serif" font-size="11.5">Dedupe · Split · Triton Gen</text>
+    </g>
+
+    <g transform="translate(516, 266)">
+      <polygon points="10,0 180,0 180,80 170,90 0,90 0,10" fill="#0A0B14" stroke="#FF003C" stroke-width="2"/>
+      <polygon points="10,0 56,0 50,6 6,6 6,30 0,36 0,10" fill="#FF003C"/>
+      <polygon points="180,62 180,80 170,90 144,90 150,84 166,84 174,76 174,68" fill="#FCEE0A"/>
+      <text x="16" y="32" fill="#FCEE0A" font-family="'Inter', -apple-system, sans-serif" font-size="15.5" font-weight="800">GPU Execution</text>
+      <text x="16" y="54" fill="#00F0FF" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="11.5" font-weight="700">runtime / cluster (Ray)</text>
+      <text x="16" y="74" fill="#E2E8F0" font-family="'Inter', -apple-system, sans-serif" font-size="11.5">VRAM Guard · Gluon · Multi</text>
+    </g>
+
+    <g transform="translate(748, 98)">
+      <polygon points="10,0 178,0 178,80 168,90 0,90 0,10" fill="#FFFFFF" stroke="#0A0B14" stroke-width="1.6"/>
+      <rect x="0" y="20" width="4" height="50" fill="#FCEE0A"/>
+      <text x="16" y="32" fill="#0F172A" font-family="'Inter', -apple-system, sans-serif" font-size="15" font-weight="700">Factor Values</text>
+      <text x="16" y="54" fill="#B45309" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="11.5" font-weight="700">compute() / combine</text>
+      <text x="16" y="74" fill="#475569" font-family="'Inter', -apple-system, sans-serif" font-size="11.5">Aligned Time × Assets</text>
+    </g>
+
+    <g transform="translate(748, 266)">
+      <polygon points="10,0 178,0 178,80 168,90 0,90 0,10" fill="#FFFFFF" stroke="#0A0B14" stroke-width="1.6"/>
+      <rect x="0" y="20" width="4" height="50" fill="#FCEE0A"/>
+      <text x="16" y="32" fill="#0F172A" font-family="'Inter', -apple-system, sans-serif" font-size="15" font-weight="700">IC &amp; Grid Search</text>
+      <text x="16" y="54" fill="#B45309" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="11.5" font-weight="700">grid_search / eval</text>
+      <text x="16" y="74" fill="#475569" font-family="'Inter', -apple-system, sans-serif" font-size="11.5">Online IC · Slices · mmap</text>
+    </g>
+
+    <g transform="translate(748, 386)">
+      <polygon points="10,0 178,0 178,80 168,90 0,90 0,10" fill="#FFFFFF" stroke="#0A0B14" stroke-width="1.6"/>
+      <rect x="0" y="20" width="4" height="50" fill="#FCEE0A"/>
+      <text x="16" y="32" fill="#0F172A" font-family="'Inter', -apple-system, sans-serif" font-size="15" font-weight="700">Portfolio Backtest</text>
+      <text x="16" y="54" fill="#B45309" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="11.5" font-weight="700">quick_backtest()</text>
+      <text x="16" y="74" fill="#475569" font-family="'Inter', -apple-system, sans-serif" font-size="11.5">NAV · Turnover · Report</text>
+    </g>
+
+    <line x1="36" y1="490" x2="926" y2="490" stroke="#CBD5E1" stroke-width="1"/>
+    <line x1="36" y1="505" x2="62" y2="505" stroke="#0E7490" stroke-width="2"/>
+    <text x="70" y="509" fill="#334155" font-family="'Inter', sans-serif" font-size="11.5" font-weight="600">Data &amp; IR Flow</text>
+    <line x1="186" y1="505" x2="212" y2="505" stroke="#FF003C" stroke-width="2.2"/>
+    <text x="220" y="509" fill="#334155" font-family="'Inter', sans-serif" font-size="11.5" font-weight="600">Compiled Plan to GPU</text>
+    <line x1="382" y1="505" x2="408" y2="505" stroke="#0A0B14" stroke-width="2"/>
+    <text x="416" y="509" fill="#334155" font-family="'Inter', sans-serif" font-size="11.5" font-weight="600">Research Outputs</text>
+  </g>
+
+  <polygon points="20,1 959,1 959,500 940,519 1,519 1,20" fill="none" stroke="#0A0B14" stroke-width="2"/>
+</svg>
