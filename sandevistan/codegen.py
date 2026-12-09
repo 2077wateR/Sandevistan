@@ -396,8 +396,10 @@ def _generate_source(graph: LoweredFusedStage, *, online_ic: bool = False, scala
     if scalar_buffer:
         scalar_args = ["integer_values", "float_bits", "integer_offset: tl.int64", "float_offset: tl.int64"]
         dim_names = ("T", "N", "grid_x") if shifted_rows else (("T", "N") if graph.is_stateful else ("total",))
+        if graph.is_batched:
+            dim_names += ("B",)
         dimensions = tuple(f"{name}: tl.int64" for name in dim_names)
-        pointers = (*inputs, *outputs, *clocks, "integer_values", "float_bits")
+        pointers = (*inputs, *outputs, *clocks, *mappings, "integer_values", "float_bits")
         decorator = (f"@triton.jit(do_not_specialize={(*dim_names, 'integer_offset', 'float_offset')!r}, "
                      f"do_not_specialize_on_alignment={pointers!r})")
     signature = ", ".join([*inputs, *outputs, *dimensions, *scalar_args, *clocks, *mappings, f"{block}: tl.constexpr"])

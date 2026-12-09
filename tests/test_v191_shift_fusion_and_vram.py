@@ -323,3 +323,21 @@ def test_auto_ic_keeps_existing_reducer_when_shift_becomes_fusable(monkeypatch):
     actual = sdv.grid_search(expr, params, source, **options)
     expected = sdv.grid_search(expr, params, source, config=sdv.CompileConfig(fuse_shifts=False), **options)
     _assert_bits(actual.daily_ic, expected.daily_ic)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA")
+def test_batched_shift_cuda_graph_replays_lag_slots():
+    from sandevistan import _cuda_graph
+
+    sdv = matrix.sdv
+    source = torch.randn((2, 20, 129), device="cuda")
+    sdv.clear_cache()
+    try:
+        for lag in (1, 4):
+            expr = -sdv.shift(sdv.cs_scale(source), lag)
+            actual = sdv.compute(expr, use_cuda_graph=True)
+            expected = sdv.compute(expr, config=sdv.CompileConfig(fuse_shifts=False))
+            _assert_bits(actual, expected)
+        assert source.device in _cuda_graph._GRAPHS
+    finally:
+        sdv.clear_cache()
