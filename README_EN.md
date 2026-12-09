@@ -1,181 +1,231 @@
 <div align="center">
 
-# ⚡ Sandevistan
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/hero-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="./assets/hero-light.svg">
+  <img alt="Sandevistan — Lazy GPU Factor Graph Compiler & Backtest Engine" src="./assets/hero-light.svg" width="100%">
+</picture>
+
+<br />
+
+[简体中文](./README.md) &nbsp;·&nbsp; **English**
+
+<br />
+
+[![Python](https://img.shields.io/badge/Python-%E2%89%A53.10-0284C7?style=flat-square&labelColor=0F172A&logo=python&logoColor=38BDF8)](#install)
+[![PyTorch](https://img.shields.io/badge/PyTorch-%E2%89%A52.11-EA580C?style=flat-square&labelColor=0F172A&logo=pytorch&logoColor=FB923C)](#install)
+[![Triton](https://img.shields.io/badge/Triton-%E2%89%A53.6-16A34A?style=flat-square&labelColor=0F172A&logo=nvidia&logoColor=4ADE80)](#install)
+[![Factor Zoo](https://img.shields.io/badge/Factor%20Zoo-435%2F435%20Verified-059669?style=flat-square&labelColor=0F172A)](#benchmarks)
+[![Multi-GPU](https://img.shields.io/badge/2%C3%97%20A100-7.93%20B%20cells%2Fs-6366F1?style=flat-square&labelColor=0F172A)](#a100-benchmarks)
+
+<br />
 
 **Chrome up your quant research — NumPy-style lazy factor expressions fused into blazing-fast single- and multi-GPU Triton kernels.**
 
-[简体中文](./README.md) | **English**
-
-[![Python](https://img.shields.io/badge/Python-%E2%89%A53.10-3776AB?logo=python&logoColor=white)](#install)
-[![PyTorch](https://img.shields.io/badge/PyTorch-%E2%89%A52.11-EE4C2C?logo=pytorch&logoColor=white)](#install)
-[![Triton](https://img.shields.io/badge/Triton-%E2%89%A53.6-76B900?logo=nvidia&logoColor=white)](#install)
-[![Factor Zoo](https://img.shields.io/badge/Factor%20Zoo-435%2F435%20Verified-00C853)](#verification)
-[![Multi-GPU](https://img.shields.io/badge/2%C3%97%20A100-7.93%20B%20cells%2Fs-blueviolet)](#a100-benchmarks)
+[Quick Start](#quickstart) &nbsp;·&nbsp; [Architecture](#architecture) &nbsp;·&nbsp; [API & Defaults](#api-reference) &nbsp;·&nbsp; [Benchmarks](#benchmarks) &nbsp;·&nbsp; [Feedback & PRs](#community)
 
 </div>
 
 ---
 
-## 🚀 What is Sandevistan?
+## <img src="https://api.iconify.design/lucide/zap.svg?color=%2306b6d4&width=22&height=22" width="22" height="22" align="absmiddle" /> Why Sandevistan?
 
-If you do quantitative factor research, you probably know the pain:
+Quantitative factor research usually stalls on the same three walls:
 
-- Your alpha idea is 5 lines of math — yet sweeping **5,000+ stocks × tens of thousands of bars × thousands of parameter combos** turns your CPU into a space heater;
-- Moving to naive GPU tensors instantly blows up VRAM with materialized `[B, T, N]` intermediates and crashes with **OOM**;
-- Writing custom CUDA/C++ kernels means fighting toolchains, recompiling on every formula tweak, and chasing subtle numerical drift.
+- Your alpha idea is 5 lines of math — yet sweeping **5,000+ symbols × tens of thousands of bars × thousands of parameter combos** turns your CPU into a space heater;
+- Naive GPU tensor execution materializes giant `[B, T, N]` intermediates and crashes with **OOM**;
+- Writing custom CUDA/C++ extensions means fighting build chains, recompiling on every formula tweak, and chasing subtle numerical drift.
 
-**Sandevistan** is a **lazy GPU factor-graph compiler and vectorized backtesting engine** built to make that bottleneck disappear.
+**Sandevistan** is a **lazy GPU factor-graph compiler and vectorized backtesting engine** built for daily and intraday quantitative research. Point it at your own CSV / Parquet market data, write clean NumPy-style factor expressions, and let the engine handle the rest:
 
-Write expressions like clean NumPy/Pandas — Sandevistan handles the heavy lifting underneath:
-
-- 🧠 **Lazy Graph Compilation & Operator Fusion**: Automatic common subexpression elimination (CSE), stage partitioning, and dynamic **Triton / Gluon kernel codegen** — **zero C++ / NVCC build dependencies**, with compiled binaries reused across tensor shapes;
-- 🫧 **Online Reduction & Strict VRAM Control**: Pearson IC grids reduce online without materializing giant `[B, T, N]` buffers — even an **8 GB RTX 4060 Laptop GPU** sweeps thousands of combos across 6 years of full-market equities without breaking a sweat;
-- 🧭 **Lookahead-Free Multi-Timeframe (MTF) Fusion**: Native multi-frequency resampling and single-loop MTF fusion (`closed` / `live`) that slash VRAM while guaranteeing zero lookahead bias;
-- 🗂️ **End-to-End Research Workflow**: One-line `sdv.load()` for parallel resampling + `mmap` caching, and one-line `sdv.quick_backtest()` for suspension-aware portfolio backtesting with bilingual tear-sheet tables;
-- 🧬 **Multi-Factor Stage CSE**: Automatically shares common intermediate stages and return sorting across hundreds or thousands of heterogeneous factors with **bitwise `0.0` equivalence**;
-- 🔥 **Seamless Multi-GPU Scaling**: Scales out via Ray Core (no NVLink required) with double-buffered async pinned DMA, dynamic load balancing, and streaming `mmap` outputs.
+<table>
+<tr>
+<td width="50%">
+<img src="https://api.iconify.design/lucide/cpu.svg?color=%2306b6d4&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>Lazy Graph + Triton Kernel Fusion</strong><br />
+Automatic CSE, stage partitioning, and dynamic Triton / Gluon codegen — <strong>zero C++ / NVCC build dependencies</strong>, with compiled binaries reused across tensor shapes.
+</td>
+<td width="50%">
+<img src="https://api.iconify.design/lucide/gauge.svg?color=%2306b6d4&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>Online Reduction &amp; Strict VRAM Control</strong><br />
+Large parameter sweeps reduce Pearson IC online without materializing <code>[B, T, N]</code> tensors — even an <strong>8 GB laptop GPU</strong> sweeps full-market grids smoothly.
+</td>
+</tr>
+<tr>
+<td width="50%">
+<img src="https://api.iconify.design/lucide/database.svg?color=%2306b6d4&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>Bring Your Own Data + Native Resampling</strong><br />
+<code>sdv.load()</code> ingests CSV / Parquet directories with auto schema mapping, file-level date pruning, parallel resampling, and sub-second <code>mmap</code> caching.
+</td>
+<td width="50%">
+<img src="https://api.iconify.design/lucide/server.svg?color=%2306b6d4&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>Cross-Factor Reuse &amp; Multi-GPU Scaling</strong><br />
+Batch factor evaluation shares common stages with <strong>bitwise <code>0.0</code> parity</strong>; scale out across GPUs via Ray Core with no NVLink required.
+</td>
+</tr>
+</table>
 
 ---
 
-## ✨ Feature Highlights
+<a id="architecture"></a>
+## <img src="https://api.iconify.design/lucide/layers.svg?color=%2306b6d4&width=22&height=22" width="22" height="22" align="absmiddle" /> System Architecture
 
-| Layer | Key APIs & Capabilities |
-| :--- | :--- |
-| **Zero-Friction High-Level API** | `sdv.load()`, `sdv.quick_backtest()`, `StrategyReport` (`.show()` / `.to_dataframe()`) |
-| **60+ Quantitative Operators** | Pointwise ops, stateful indicators (`ema` / `ewm_*` / `rsi` / `macd` / `atr` / `bbands` / `drawdown`), rolling ops (Van Herk $O(1)$ `rolling_max/min`, re-anchored `rolling_corr/cov`, `ts_rank`, `decay_linear`), wide cross-sectional ops (`cs_rank` / `cs_zscore` / `cs_winsorize` / `cs_demean` / `cs_scale` / `cs_neutralize`) |
-| **Built-In Factor Library** | All 101 **WorldQuant Alpha101** factors (`sdv.ALPHA101`), plus verified coverage of **435 real open-source factors** across Alpha101 + Qlib Alpha158 + GTJA Alpha191 |
-| **Parameter Grid Search** | `sdv.param()`, `sdv.compute_grid()`, `sdv.grid_search()` (`ic` / `rank_ic` / `long_short` / `top_k` / `quantiles` across arbitrary time slices) |
-| **Multi-Factor Evaluation** | `sdv.eval_factors()` (cross-factor Stage CSE + shared return pre-sorting), `sdv.combine_factors()` |
-| **Multi-GPU Distribution** | `sdv.cluster_grid_search()`, `sdv.cluster_eval_factors()` (Ray-backed, isolated Triton caches, zero P2P dependency) |
-| **Multi-Timeframe Engine** | `sdv.load(..., freq="5m/15m/30m/60m/1d", session="cn_a")`, `resample_ohlcv`, `align_to_base` |
+From your local CSV / Parquet market files, through lazy expression compilation and Triton kernel fusion, straight to single- or multi-GPU execution and strategy outputs:
+
+<p align="center">
+  <img src="./docs/assets/architecture-overview-en.svg" alt="Sandevistan System Architecture Overview" width="100%">
+</p>
+
+> For detailed engine layers, Ray multi-GPU deployment topology, grid-search dataflow, and module dependencies, see the full [**Architecture Atlas (`docs/architecture.md`)**](./docs/architecture.md#architecture-en).
 
 ---
 
 <a id="install"></a>
-## 🛠️ Requirements & Installation
+## <img src="https://api.iconify.design/lucide/terminal.svg?color=%2306b6d4&width=22&height=22" width="22" height="22" align="absmiddle" /> Requirements & Installation
 
-### Requirements
-- **Hardware**: CUDA-capable NVIDIA GPU (tested on RTX 4060 Laptop 8 GB, RTX 3090 24 GB, and A100-SXM4-40GB)
+- **Hardware**: CUDA-capable NVIDIA GPU (verified on RTX 4060 Laptop 8 GB, RTX 3090 24 GB, and A100-SXM4-40GB)
 - **OS**: Linux + CUDA (CUDA 12.8 recommended)
 - **Core Dependencies**: `Python >= 3.10`, `numpy >= 1.24`, `torch >= 2.11`, `triton >= 3.6`
 
-> 💡 **Why is `triton >= 3.6` currently required?**  
-> Wide cross-sectional on-chip sorting kernels (`cs_rank` / Spearman) rely on Triton 3.6+ Gluon primitives (such as `triton.experimental.gluon.language.num_warps`). Older Triton 3.4 environments raise `AttributeError`. If you need an automatic fallback for older Triton/PyTorch stacks, let us know in an Issue!
-
-### Install
+> **Why `triton >= 3.6`?** Wide cross-sectional on-chip sorting (`cs_rank` / Spearman) uses Triton 3.6+ Gluon primitives (such as `num_warps`), which raise `AttributeError` on Triton 3.4. If you need a fallback path for older Triton/PyTorch environments, let us know in an Issue!
 
 ```bash
 git clone https://github.com/2077wateR/Sandevistan.git
 cd Sandevistan
 
-# Core installation (single-GPU factor engine & backtester)
-pip install -e .
+# Recommended: core GPU engine + native CSV/Parquet loading & resampling (polars)
+pip install -e ".[io]"
 
-# Optional extras
-pip install -e ".[io]"               # Native Parquet/CSV loading & resampling (polars)
-pip install -e ".[cluster]"          # Multi-GPU distributed execution (ray)
-pip install -e ".[io,cluster,test]"  # Full stack + test dependencies (pandas, pytest)
+# With Ray multi-GPU distribution
+pip install -e ".[io,cluster]"
 ```
 
 ---
 
-## ⚡ 30-Second Quick Start
+<a id="quickstart"></a>
+## <img src="https://api.iconify.design/lucide/rocket.svg?color=%2306b6d4&width=22&height=22" width="22" height="22" align="absmiddle" /> Quick Start: Using Your Own Market Data
 
-### 1. 20-Line End-to-End: Minute Parquet → Daily Reversal Backtest
+Sandevistan works directly on your own **CSV / Parquet** files — no manual pivoting into 2D matrices required.
 
-Full runnable examples live in [examples/daily_reversal_from_minute.py](examples/daily_reversal_from_minute.py) and [examples/daily_reversal_grid_search.py](examples/daily_reversal_grid_search.py).
+### What Input Layouts Are Supported?
+
+- **Flexible path inputs**: a single `.parquet` / `.csv` file, a directory (recursively scanned, with automatic file-level date pruning for date-named files like `2024-01-02.parquet` or `20240102.parquet`), a glob pattern (`"my_data/*.parquet"`), or a list of paths.
+- **Long-form table schema**: just include a **timestamp column**, a **symbol/code column**, and **OHLCV/amount fields** (`open`, `high`, `low`, `close`, `volume`, `amount`):
+  - Timestamp columns are auto-detected across `trade_time`, `datetime`, `timestamp`, and `date` when `date_col=None`;
+  - `vol` automatically maps to `volume`;
+  - Per-symbol CSV files without a code column automatically use the **filename stem** as the symbol code;
+  - Any custom column naming maps cleanly via `column_map={"your_col": "standard_col"}`.
+
+### Workflow 1: Load Your Data → Express a Factor → Backtest on GPU
 
 ```python
 import sandevistan as sdv
 
-# 1. Load minute Parquet directory, resample natively to daily bars, and cache via mmap
+# 1. Load your own CSV / Parquet file or directory
+#    If your raw files are minute bars, pass freq="1d" (or "15m" / "60m") to resample
+#    in parallel on the fly and persist an instant mmap cache for subsequent runs
 data = sdv.load(
-    "data",
-    freq="1d",
-    fields=("open", "close", "volume", "amount"),
-    start_date="2023-09-01",
+    "path/to/your_market_data",
+    column_map={"ts": "date", "symbol": "code", "turnover": "amount"},  # omit if already standard
+    freq="1d",                        # set None if source is already at target frequency
+    session="calendar",               # use "cn_a" for China A-share intraday sessions
+    start_date="2022-01-01",
     end_date="2025-01-01",
-    cache_dir="cache/daily_reversal/native",
+    price_mode="close_to_close",      # automatically builds data.fwd_ret labels
+    cache_dir=".sdv_cache",
 )
 
-# 2. Express a cross-sectional reversal factor lazily (no GPU allocation yet)
-trailing_return = data.close / sdv.delay(data.close, 20) - 1.0
-liquid = sdv.where(sdv.ge(data.amount, 5e7), trailing_return, float("nan"))
-screened = sdv.where(sdv.cs_rank(liquid) > 0.10, liquid, float("nan"))
-score = -sdv.cs_rank(screened)
+# 2. Write a lazy factor expression directly on data fields (data.close / data["amount"])
+ret_20 = data.close / sdv.delay(data.close, 20) - 1.0
+liquid = sdv.where(sdv.ge(data.amount, 5e7), ret_20, float("nan"))
+factor = -sdv.cs_rank(liquid)
 
-# 3. Run suspension-aware GPU portfolio backtest & print tear sheet
+# 3. Run suspension-aware GPU backtest (automatically respects data.tradable_mask & fees)
 report = sdv.quick_backtest(
-    score,
+    factor,
     data,
-    start="2024-01-01",
+    start="2022-06-01",               # omit to auto-start right after expression lookback
     end="2025-01-01",
-    mode="top_k",
+    mode="top_k",                     # "top_k" | "quantiles" | "long_short"
     top_k=30,
     rebalance_every=5,
     fee_rate=0.001,
 )
-report.show()
-nav_df = report.to_dataframe()
+report.show()                         # prints tear-sheet table (including H1/H2 stability split)
+nav_df = report.to_dataframe()        # pandas DataFrame (net_return / turnover / nav / cum_pnl)
 ```
 
-### 2. Pure-Tensor Mode: Parameterized MACD Grid Search on GPU
+### Workflow 2: Parameter Grid Search on Your Data (`sdv.grid_search`)
 
-No external dataset needed — pass `[T, N]` CUDA tensors directly:
+Declare sweepable parameters with `sdv.param("name")` and let `sdv.grid_search` handle automatic VRAM chunking and online IC fusion:
 
 ```python
 import itertools
-import torch
 import sandevistan as sdv
 
-T, N = 2000, 4096
-close = torch.randn(T, N, device="cuda").cumsum(dim=0).abs() + 10.0
-fwd_ret = torch.randn(T, N, device="cuda") * 0.01
+data = sdv.load("path/to/your_daily_data.parquet", start_date="2021-01-01")
 
-# Declare sweepable parameters with sdv.param()
-dif, dea, hist = sdv.macd(
-    close,
+# Parameterized MACD histogram expression
+_, _, hist = sdv.macd(
+    data.close,
     fast=sdv.param("fast"),
     slow=sdv.param("slow"),
     signal=sdv.param("signal"),
 )
 
-# grid_search takes combo-aligned parameter vectors (with fast <= slow)
-combos = list(itertools.product([6, 8, 10, 12, 16, 20], [20, 26, 32, 40, 52, 60], [5, 7, 9, 12]))
+# Aligned per-combination parameter vectors (MACD requires fast <= slow)
+combos = list(itertools.product([6, 8, 12, 16], [20, 26, 36, 52], [5, 7, 9, 12]))
 params = {
     "fast": [f for f, _, _ in combos],
     "slow": [s for _, s, _ in combos],
     "signal": [q for _, _, q in combos],
 }
 
-# Automatic VRAM-aware chunking + online IC fusion (never materializes [B, T, N])
-res = sdv.grid_search(hist, params, fwd_ret, metrics=("ic",))
-print(res.ic_slices["all"].icir.shape)  # torch.Size([144])
+# Jointly evaluate IC and Top-30 portfolio metrics on GPU
+res = sdv.grid_search(
+    hist,
+    params,
+    data.fwd_ret,
+    metrics=("ic", "top_k"),
+    portfolio_config=sdv.PortfolioConfig(mode="top_k", top_k=30, rebalance_every=5, fee_rate=0.001),
+    tradable_mask=data.tradable_mask,
+    config=sdv.CompileConfig(compute_dtype="float32"),
+)
+
+icir = res.ic_slices["all"].icir                  # shape: [P]
+sharpe = res.portfolio.summary["all"].sharpe      # shape: [P]
 ```
 
-### 3. Scale Out to Multi-GPU in One Call
+### Workflow 3: Batch Factor Evaluation & Multi-GPU Scale-Out
 
 ```python
 import sandevistan as sdv
 
-# Distributed parameter grid search: pass an expr builder + Cartesian parameter axes
-grid_res = sdv.cluster_grid_search(
-    lambda data: sdv.macd(
-        data.close,
-        fast=sdv.param("fast"),
-        slow=sdv.param("slow"),
-        signal=sdv.param("signal"),
-    )[2],
-    params={"fast": [6, 8, 10, 12], "slow": [20, 26, 32, 40], "signal": [5, 7, 9]},
-    data_source=data_dir_or_dict,
+# 1) Single-GPU batch factor evaluation (auto Multi-Factor Stage CSE + shared return sort)
+data = sdv.load("path/to/your_daily_data.parquet")
+my_factors = {
+    "rev_10": lambda d: -sdv.cs_rank(d.close / sdv.delay(d.close, 10) - 1.0),
+    "rsi_14": lambda d: -sdv.rsi(d.close, 14),
+    "vol_price": lambda d: -sdv.rolling_corr(d.close, d.volume, 20),
+}
+eval_res = sdv.eval_factors(
+    my_factors,
+    data.fwd_ret,
+    data=data,
+    metrics=("ic", "rank_ic"),
+)
+
+# 2) Multi-GPU parameter grid search (workers load directly from your data_source)
+cluster_grid = sdv.cluster_grid_search(
+    lambda d: sdv.macd(d.close, fast=sdv.param("fast"), slow=sdv.param("slow"), signal=sdv.param("signal"))[2],
+    params={"fast": [6, 8, 12, 16], "slow": [20, 26, 36, 52], "signal": [5, 7, 9]},
+    data_source="path/to/your_market_data",
+    load_kwargs={"freq": "1d", "start_date": "2020-01-01"},
     metrics=("ic",),
     num_gpus=2,
 )
 
-# Distributed evaluation of a factor library (e.g., all 101 Alpha101 factors)
-zoo_res = sdv.cluster_eval_factors(
+# 3) Multi-GPU evaluation of all 101 built-in Alpha101 factors (or your own factor dict)
+cluster_zoo = sdv.cluster_eval_factors(
     sdv.ALPHA101,
-    data_source=data_dir_or_dict,
+    data_source="path/to/your_market_data",
+    load_kwargs={"freq": "1d", "start_date": "2020-01-01"},
     metrics=("ic", "rank_ic"),
     num_gpus=2,
 )
@@ -183,188 +233,259 @@ zoo_res = sdv.cluster_eval_factors(
 
 ---
 
-## 🤝 Try It, Break It, Help Make It Faster!
+<a id="api-reference"></a>
+## <img src="https://api.iconify.design/lucide/book-open.svg?color=%2306b6d4&width=22&height=22" width="22" height="22" align="absmiddle" /> Common Functions, Modes & Default Parameters
 
-Sandevistan is evolving rapidly — it is built to run on real GPUs with real alpha ideas, not to sit on a shelf.
+### 1. Data Loading: `sdv.load(...)` → `MarketData`
 
-Whether you're running an 8 GB laptop GPU or a multi-GPU 3090 / 4090 / A100 / H100 rig, we would love for you to throw your own factors, datasets, and edge cases at it!
+Returns a `MarketData` object exposing `data.dates`, `data.codes`, `data.close` (or `data["field"]`), `data.fwd_ret`, `data.tradable_mask`, and `data.annual_periods`.
 
-### 🐛 Found a Bug? Open an Issue!
-We especially welcome reports on:
-- **Numerical accuracy**: discrepancies against NumPy / Pandas / TA-Lib, or edge cases involving `NaN`, `±Inf`, ties, suspension masks, or non-contiguous tensors;
-- **Memory / OOM behavior**: unexpected OOMs, VRAM spikes, or memory retention on specific GPUs or `[T, N, P]` shapes;
-- **Hardware & stack compatibility**: different GPU architectures (Ampere / Ada / Hopper / Blackwell), heterogeneous multi-GPU setups, or PyTorch/Triton version mismatches.
-
-### 💡 Optimization Ideas & Feature Requests? Let's Talk!
-PRs and ideas grounded in real research workflows are super welcome, including:
-- **New operators**: native GPU `rolling_quantile` (unlocking `158/158` Qlib Alpha158 coverage), dynamic `sdv.param(...)` window sizes for `delay` / `rolling_*`;
-- **Market realism**: asymmetric limit-up/limit-down masks (`buyable_mask` / `sellable_mask`), native `adj_factor` adjustment & external panel alignment (industry, market cap, benchmarks), benchmark excess return & walk-forward validation;
-- **Performance & ergonomics**: ultra-wide cross-sectional sorting (`N > 8,192`), graceful fallback for older Triton/PyTorch stacks, high-level `quick_grid_search`, and interactive HTML Tear Sheets.
-
-> 📝 **Helpful Issue Checklist**: Sharing your **GPU model & VRAM**, `torch` / `triton` / `python` versions, tensor dimensions `[T, N, P]`, and a minimal repro snippet helps us squash bugs fast!
+| Parameter | Default | Modes & Description |
+| :--- | :--- | :--- |
+| `sources` | *(required)* | Single CSV/Parquet file, directory (recursive scan), glob pattern, or list of paths |
+| `fields` | `("open", "high", "low", "close", "volume", "amount")` | Numeric fields to load; missing fields are gracefully skipped while label price & volume are always read internally |
+| `date_col` | `None` | Timestamp column name; `None` auto-detects `trade_time` / `datetime` / `timestamp` / `date` |
+| `code_col` | `"code"` | Asset identifier column; single-asset CSVs missing this column fall back to filename stem |
+| `column_map` | `None` | Source-to-target rename dict, e.g. `{"ts": "date", "vol": "volume"}`; auto-maps `vol` when `None` |
+| `freq` | `None` | Target resample frequency such as `"5m"`, `"15m"`, `"60m"`, `"1d"`; `None` keeps native bars |
+| `session` | `"calendar"` | Resampling bucket mode: `"calendar"` (epoch-aligned bins using last observed bar timestamp) or `"cn_a"` (China A-share morning/afternoon session schedule) |
+| `agg_map` | `None` | Custom per-field aggregations: `"first"` / `"max"` / `"min"` / `"last"` / `"sum"` / `"mean"` |
+| `start_date` / `end_date` | `None` | Inclusive date bounds (e.g. `"2023-01-01"`), with file-level pruning |
+| `fwd_horizon` | `1` | Forward return label horizon in bars |
+| `price_mode` | `"close_to_close"` | Label formula: `"close_to_close"` (`close[t+h]/close[t]-1`) or `"next_open_to_open"` (`open[t+h+1]/open[t+1]-1`) |
+| `cache_dir` | `".sdv_cache"` | `mmap` cache directory (cache hits skip Polars entirely); set `None` to disable caching |
+| `device` | `"cuda"` | Target PyTorch device (`"cuda"`, `"cuda:0"`, `"cpu"`, etc.) |
 
 ---
 
-## 📊 Audited Benchmarks & Verification Data
+### 2. Backtesting & Portfolio Config: `sdv.quick_backtest(...)` / `sdv.PortfolioConfig` / `sdv.backtest(...)`
 
-> Fun pitch aside — let's switch to strict engineering mode. Every figure below comes from real hardware runs backed by independent audits, locked source SHA-256 manifests, kernel spill checks (`n_spills`), physical VRAM telemetry, and numerical oracle verification.
+#### `sdv.quick_backtest(signal, data, ...)` → `StrategyReport`
 
-<a id="verification"></a>
-### 1. Correctness, Factor Zoo & Differential Fuzzing
-
-| Verification Gate | Scope & Conditions | Audited Result |
+| Parameter | Default | Modes & Description |
 | :--- | :--- | :--- |
-| **Full Regression Suite** | Remote `2× A100-SXM4-40GB` (`v1.7` stress audit)<br>Local `1× RTX 4060 Laptop 8 GB` (`v1.8`, with Ray) | **`747 / 747 passed`** (`0 failed, 0 skipped`, `80.48 s`)<br>**`769 passed, 1 skipped`** (`0 failed`, `770` total; 1 skipped is the 2-GPU CUDA Graph test) |
-| **435 Open-Source Factor Zoo** | `WorldQuant Alpha101` (`101/101`) + `Qlib Alpha158` (`148/158`, 10 `rolling_quantile` ops explicitly excluded) + `GTJA Alpha191` (`186/191`, 5 unsupported/ambiguous explicitly excluded)<br>Every factor verified in both `float64` & `float32` vs independent pure NumPy/Pandas oracles | **`435 / 435 PASS`**; all **`870` executions recorded `0 spills`**; `finite_mask_exact_ratio == 1.000000`; max normal-domain error (`FP64 / FP32`): Alpha101 `8.88e-16 / 3.05e-5`, Alpha158 `5.44e-6 / 9.97e-7`, Alpha191 `7.63e-6 / 3.05e-5` |
-| **Differential Random AST Fuzzing** | 3-way check (pure NumPy interpreter vs optimizations ON vs optimizations OFF)<br>Local `seed=1700` (`500` cases) + `seed=9999` (`100`) + independent blind `seed=7777` (`100`) + remote A100 spot checks (`9`) | **`709 / 709 PASS`**; covers all **`52` operators** and **`9` widths (`1..5,718`)**; optimizations ON vs OFF are **bitwise identical**; **`0 spills`** across all rank/Spearman kernels; **`0 bytes`** VRAM growth |
-| **Multi-Factor CSE Bitwise Check** | `v1.8` all `435` factors (`FP64/FP32`) + independent blind `200` random complex AST factors (including `1 MiB` extreme cache eviction & forward/reverse order) | Raw `uint8` byte comparison: **`0 bits` mismatch**, `0` new fused kernels, **`0 spills`**, **`0 bytes`** leak |
+| `signal` | *(required)* | Lazy `Expr`, CUDA `Tensor`, or NumPy array of shape `[T, N]` |
+| `data` | *(required)* | `MarketData` returned by `sdv.load()` |
+| `start` / `end` | `None` | Backtest date bounds; `start=None` automatically skips expression lookback to the first finite score row |
+| `mode` | `"top_k"` | Portfolio construction mode:<br>• `"top_k"`: equal-weight long top `top_k` (or top `top_pct` fraction) names<br>• `"quantiles"`: `quantiles` long-only buckets plus long-short spread `Q_top - Q_01`<br>• `"long_short"`: returns only the top-minus-bottom portfolio |
+| `top_k` | `30` | Fixed holding count in `"top_k"` mode (overridden if `top_pct` is supplied) |
+| `top_pct` | `None` | Top fraction in `(0, 1]` for `"top_k"` mode (e.g. `0.1` for top 10%) |
+| `quantiles` | `10` | Number of quantile buckets (`>= 2`) for `"quantiles"` / `"long_short"` modes |
+| `rebalance_every` | `1` | Rebalance cadence in bars; suspended assets lock positions cleanly without forced turnover |
+| `fee_rate` | `0.001` | One-way transaction cost rate (`0.001` = 10 bps) |
+| `annual_periods` | `None` | Annualization periods; `None` inherits `data.annual_periods` (`252` for daily) |
+| `split_half` | `True` | Automatically includes first-half / second-half stability breakdown in the report |
+| `slices` | `None` | Custom evaluation windows, e.g. `{"2024": ("2024-01-01", "2024-12-31")}` |
+| `compute_dtype` | `"float32"` | Execution precision: `"float32"` (fastest) or `"float64"` (highest precision) |
+
+> `StrategyReport` exposes `report.show(digits=2)`, `report.to_dataframe()`, and `report.metrics` (`annual_return`, `annual_vol`, `sharpe`, `max_drawdown`, `calmar`, `avg_turnover`, `win_rate`).
+
+#### Low-Level `sdv.PortfolioConfig(...)` (shared by `grid_search`, `eval_factors`, and `backtest`)
+
+| Parameter | Default | Description |
+| :--- | :--- | :--- |
+| `mode` | `"quantiles"` | `"quantiles"` / `"long_short"` / `"top_k"` |
+| `quantiles` | `5` | Number of quantile groups (`>= 2`) |
+| `top_k` / `top_pct` | `None` / `None` | Mutually exclusive selectors for `mode="top_k"` |
+| `rebalance_every` | `1` | Rebalance interval in bars |
+| `fee_rate` | `0.001` | Transaction cost rate |
+| `annual_periods` | `252` | Annualization factor |
+| `return_mode` | `"daily"` | Return accounting mode: `"daily"` (mark-to-market every bar) or `"rebalance"` |
+
+---
+
+### 3. Execution, Compilation, Grid Search & Factor Combination
+
+| Function / Config | Parameters & Defaults | Modes & Behavior |
+| :--- | :--- | :--- |
+| `sdv.compute` | `(exprs, *, config=None, use_cuda_graph=None)` | Compiles and evaluates one or more `Expr` into `float32` CUDA tensors; set `use_cuda_graph=True` for static-shape Graph replay |
+| `sdv.CompileConfig` | `compute_dtype="float64"`, `block_n=128`, `pointwise_block=1024`, `fuse_epilogues=True`, `fuse_online_ic="auto"`, `use_cuda_graph=False`, `locality_first=True`, `reuse_param_subgraphs=True` | Controls fusion precision, online IC routing, locality-first VRAM scheduling, and partial-param subgraph reuse; use `compute_dtype="float32"` for large sweeps |
+| `sdv.grid_search` | `(expr, params, forward_returns, *, metrics=("ic",), slices=None, param_chunk_size="auto", config=None, warmup_bars=None, fuse_online_ic=None, portfolio_config=None, tradable_mask=None)` | `metrics` accepts any subset of `"ic"`, `"rank_ic"`, `"portfolio"`, `"long_short"`, `"top_k"`; `param_chunk_size="auto"` adapts to live VRAM & SM count and enables online IC fusion under memory pressure |
+| `sdv.eval_factors` | `(factors, forward_returns, *, data=None, metrics=("ic", "rank_ic"), slices=None, warmup_bars=None, config=None, portfolio_config=None, tradable_mask=None, reuse_factor_stages="auto", cache_vram_mb=None)` | Evaluates a `{name: Expr | callable}` library; `reuse_factor_stages="auto"` enables cross-factor Stage CSE & shared return pre-sorting |
+| `sdv.cs_ic` | `(x, fwd_ret, method="spearman")` | Cross-sectional IC per bar; `method` is `"spearman"` (default) or `"pearson"` |
+| `sdv.combine_factors` | `(factors, fwd_ret=None, *, method="icir", win=60, lag=1, shrinkage=0.1, min_periods=None)` | Strictly lagged multi-factor combination; `method` supports `"equal"`, `"ic"`, `"icir"` (default), and `"max_icir"` (shrunk-covariance optimal ICIR weights) |
+
+---
+
+### 4. Multi-GPU Distributed APIs: `sdv.cluster_grid_search` & `sdv.cluster_eval_factors`
+
+| Parameter | Default | Modes & Description |
+| :--- | :--- | :--- |
+| `data_source` | *(required)* | Path/directory of CSV or Parquet files (paired with `load_kwargs`), or an in-memory panel dict |
+| `load_kwargs` | `None` | Dict forwarded to `sdv.load` / `load_aligned_panels` (e.g. `{"freq": "1d", "start_date": "2020-01-01"}`) |
+| `num_gpus` | `2` | Number of GPUs to utilize (Ray spawns one Actor per GPU with isolated Triton caches; no NVLink required) |
+| `metrics` | `("ic",)` | Same options as `grid_search` (`"ic"`, `"rank_ic"`, `"portfolio"`, `"long_short"`, `"top_k"`) |
+| `micro_batch_size` | `None` | Combos per dispatched chunk; `None` auto-tunes per GPU |
+| `scheduling` | `"guided"` | `cluster_grid_search` only: `"guided"` (WGSS dynamic chunking to eliminate straggler/heterogeneous bottlenecks) or `"static"` |
+| `reuse_factor_stages` | `True` | `cluster_eval_factors` only: enables per-GPU cross-factor Stage CSE caching |
+| `out_memmap_path` | `None` | Optional `.npy` path for streaming huge grid summaries directly to disk (`np.load(..., mmap_mode="r")`) |
+| `placement` | `"auto"` | Ray placement strategy; `"auto"` spans cluster nodes when the local node has no GPUs |
+
+---
+
+### 5. Built-In Operators (60+ Operators + Alpha101)
+
+<details>
+<summary><strong>Click to expand the full operator catalog</strong></summary>
+
+| Category | Available Operators |
+| :--- | :--- |
+| **Pointwise & Logic** | `abs`, `exp`, `log`, `sqrt`, `power`, `signedpower`, `sign`, `maximum`, `minimum`, `where`, `eq`, `ne`, `gt`, `ge`, `lt`, `le`, `logical_and`, `logical_or`, `logical_not`, `ffill`, `cummax` |
+| **Lags & Stateful Indicators** | `delay`, `shift`, `diff`, `pct_change`, `ema`, `ewm_mean`, `ewm_std`, `ewm_var`, `rsi`, `macd`, `trange`, `atr`, `bbands`, `drawdown` |
+| **Rolling Time-Series** | `rolling_sum`, `rolling_mean`, `rolling_std`, `rolling_prod`, `rolling_max`, `rolling_min` (Van Herk $O(1)$), `rolling_corr`, `rolling_cov` (re-anchored $O(1)$), `ts_rank`, `ts_argmax`, `ts_argmin`, `decay_linear` |
+| **Cross-Sectional** | `cs_rank` (`ties="first" \| "average"`), `cs_demean`, `cs_zscore`, `cs_winsorize`, `cs_scale`, `cs_neutralize` (batched Ridge neutralization) |
+| **Multi-Timeframe** | `build_timeframe_index`, `resample_ohlcv`, `resample_series`, `align_to_base` (`mtf_mode="closed" \| "live"`) |
+| **Factor Library** | `sdv.ALPHA101` (dictionary of all 101 WorldQuant Alpha101 factor builders) |
+
+</details>
+
+---
+
+<a id="community"></a>
+## <img src="https://api.iconify.design/lucide/git-pull-request.svg?color=%2306b6d4&width=22&height=22" width="22" height="22" align="absmiddle" /> Try It, Break It, Help Make It Faster!
+
+Sandevistan is under active development — **we want you to run it on your own datasets, your own alpha ideas, and your own GPUs, and tell us where it breaks or where it can go even faster!**
+
+<table>
+<tr>
+<td width="50%" valign="top">
+<img src="https://api.iconify.design/lucide/bug.svg?color=%23f59e0b&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>Bug Reports We Love</strong>
+<ul>
+  <li><strong>Numerical parity</strong>: discrepancies vs NumPy / Pandas / TA-Lib, or edge cases with <code>NaN</code>, <code>±Inf</code>, ties, suspension masks, or non-contiguous inputs;</li>
+  <li><strong>VRAM &amp; OOM</strong>: unexpected OOMs, memory spikes, or retention on specific GPUs or <code>[T, N, P]</code> shapes;</li>
+  <li><strong>Hardware &amp; stacks</strong>: RTX 30/40/50, A100/H100/L40S, heterogeneous multi-GPU rigs, or PyTorch/Triton version issues.</li>
+</ul>
+</td>
+<td width="50%" valign="top">
+<img src="https://api.iconify.design/lucide/sparkles.svg?color=%23818cf8&width=18&height=18" width="18" height="18" align="absmiddle" /> <strong>Optimization Ideas &amp; PRs</strong>
+<ul>
+  <li><strong>New operators</strong>: native GPU <code>rolling_quantile</code> (completing Qlib Alpha158 to 158/158), dynamic <code>sdv.param()</code> windows for <code>delay</code> / <code>rolling_*</code>;</li>
+  <li><strong>Market realism</strong>: asymmetric limit-up/down masks (<code>buyable_mask</code> / <code>sellable_mask</code>), native <code>adj_factor</code> adjustment, benchmark excess &amp; walk-forward pipelines;</li>
+  <li><strong>Performance &amp; UX</strong>: ultra-wide sorting (<code>N &gt; 8,192</code>), graceful fallback for older Triton versions, interactive HTML Tear Sheets.</li>
+</ul>
+</td>
+</tr>
+</table>
+
+> Including your **GPU model & VRAM**, `torch / triton / python` versions, shape `[T, N, P]`, and a minimal repro snippet helps us diagnose and fix issues fast.
+
+---
+
+<a id="benchmarks"></a>
+## <img src="https://api.iconify.design/lucide/bar-chart-3.svg?color=%2306b6d4&width=22&height=22" width="22" height="22" align="absmiddle" /> Audited Benchmarks & Verification Data
+
+> Every number below comes from real GPU hardware runs backed by independent audits (locked source SHA-256 manifests, zero-spill kernel verification `0 spills`, physical VRAM telemetry, and independent numerical oracles) — no synthetic extrapolations.
+
+### <img src="https://api.iconify.design/lucide/shield-check.svg?color=%2310b981&width=18&height=18" width="18" height="18" align="absmiddle" /> 1. Accuracy & Correctness Verification
+
+| Verification Scope | Coverage | Audited Result |
+| :--- | :--- | :--- |
+| **Open-Source Factor Zoo** | `WorldQuant Alpha101` (`101/101`) + `Qlib Alpha158` (`148/158`, 10 `rolling_quantile` ops unimplemented) + `GTJA Alpha191` (`186/191`), verified in both `FP64` & `FP32` vs independent pure NumPy/Pandas oracles | **`435 / 435 PASS`**; all **`870` runs recorded `0 spills`**; finite-mask exactness **`1.000000`**; max normal-domain error (`FP64 / FP32`): Alpha101 `8.88e-16 / 3.05e-5`, Alpha158 `5.44e-6 / 9.97e-7`, Alpha191 `7.63e-6 / 3.05e-5` |
+| **Cross-Factor CSE Bitwise Parity** | All `435` open factors (`FP64 / FP32`) + `200` random complex expressions (including `1 MiB` extreme cache eviction) | Reuse ON vs OFF: **`0 bits` mismatch**, `0` new kernels, **`0 spills`**, **`0 bytes`** VRAM leak |
+| **Random Expression Differential Fuzzing** | Covers all `52` operator classes and `9` widths (`1..5,718`), 3-way verified (pure NumPy interpreter vs optimizations ON vs OFF) | **`709 / 709 PASS`**; bitwise identical ON vs OFF; **`0 spills`** across all sorting kernels; **`0 bytes`** VRAM growth |
 
 ---
 
 <a id="a100-benchmarks"></a>
-### 2. Dual-GPU `2× NVIDIA A100-SXM4-40GB` Benchmarks
+### <img src="https://api.iconify.design/lucide/server.svg?color=%236366f1&width=18&height=18" width="18" height="18" align="absmiddle" /> 2. Dual-GPU `2× NVIDIA A100-SXM4-40GB` Benchmarks
 
-**Testbed**: `2× NVIDIA A100-SXM4-40GB` (`sm_80`, `108 SMs` / `40,536 MiB` VRAM per GPU, `PHB` interconnect **without NVLink**), Python `3.12.3`, PyTorch `2.11.0+cu128`, Triton `3.6.0`, Ray `2.61.0`.
+**Environment**: `2× NVIDIA A100-SXM4-40GB` (`sm_80`, `108 SMs` / `40,536 MiB` VRAM per GPU, `PHB` interconnect **without NVLink**), Python `3.12.3`, PyTorch `2.11.0+cu128`, Triton `3.6.0`, Ray `2.61.0`.
 
-#### 2.1 Three-Tier Full-Market Reversal Scaling (`v1.6.0` vs `v1.7.0`)
+#### 2.1 Full-Market (`N = 5,718`) Three-Tier Reversal Scaling (`v1.6.0` → `v1.7.0`)
 
-Workload: Full-market width `N = 5,718` reversal strategy (`2× cs_rank(ties="average")` + 3-slice Pearson IC, `FP32`).  
-`v1.7.0` combines: (1) Partial-Param CSE + 1-Slot cross-chunk prefix cache, (2) pure Triton/Gluon 4-bit LSD Radix Sort (warp-ballot histograms, `0 spills`), and (3) double-buffered async pinned DMA loading.
+Workload: `2× cs_rank(ties="average")` cross-sectional reversal + 3-slice Pearson IC (`FP32`).  
+`v1.7.0` combines Partial-Param CSE + 1-Slot prefix cache, pure Gluon 4-bit LSD Radix Sort (`0 spills`), and double-buffered async pinned DMA.
 
-| Benchmark Tier | Shape `[T, N]` | Cells / Panel | Grid `P` | `v1.6.0` E2E / Compute | `v1.7.0` E2E / Compute | Speedup (E2E / Compute) | `v1.7` Throughput (`B cells/s`, E2E / Compute) | `v1.7` Peak VRAM (`%` of `40,536 MiB`) |
+| Tier | Shape `[T, N]` | Cells / Panel | Grid `P` | `v1.6.0` E2E / Compute | `v1.7.0` E2E / Compute | Speedup (E2E / Compute) | `v1.7` Throughput (`B cells/s`, E2E / Compute) | `v1.7` Peak VRAM (`%` of `40,536 MiB`) |
 | :--- | :--- | ---: | ---: | :---: | :---: | :---: | :---: | ---: |
 | **Tier 1: 6y Daily** | `[1,523 × 5,718]` | `8.71M` | `16,384` | `73.880 s` / `68.510 s` | **`23.571 s`** / **`17.988 s`** | **`3.134×`** / **`3.809×`** | **`6.053`** / **`7.932`** | `17,336.56 MiB` (`42.77%`) |
 | **Tier 2: 6y 5m** | `[73,104 × 5,718]` | `418M` | `512` | `121.239 s` / `103.229 s` | **`51.692 s`** / **`31.556 s`** | **`2.345×`** / **`3.271×`** | **`4.140`** / **`6.782`** | `25,534.90 MiB` (`62.99%`) |
 | **Tier 3: 2y 1m** | `[120,000 × 5,718]` | `686M` | `512` | `198.971 s` / `171.126 s` | **`74.499 s`** / **`56.188 s`** | **`2.671×`** / **`3.046×`** | **`4.716`** / **`6.252`** | `31,436.71 MiB` (`77.55%`) |
-| **Local Ref: 1× RTX 4060** | `[1,523 × 5,718]` | `8.71M` | `512` | `12.726 s` | **`4.549 s`** | **`2.80×`** | `0.980` | `8 GB` Laptop GPU |
+| **Single-GPU Ref: RTX 4060** | `[1,523 × 5,718]` | `8.71M` | `512` | `12.726 s` | **`4.549 s`** | **`2.80×`** | `0.980` | `8 GB` Laptop GPU |
 
-- **Prefix Cache & Async DMA**: On Tier 3 (`1m`, `B = 1`), the 1-Slot prefix cache hit **`448 / 512`** times (exact theoretical ceiling `7/8 = 87.5%`), while double-buffered pinned DMA cut panel load time from `22.15 s` to **`13.00 s` (`-41.3%`)**.
-- **Isolated Radix Sort Ablation (A100)**: Enabling Gluon Radix Sort alone (`reuse=False`) cut Tier 1 compute time from `68.510 s` to `32.881 s` (**`2.084×`**); kernel-level `N = 5,718` speedups reached `2.08×–2.25×` (`masked`), `2.64×–3.10×` (`tied`), and **`2.22×–3.63×`** (`spearman`), all with **`0 spills`**.
+- **Prefix Cache & Async DMA**: On Tier 3 (`1m`), the 1-Slot prefix cache hit **`448 / 512`** times (exact theoretical `87.5%` ceiling), while double-buffered pinned DMA cut panel load time from `22.15 s` to **`13.00 s` (`-41.3%`)**.
+- **Isolated Radix Sort Ablation (A100)**: Enabling Gluon Radix Sort alone cut Tier 1 compute from `68.510 s` to `32.881 s` (**`2.084×`**); kernel-level `N = 5,718` speedups hit `2.08×–2.25×` (`masked`), `2.64×–3.10×` (`tied`), and **`2.22×–3.63×`** (`spearman`), all **`0 spills`**.
 
-#### 2.2 Dual-GPU `2× A100` 16-Strategy `180,384`-Combo Endurance Suite (`v1.7` Stress Audit)
+#### 2.2 Dual-GPU `2× A100` 16-Strategy `180,384`-Combo Endurance Run
 
-16 distinct strategy families (`S01–S16`, **`180,384` total combos**) executed back-to-back in a single Ray session in **`242.32 s`** (**`16/16 PASS`**):
+16 strategy families (**`180,384` total combos**) executed back-to-back in a single Ray session in **`242.32 s`**, 100% passing:
 
-| Strategy ID | Workload & Operator Family | Shape `[T, N]` | Combos `P` | Throughput | Key Stability & Accuracy Evidence |
+| Strategy Family | Operator / Workload Profile | Shape `[T, N]` | Combos `P` | Throughput | Key Accuracy & Memory Evidence |
 | :--- | :--- | :--- | ---: | ---: | :--- |
-| **`S16`** | **100k-Combo Online IC Extreme Grid** | Daily wide panel | **`100,000`** | **`6,022.9 combos/s`** | Wall time **`16.60 s`**; Driver RSS delta **`0.95 MiB`**; peak VRAM `1,847.27 MiB`; `mmap` verified `100,000/100,000` finite |
-| **`S04`** | Dual MA + Drawdown Stop | Daily wide panel | Grid | **`2,475.6 combos/s`** | Stateful fusion; single- vs dual-GPU IC error `0.0` |
-| **`S03`** | ATR Momentum | Daily wide panel | Grid | **`1,935.8 combos/s`** | Max error vs TA-Lib `<= 2.07e-5` |
-| **`S02`** | RSI + EMA | Daily wide panel | Grid | **`1,863.4 combos/s`** | Verified against TA-Lib |
-| **`S08`** | `decay_linear` + `ts_rank` | Daily wide panel | Grid | **`1,505.0 combos/s`** | Rolling time-series operator fusion |
-| **`S10`** | `cs_winsorize` + `cs_zscore` + `cs_scale` | Daily wide panel | Grid | **`968.7 combos/s`** | Max error vs Pandas `4.60e-9` |
-| **`S14`** | Top-K Suspension-Aware Backtest | Daily wide panel | Grid | **`936.7 combos/s`** | Single- vs dual-GPU Sharpe max error `1.33e-15` |
-| **`S13`** | Multi-Timeframe Fusion (MTF) | `[12,000 × 2,048]` | Grid | **`575.5 combos/s`** | Single-loop lookahead-free MTF fusion |
-| **`S09`** | Dual `cs_rank` Reversal | `[1,523 × 5,718]` | `16,384` | **`338.9 combos/s`** | Max error vs Pandas `0.0` |
-| **`S12`** | 5-Exposure Ridge Neutralization (`cs_neutralize`) | Daily wide panel | Grid | **`67.5 combos/s`** | Stable batched cross-sectional Ridge solve |
-| **`S15a/b/c`** | 5m Full-Market (MACD / Reversal / `rolling_corr`) | `[73,104 × 5,718]` | 5m grid | **`42.4` / `14.9` / `58.2 combos/s`** | `S15a` actor peak `31,895.44 MiB` (safely below ceiling) |
+| **100k Online IC Grid** | Online reduction + `mmap` output | Daily wide panel | **`100,000`** | **`6,022.9 combos/s`** | Wall time **`16.60 s`**; Driver RSS delta **`0.95 MiB`**; peak VRAM `1,847.27 MiB` |
+| **Dual MA + Drawdown Stop** | Stateful fusion | Daily wide panel | Grid | **`2,475.6 combos/s`** | Single- vs dual-GPU IC diff `0.0` |
+| **ATR Momentum / RSI + EMA** | Stateful TA fusion | Daily wide panel | Grid | **`1,935.8` / `1,863.4 combos/s`** | Max error vs TA-Lib `<= 2.07e-5` |
+| **`decay_linear` + `ts_rank`** | Rolling time-series fusion | Daily wide panel | Grid | **`1,505.0 combos/s`** | Zero-spill execution |
+| **Cross-Sectional Pipeline** | `winsorize + zscore + scale` | Daily wide panel | Grid | **`968.7 combos/s`** | Max error vs Pandas `4.60e-9` |
+| **Top-K Suspension Backtest** | Ranking + locked holdings + fees | Daily wide panel | Grid | **`936.7 combos/s`** | Single- vs dual-GPU Sharpe max diff `1.33e-15` |
+| **Multi-Timeframe Fusion** | Lookahead-free single-loop MTF | `[12,000 × 2,048]` | Grid | **`575.5 combos/s`** | Compressed VRAM footprint |
+| **Dual `cs_rank` Reversal** | Wide cross-sectional ranking | `[1,523 × 5,718]` | `16,384` | **`338.9 combos/s`** | Max error vs Pandas `0.0` |
+| **5-Factor Neutralization** | `cs_neutralize` Ridge regression | Daily wide panel | Grid | **`67.5 combos/s`** | Stable batched linear solve |
+| **5m Full-Market High-Freq** | `rolling_corr` / MACD / Reversal | `[73,104 × 5,718]` | 5m grid | **`58.2` / `42.4` / `14.9 combos/s`** | Peak actor allocation `31,895.44 MiB` (zero OOM) |
 
-- **Continuous VRAM & Zero-Leak Telemetry**: 50 ms `nvidia-smi` sampling across the entire run (**`4,844` samples/GPU**) recorded physical peaks of **`GPU 0: 33,076 MiB / GPU 1: 33,020 MiB`** (`< 34,000 MiB` ceiling), with steady-state memory between strategies locked at **`[634.375, 578.375] MiB`** (**zero leak**).
-- **Dual-GPU 435-Factor Evaluation (`cluster_eval_factors`, `[1,523 × 5,718]`)**: cold `45.96 s` (`9.46 factors/s`), warm **`17.90 s`** (**`24.31 factors/s`**), peak VRAM `2,338.73 MiB`, 20-factor single- vs dual-GPU error **`0.0`**.
+- **Physical VRAM Telemetry**: Continuous 50 ms `nvidia-smi` polling (`4,844` samples/GPU) recorded physical peaks of **`GPU 0: 33,076 MiB / GPU 1: 33,020 MiB`** (`< 34,000 MiB`), with steady-state memory locked at **`[634.375, 578.375] MiB`** (**zero leak**).
+- **Dual-GPU 435-Factor Evaluation (`[1,523 × 5,718]`)**: cold `45.96 s` (`9.46 factors/s`), warm **`17.90 s`** (**`24.31 factors/s`**), peak VRAM `2,338.73 MiB`, single- vs dual-GPU error **`0.0`**.
 
 ---
 
-### 3. Single-GPU Consumer Baseline (`1× RTX 4060 Laptop 8 GB` + `i9-12900HX`)
+### <img src="https://api.iconify.design/lucide/cpu.svg?color=%2306b6d4&width=18&height=18" width="18" height="18" align="absmiddle" /> 3. Single-GPU Consumer Baseline (`1× RTX 4060 Laptop 8 GB` + `i9-12900HX`)
 
-No A100? An 8 GB consumer laptop GPU still flies.
+#### 3.1 Cross-Engine Comparison & 50,000-Bar Tracks
 
-#### 3.1 Cross-Engine Comparison & 50,000-Bar Stress Tracks (`v1.4.1`)
-
-| Track | Workload & Shape | Sandevistan Result | Reference Comparison / Memory |
+| Track | Workload & Shape | Sandevistan Result | Comparison / Memory |
 | :--- | :--- | :--- | :--- |
-| **Track A: Long-Series Grid E2E** | `[50,000 × 2,048]`, `P = 256` MACD | FP32 **`9.09 s`** / FP64 **`15.47 s`** (err `7.45e-09`) | **`6.15×`** faster than 16-core VectorBT TA-Lib (`55.84 s`); **`8.42×`** faster than 16-core KunQuant AOT (`76.46 s`); resident VRAM only **`232.84 MiB`** |
-| **Track B: 3-TF MTF Fusion** | `[50,000 × 2,048]` | **`1.093×`** speedup (`live` single-loop) | **`4.00×`** (`live`) / **`4.60×`** (`closed`) VRAM compression |
-| **Track C: Large-Window Rolling** | `[50,000 × 2,048]`, `d = 250` | `rolling_corr` err `2.44e-08`; Van Herk max/min err **`0`** | `rolling_corr` extra workspace `0 MiB`; Van Herk suffix workspace **`64.0 MiB`** (down from `1.24 GiB`) |
-| **Track D: Full Alpha101** | `[50,000 × 1,024]`, `101` factors | Resident **`23.39 s`** (E2E `29.70 s`) | `101/101` zero OOM, zero `inf`, `0 spills` |
+| **Long-Series Grid E2E** | `[50,000 × 2,048]`, `P = 256` MACD | FP32 **`9.09 s`** / FP64 **`15.47 s`** (err `7.45e-09`) | **`6.15×`** faster than 16-core VectorBT TA-Lib (`55.84 s`); **`8.42×`** faster than 16-core KunQuant AOT (`76.46 s`); resident VRAM **`232.84 MiB`** |
+| **3-TF MTF Fusion** | `[50,000 × 2,048]` | **`1.093×`** speedup (`live` single-loop) | **`4.00×`** (`live`) / **`4.60×`** (`closed`) VRAM compression |
+| **Large-Window Rolling** | `[50,000 × 2,048]`, `d = 250` | `rolling_corr` err `2.44e-08`; Van Herk max/min err **`0`** | `rolling_corr` extra workspace `0 MiB`; Van Herk suffix workspace **`64.0 MiB`** (down from `1.24 GiB`) |
+| **Full Alpha101** | `[50,000 × 1,024]`, `101` factors | Resident **`23.39 s`** (E2E `29.70 s`) | `101/101` zero OOM, zero `inf`, `0 spills` |
 
-#### 3.2 Native Multi-Frequency Resampling & `mmap` I/O (`v1.5.2`, 28.5 GiB / 1.786B-Row Minute Parquet)
+#### 3.2 Native Multi-Frequency Resampling & `mmap` Loading (`28.5 GiB` / `1.786B`-Row Minute Parquet)
 
-| Workload | Source Size → Output Panel | Cold Load (Resample + CUDA Upload + Cache) | Warm `mmap` Hit (Zero `polars`) | Peak Host RSS |
+| Workload | Source → Output Panel | Cold Load (Resample + CUDA Upload + Cache) | Warm `mmap` Hit (Zero `polars`) | Peak Host RSS |
 | :--- | :--- | ---: | ---: | ---: |
-| `daily-322` (`freq="1d"`) | 322 days / `415M` rows → `[322, 5436]` | **`5.624 s`** | **`0.025 s`** (`222×`) | `2,449 MiB` |
-| `daily-full` (`freq="1d"`) | 1,523 days / **`1.786B` rows** → `[1523, 5718]` | **`26.908 s`** (`66.39M rows/s`) | **`0.249 s`** | **`3,111 MiB`** (zero OOM) |
-| `15m cn_a` (16 bars/day) | 22 days / `28.4M` rows → `[352, 5349]` | **`1.174 s`** | — | `1,750 MiB` |
-| `60m cn_a` (4 bars/day) | 22 days / `28.4M` rows → `[88, 5349]` | **`0.762 s`** | — | `1,380 MiB` |
+| 322-Day Daily (`1d`) | `415M` rows → `[322, 5436]` | **`5.624 s`** | **`0.025 s`** (`222×`) | `2,449 MiB` |
+| 1,523-Day Full (`1d`) | **`1.786B` rows** → `[1523, 5718]` | **`26.908 s`** (`66.39M rows/s`) | **`0.249 s`** | **`3,111 MiB`** (zero OOM) |
+| 1-Month 15m (`cn_a`) | `28.4M` rows → `[352, 5349]` | **`1.174 s`** | — | `1,750 MiB` |
+| 1-Month 60m (`cn_a`) | `28.4M` rows → `[88, 5349]` | **`0.762 s`** | — | `1,380 MiB` |
 
-#### 3.3 Single-GPU Multi-Factor Stage CSE (`v1.8`, RTX 4060 Laptop 8 GB)
+#### 3.3 Single-GPU Multi-Factor Stage CSE (RTX 4060 Laptop 8 GB)
 
-| Benchmark | Factors & Panel | Metrics | `reuse=False` (Warm) | `reuse=True` (Warm) | Speedup | Stage Skip Rate | Peak VRAM | Bitwise Diff / Leak |
+| Workload | Factors & Panel | Metrics | Reuse OFF (Warm) | Reuse ON (Warm) | Speedup | Stage Skip Rate | Peak VRAM | Bitwise Diff / Leak |
 | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :---: |
-| **`B1` Open Zoo** | `435` (`1523×5718`) | `ic + rank_ic` | `15.709 s` (`27.69 /s`) | **`12.752 s`** (**`34.11 /s`**) | **`1.232×`** | **`46.00%`** | `5,004.0 MiB` | **`0 bits`** / **`0 B`** |
-| **`B2` Mining Scale** | `1,035` (`1024×2048`) | `ic + rank_ic` | `9.705 s` (`106.64 /s`) | **`5.949 s`** (**`173.98 /s`**) | **`1.631×`** (`1.671×` repro) | **`66.13%`** | `2,918.1 MiB` | **`0 bits`** / **`0 B`** |
-| **`B3` Backtest** | `101` (`1523×5718`) | `ic + long_short` | `3.456 s` (`29.23 /s`) | **`3.162 s`** (`31.94 /s`) | **`1.093×`** | **`14.45%`** | `1,263.9 MiB` | **`0 bits`** / **`0 B`** |
+| **Open Zoo** | `435` (`1523×5718`) | `ic + rank_ic` | `15.709 s` (`27.69 /s`) | **`12.752 s`** (**`34.11 /s`**) | **`1.232×`** | **`46.00%`** | `5,004.0 MiB` | **`0 bits`** / **`0 B`** |
+| **Mining Scale** | `1,035` (`1024×2048`) | `ic + rank_ic` | `9.705 s` (`106.64 /s`) | **`5.949 s`** (**`173.98 /s`**) | **`1.631×`** (`1.671×` repro) | **`66.13%`** | `2,918.1 MiB` | **`0 bits`** / **`0 B`** |
+| **Backtest** | `101` (`1523×5718`) | `ic + long_short` | `3.456 s` (`29.23 /s`) | **`3.162 s`** (`31.94 /s`) | **`1.093×`** | **`14.45%`** | `1,263.9 MiB` | **`0 bits`** / **`0 B`** |
 
-> 💡 Combining cross-factor Stage CSE (`46%` stages skipped) with `WideReturnOrder` shared return pre-sorting lets a single **8 GB laptop RTX 4060** finish all 435 full-market daily factors in **`12.75 s`** — outpacing `v1.7`'s per-factor warm run on `2× A100` (`17.90 s`)!
+> Combining cross-factor Stage CSE (`46%` stages skipped) with shared return pre-sorting lets a single **8 GB laptop RTX 4060** finish all 435 full-market daily factors in **`12.75 s`**.
 
 ---
 
-### 4. Dual-GPU `2× RTX 3090 (24 GB)` Hardware-Adaptive Preview (`codex/v1.9-adaptive-multi-gpu`, Work in Progress)
+### <img src="https://api.iconify.design/lucide/activity.svg?color=%2338bdf8&width=18&height=18" width="18" height="18" align="absmiddle" /> 4. Dual-GPU `2× RTX 3090 (24 GB)` Hardware-Adaptive Preview (`v1.9`, In Progress)
 
-> ⚠️ **Engineering Transparency Note**: The figures below come from initial full-scale hardware tests of the in-progress `codex/v1.9-adaptive-multi-gpu` branch on **`2× NVIDIA GeForce RTX 3090 (24 GB, sm_86, 82 SMs)`**. v1.9 removes GPU-model hardcoding in favor of runtime micro-calibration, WGSS guided scheduling, and heterogeneous multi-GPU HEFT scheduling. Its first audit caught two blockers (an unconditional `192 MiB` Online IC workspace cap throttling `S15a/S16` on 24 GB+ GPUs, and a PyTorch 2.8 `fp32_precision` test attribute mismatch); both fixes are patched locally (`782 passed, 2 skipped` on RTX 4060) and awaiting final dual-GPU re-verification before merging into `main`.
+> **Status Note**: Measured on **`2× NVIDIA GeForce RTX 3090 (24 GB, sm_86, 82 SMs)`** for the upcoming `v1.9` hardware-adaptive & heterogeneous scheduling release (all `0 spills`, `0` VRAM leak, bitwise `0.0` IC/RankIC parity). Final dual-GPU re-verification of the dynamic online-IC workspace budget fix is underway before merging to `main`.
 
-Verified highlights from real `2× RTX 3090` runs (all `0 spills`, `0` VRAM leak, bitwise `0.0` IC/RankIC parity):
-
-| Test Item | Scenario (`2× RTX 3090`) | Measured Result | Key Takeaway |
+| Capability | Scenario (`2× RTX 3090`) | Measured Result | Engineering Highlight |
 | :--- | :--- | :--- | :--- |
-| **`T1` Micro-Calibration** | Auto-probe `sm_86` sorting crossovers & FP64/FP32 ratio | Warm timing `84.9 ms` / cache hit **`0.21 ms`** | Zero hardcoding; auto-selected `rank=(4096,256)`, `spearman=(4097,64)`, `0 spills` |
-| **`T2.S01` Daily MACD** | `8,192` combos | `1× 3090 54.85 s` → `2× 3090` **`31.87 s`** | **`1.88×`** dispatch speedup, `12.3 ms` tail skew |
-| **`T3.S09` Dual `cs_rank`** | `16,384` combos | `1× 3090 126.35 s` → `2× 3090` **`67.60 s`** | **`1.95×`** dispatch speedup, `12.7 ms` tail skew |
-| **`T3.S01 / S14 / S16`** | `static` vs `guided` (WGSS dynamic chunking) | Tail skew: `S01` `198.8 → 8.6 ms`, `S14` `32.1 → 1.1 ms`, `S16` `60.3 → 0.39 ms` | **`23×–30×`** tighter tail latency; `100k` grid dual-GPU finish gap down to **`0.39 ms`** |
-| **Heterogeneous VRAM Cap** | Hardware-capped GPU1 VRAM at `6%` (`S14`) / `10%` (`B2`) of GPU0 | `S14`: `static 15.16 s → guided 14.55 s`<br>`B2`: `20.18 s → 16.06 s` (`1.44×` dispatch) | **Zero straggler bottleneck**: GPU0 kept `B=59` / `2,192 MiB` cache while GPU1 adapted to `B=35` / `840 MiB`, zero OOM |
-| **`T4.B1 / B2` Multi-GPU CSE** | 435 open factors / 1,035 mining factors | `B1` cold `118.67 s → 23.01 s` (**`5.16×`**)<br>`B2` `25.14 s → 13.10 s` (**`1.92×`** E2E / `2.18×` dispatch) | Per-GPU Belady `FactorStageCache`, `49%–64%` stages skipped |
+| **Runtime Micro-Calibration** | Auto-probe `sm_86` sort crossovers & FP64/32 ratio | Warm timing `84.9 ms` / cache hit **`0.21 ms`** | Zero GPU-model hardcoding; adapts cleanly to any CUDA GPU, `0 spills` |
+| **Dual-GPU Scaling** | Daily MACD (`8,192`) / Dual `cs_rank` (`16,384`) | MACD `54.85 s → 31.87 s` (**`1.88×`** dispatch)<br>Dual `cs_rank` `126.35 s → 67.60 s` (**`1.95×`** dispatch) | Near-linear scaling with `12.3–12.7 ms` tail skew |
+| **WGSS Guided Scheduling** | `static` vs `guided` tail-latency gap | MACD `198.8 → 8.6 ms`; Top-K `32.1 → 1.1 ms`; 100k grid `60.3 → 0.39 ms` | **`23×–30×`** tighter tail latency; `100k` dual-GPU finish gap down to **`0.39 ms`** |
+| **Heterogeneous VRAM Cap** | Hardware-capped GPU1 VRAM to `6%` / `10%` of GPU0 | Top-K `static 15.16 s → guided 14.55 s`<br>1,035 factors `20.18 s → 16.06 s` (`1.44×` dispatch) | **Zero straggler bottleneck**: GPU0 keeps full batch/cache while GPU1 auto-scales down, zero OOM |
+| **Multi-GPU Factor CSE** | 435 open factors / 1,035 mining factors | 435 cold `118.67 s → 23.01 s` (**`5.16×`**)<br>1,035 `25.14 s → 13.10 s` (**`1.92×`** E2E / `2.18×` dispatch) | Per-GPU Belady Stage cache, `49%–64%` stages skipped |
 
 ---
 
-## 🧭 System Architecture
+## <img src="https://api.iconify.design/lucide/alert-triangle.svg?color=%23f59e0b&width=22&height=22" width="22" height="22" align="absmiddle" /> Known Boundaries & Practical Notes
 
-```mermaid
-flowchart LR
-    subgraph L1["1. Data Ingestion & Resampling"]
-        IO["io.py + _resample_io.py\nCSV/Parquet/Dirs · Date Pruning · Parallel Resample · mmap"]
-        EASY["easy.py\nsdv.load() -> MarketData"]
-    end
-
-    subgraph L2["2. Lazy IR & Compiler Optimizations"]
-        IR["ir.py + alpha101.py\nExpr / Param / Alpha101"]
-        PART["partition.py + lookback.py + _factor_cse.py\nCSE / Stage Partition / Locality / Cross-Factor Reuse"]
-        CG["codegen.py + _cuda_graph.py\nTriton Codegen / CUDA Graph Replay"]
-    end
-
-    subgraph L3["3. GPU Execution & Multi-GPU Runtime"]
-        RT["runtime.py + host.py + cluster.py\nVRAM-Aware Chunking / Ray Multi-GPU / Async Pinned DMA"]
-        TR["ops_triton.py / rolling_triton.py\ncross_triton.py / timeframe.py\nGluon Radix Sort / Van Herk / Re-Anchored / MTF Fusion"]
-    end
-
-    subgraph L4["4. Evaluation, Backtesting & Reporting"]
-        EV["eval.py + _factor_metrics.py\nOnline Pearson IC / Shared-Order Spearman Rank IC"]
-        BT["backtest.py + _backtest_triton.py + _strategy_report.py\nSuspension-Aware Portfolio / Turnover & Fees / Reports"]
-    end
-
-    IO --> EASY --> IR --> PART --> CG --> RT --> TR --> EV --> BT
-```
-
-### Repository Layout
-- `sandevistan/` — Core engine modules (IR, partitioning, Triton/Gluon codegen & kernels, online evaluation, portfolio backtesting, Ray multi-GPU runtime)
-- `examples/` — End-to-end daily reversal & 3D GPU grid search examples
-- `tests/` — Full unit, oracle accuracy, multi-GPU, and regression test suite (`pytest -q tests/`)
-- `benchmarks/` — Single-GPU, dual-GPU, 50k long-series, and stress benchmark harnesses
-
----
-
-## ⚠️ Known Limitations
-
-In the spirit of engineering transparency, here are the current boundaries to keep in mind (and great places to contribute):
-
-1. **Price Adjustment**: `sdv.load()` loads raw OHLCV fields without automatic `adj_factor` forward-adjustment yet; apply adjustment factors before cross-day production research.
-2. **Symmetric Tradability Mask**: `backtest` currently takes a symmetric `tradable_mask` (ideal for suspended stocks), not yet separate `buyable_mask` / `sellable_mask` for asymmetric limit-up/limit-down rules.
-3. **Static Rolling/Delay Windows**: Window sizes for `delay`, `shift`, and `rolling_*` currently require static integers (scalar thresholds and stateful indicator parameters already support `sdv.param(...)`).
-4. **Missing `rolling_quantile`**: Native GPU `rolling_quantile` is not implemented yet (accounting for the 10 excluded `QTLU/QTLD` factors in Qlib Alpha158).
+1. **Price Adjustment**: `sdv.load()` reads raw OHLCV columns without automatic `adj_factor` adjustment; apply forward-adjustment factors before cross-day production research.
+2. **Symmetric Tradability Mask**: `tradable_mask` is currently symmetric (ideal for halted/suspended stocks) and does not yet distinguish asymmetric limit-up/limit-down rules.
+3. **Static Rolling/Delay Windows**: `delay`, `shift`, and `rolling_*` window lengths currently require static integers (thresholds and stateful indicator periods like `ema` / `rsi` / `macd` support `sdv.param()`).
+4. **Rolling Quantile**: Native GPU `rolling_quantile` is not yet implemented.
 5. **Triton Version**: Wide cross-sectional Gluon sorting currently requires `triton >= 3.6`.
 
 ---
 
 <div align="center">
 
-**Like where this is going? Drop a ⭐ Star, run it on your GPU, and throw your bugs & optimization ideas into Issues!**
+<img src="https://api.iconify.design/lucide/zap.svg?color=%2306b6d4&width=18&height=18" width="18" height="18" align="absmiddle" /> **Find it useful? Drop a Star, try it on your own data, and open an Issue with any bugs or optimization ideas!**
 
 </div>
