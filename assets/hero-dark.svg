@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="220" viewBox="0 0 960 220" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="960" y2="220" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#090D16"/>
+      <stop offset="55%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#22D3EE"/>
+      <stop offset="55%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+    <linearGradient id="lineGlow" x1="0" y1="0" x2="960" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0"/>
+      <stop offset="30%" stop-color="#22D3EE" stop-opacity="0.7"/>
+      <stop offset="70%" stop-color="#818CF8" stop-opacity="0.7"/>
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="orb1" cx="20%" cy="35%" r="45%">
+      <stop offset="0%" stop-color="#06B6D4" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#06B6D4" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="orb2" cx="85%" cy="65%" r="45%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1E293B" stroke-width="0.75" stroke-opacity="0.6"/>
+    </pattern>
+  </defs>
+
+  <rect width="960" height="220" rx="16" fill="url(#bg)"/>
+  <rect width="960" height="220" rx="16" fill="url(#grid)"/>
+  <rect width="960" height="220" rx="16" fill="url(#orb1)"/>
+  <rect width="960" height="220" rx="16" fill="url(#orb2)"/>
+  <rect x="0.75" y="0.75" width="958.5" height="218.5" rx="15.25" stroke="#1E293B" stroke-width="1.5"/>
+
+  <!-- Subtle speed traces on right -->
+  <g opacity="0.35" stroke-linecap="round">
+    <path d="M680 56 H860 L884 40 H926" stroke="#22D3EE" stroke-width="1.5"/>
+    <path d="M720 82 H910" stroke="#38BDF8" stroke-width="1"/>
+    <path d="M700 144 H840 L866 164 H928" stroke="#818CF8" stroke-width="1.5"/>
+    <path d="M750 170 H896" stroke="#6366F1" stroke-width="1"/>
+    <circle cx="860" cy="56" r="3" fill="#22D3EE"/>
+    <circle cx="840" cy="144" r="3" fill="#818CF8"/>
+  </g>
+
+  <!-- Geometric Neural-Spine / Lightning Emblem -->
+  <g transform="translate(68, 54)">
+    <rect x="0" y="0" width="112" height="112" rx="24" fill="#0B1222" stroke="url(#accent)" stroke-width="2"/>
+    <!-- Spine segments -->
+    <path d="M30 34 L52 34 L46 44 L24 44 Z" fill="#22D3EE" opacity="0.45"/>
+    <path d="M24 51 L46 51 L40 61 L18 61 Z" fill="#38BDF8" opacity="0.65"/>
+    <path d="M30 68 L52 68 L46 78 L24 78 Z" fill="#818CF8" opacity="0.45"/>
+    <!-- Core bolt -->
+    <path d="M68 20 L40 60 H60 L48 92 L88 48 H66 L78 20 Z" fill="url(#accent)"/>
+  </g>
+
+  <!-- Title & Tagline -->
+  <text x="210" y="106" fill="#F8FAFC" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="52" font-weight="800" letter-spacing="3">SANDEVISTAN</text>
+  <rect x="212" y="122" width="440" height="2" rx="1" fill="url(#lineGlow)"/>
+  <text x="212" y="150" fill="#94A3B8" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="16" font-weight="500" letter-spacing="1.4">LAZY GPU FACTOR GRAPH COMPILER · TRITON &amp; MULTI-GPU BACKTEST ENGINE</text>
+  <text x="212" y="176" fill="#38BDF8" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="500" letter-spacing="0.6">PyTorch  ·  Triton / Gluon  ·  Ray Multi-GPU  ·  Zero C++ / NVCC Build</text>
+</svg>
