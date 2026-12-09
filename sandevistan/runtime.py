@@ -1011,6 +1011,9 @@ def _grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
 
     mask = _grid_mask(tradable_mask, shape)
     online = _online_ic_stage(plan, metrics) if mode is not False else None
+    if mode == "auto" and online is not None and online.lowered.has_shifted_inputs:
+        # Shift lowering alone should not change the default IC reduction order.
+        online = None
     memory = _grid_memory(device) if auto or (online is not None and mode == "auto") else None
     if online is not None and mode == "auto":
         room = _device_room(device, memory, vram_safety_margin_mb, peak_vram_mb)
@@ -1206,7 +1209,8 @@ def _factor_chunk_axis(plan):
     if any("timeframe" in node.attrs or node.op in _PREPROCESS_OPS for node in plan.graph):
         return None, "timeframe and cross-sectional preprocessing require full-panel execution"
     uses_prefix = any(
-        (node.op in _PREFIX_SENSITIVE_FACTOR_OPS and node.attrs["window"] > 1)
+        node.op == "trange"
+        or (node.op in _PREFIX_SENSITIVE_FACTOR_OPS and node.attrs["window"] > 1)
         or (node.op in ("rolling_cov", "rolling_corr") and node.attrs["window"] >= rolling_triton._LARGE_WINDOW)
         for node in plan.graph
     )
@@ -1289,8 +1293,14 @@ def _score_factor_in_chunks(plan, config, prepared, returns, ic, rank_ic, order,
                 + len(inputs) * t * columns * 4 + panel)
 
     chunk = _factor_chunk_length(n, safe, workspace)
+    # Rolling kernels can replay an entire lane block in compensated mode.
+    # Preserve that grouping across every asset tile boundary.
+    alignment = max(config.block_n, rolling_triton._LARGE_BLOCK)
+    chunk -= chunk % alignment
     if not chunk:
-        raise torch.OutOfMemoryError(f"{error}: a 64-column block with complete history cannot fit")
+        raise torch.OutOfMemoryError(
+            f"{error}: a {max(64, alignment)}-column block with complete history cannot fit"
+        )
     metric_row_bytes = (1 + _rank_ic_scratch_planes(n, needs_rank) + rank_sort_planes) * n * 4
     metric_rows = min(t, (safe - panel - _rank_workspace_bytes(plan, n, needs_rank)) // metric_row_bytes)
     if metric_rows < 1:
@@ -1302,17 +1312,17 @@ def _score_factor_in_chunks(plan, config, prepared, returns, ic, rank_ic, order,
         result = _execute_plan(plan, config, _execute_stage, prepared=((t, stop - start), device, sliced, None))
         factor[:, start:stop].copy_(result)
         del result, sliced
-    for start in range(0, t, metric_rows):
-        stop = min(start + metric_rows, t)
+    _score_factor_rows(factor, returns, ic, rank_ic, order, metric_rows)
+    return axis
+
+
+def _score_factor_rows(factor, returns, ic, rank_ic, order, rows):
+    for start in range(0, len(returns), rows):
+        stop = min(start + rows, len(returns))
         _factor_scores(factor[start:stop], returns[start:stop],
                        None if ic is None else ic[:, start:stop],
                        None if rank_ic is None else rank_ic[:, start:stop],
                        _factor_order_slice(order, start, stop))
-    return axis
-
-
-def _factor_cache_room(device, memory, workspace, margin):
-    return max(0, _device_room(device, memory, margin) - workspace)
 
 
 def _factor_window_groups(starts, device):
@@ -1449,8 +1459,10 @@ def eval_factors(
     ic = returns.new_empty(daily_shape) if "ic" in metrics else None
     rank_ic = returns.new_empty(daily_shape) if "rank_ic" in metrics else None
     rank_order = None
-    order_room = _device_room(device, _grid_memory(device), vram_safety_margin_mb)
-    if rank_ic is not None and (portfolio_config is not None or 5 * returns.nbytes <= order_room):
+    if rank_ic is not None and (
+        portfolio_config is not None
+        or 5 * returns.nbytes <= _device_room(device, _grid_memory(device), vram_safety_margin_mb)
+    ):
         try:
             rank_order = (_prepare_return_order(returns) if shape[1] <= grid_eval._PAIR_RANK_TILE_LIMIT
                           else prepare_wide_return_order(returns))
@@ -1512,7 +1524,14 @@ def eval_factors(
 
             def score_full():
                 factor = _execute_factor_plan(plan, config, inputs, keys, cache)
-                _factor_scores(factor, returns, ic_out, rank_ic_out, rank_order)
+                if rank_ic_out is not None and rank_order is None:
+                    rank_bytes = max(0, _device_room(device, _grid_memory(device), margin)
+                                     - _rank_workspace_bytes(plan, shape[1], True))
+                    row_bytes = (5 + _rank_ic_scratch_planes(shape[1], True)) * shape[1] * 4
+                    rows = min(max(1, shape[0] // 2), max(1, rank_bytes // row_bytes))
+                    _score_factor_rows(factor, returns, ic_out, rank_ic_out, None, rows)
+                else:
+                    _factor_scores(factor, returns, ic_out, rank_ic_out, rank_order)
                 if portfolio_config is not None:
                     start = starts[index]
                     eligible = None if mask is None else mask[start:]
@@ -1523,17 +1542,17 @@ def eval_factors(
                     turnover[index, start:].copy_(traded[0])
 
             over_budget = workspaces[index] > available
-            deferred_order = rank_ic_out is not None and rank_order is None
-            fallback = portfolio_config is None and (over_budget or deferred_order)
-            if fallback and _factor_chunk_axis(plan)[0] is None and not deferred_order:
+            fallback = portfolio_config is None and over_budget
+            if fallback and _factor_chunk_axis(plan)[0] is None:
                 # The estimate is conservative. Give the original kernel a
                 # chance to fit when it cannot be safely divided.
                 fallback = False
             if not fallback:
-                had_cache = cache is not None and cache.current_bytes > 0
+                had_cache = False
                 try:
                     score_full()
                 except torch.OutOfMemoryError:
+                    had_cache = cache is not None and cache.current_bytes > 0
                     if portfolio_config is not None and not had_cache:
                         raise
                     fallback = True

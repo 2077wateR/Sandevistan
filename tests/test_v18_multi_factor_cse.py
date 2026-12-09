@@ -230,11 +230,11 @@ def test_cached_stages_are_read_only_and_nan_inf_are_isolated(monkeypatch):
 @pytest.mark.parametrize("budget_mb", (1, 64))
 def test_tight_cache_budgets_are_hard_limits(budget_mb):
     # At 2 MiB per panel, all outputs are ineligible at 1 MiB. At 64 MiB,
-    # more than 32 shared shift outputs compete with a more expensive stage.
+    # more than 32 shared stages compete with a more expensive stage.
     panel, returns = _test_data((256, 2048))
     shared = sdv.shift(panel, 1)
     for _ in range(37):
-        shared = sdv.shift(shared, 1)
+        shared = sdv.shift(sdv.abs(shared), 1)
     strong = sdv.cs_rank(sdv.rolling_mean(shared, 5), ties="average")
     x = sdv.shift(panel, 0)
     factors = {f"mix_{i}": strong + i * x for i in (1, 2, 3)}

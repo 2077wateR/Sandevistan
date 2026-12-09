@@ -204,3 +204,122 @@ def test_halo_rejects_recursive_state_after_oom(monkeypatch):
     monkeypatch.setattr(runtime, "_execute_factor_plan", oom)
     with pytest.raises(torch.OutOfMemoryError, match="complete history"):
         matrix.sdv.eval_factors({"ewm": matrix.sdv.ema(x, 3)}, x, metrics=("ic",))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA")
+def test_deferred_wide_order_does_not_force_recursive_factor_tiling(monkeypatch):
+    from sandevistan import _factor_metrics
+
+    sdv = matrix.sdv
+    data = torch.randn((65, 4400), device="cuda")
+    returns = torch.randn_like(data)
+    factors = {"ema": sdv.ema(data, 5)}
+    expected = sdv.eval_factors(factors, returns)
+    original = _factor_metrics.prepare_wide_return_order
+
+    def fail_full_order(chunk):
+        if chunk.shape == returns.shape:
+            raise torch.OutOfMemoryError("injected wide return-order OOM")
+        return original(chunk)
+
+    monkeypatch.setattr(_factor_metrics, "prepare_wide_return_order", fail_full_order)
+    got = sdv.eval_factors(factors, returns)
+    _assert_bits(got.ic, expected.ic)
+    _assert_bits(got.rank_ic, expected.rank_ic)
+    assert not got.cache_stats["shared_return_order"]
+    assert got.cache_stats["time_chunked_factors"] == 0
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA")
+def test_shift_lag_updates_when_replaying_cuda_graph():
+    from sandevistan import _cuda_graph
+
+    sdv = matrix.sdv
+    data = torch.randn((75, 125), device="cuda")
+    sdv.clear_cache()
+    try:
+        for lag in (1, 3, 75):
+            expr = sdv.shift(data, lag) + 2
+            captured = sdv.compute(expr, use_cuda_graph=True)
+            expected = sdv.compute(expr, config=sdv.CompileConfig(fuse_shifts=False))
+            _assert_bits(captured, expected)
+            current = _cuda_graph._GRAPHS[data.device][1]
+            if lag == 1:
+                capture = current
+            else:
+                assert current is capture
+    finally:
+        sdv.clear_cache()
+
+
+def test_job_runtime_env_takes_precedence_for_allocator(monkeypatch):
+    monkeypatch.delenv("PYTORCH_ALLOC_CONF", raising=False)
+    monkeypatch.delenv("PYTORCH_CUDA_ALLOC_CONF", raising=False)
+    assert cluster._worker_runtime_env({
+        "env_vars": {"PYTORCH_ALLOC_CONF": "expandable_segments:False"},
+    }) is None
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA")
+def test_column_fallback_preserves_rolling_replay_lanes(monkeypatch):
+    from sandevistan import runtime
+
+    sdv = matrix.sdv
+    source = torch.ones((100, 300), device="cuda")
+    source[:6, 128] = torch.tensor([2**-53, -2**-52, -1, 2**-53, 1, 1 + 2**-23], device="cuda")
+    source[:2, 129] = torch.tensor([1, -1], device="cuda")
+    returns = torch.randn_like(source)
+    factors = {"rolling": sdv.rolling_mean(source, 2)}
+    reference = sdv.eval_factors(factors, returns, metrics=("ic",))
+    monkeypatch.setattr(runtime, "_factor_chunk_length", lambda *args: 129)
+
+    def oom(*args):
+        raise torch.OutOfMemoryError("injected CUDA OOM")
+
+    monkeypatch.setattr(runtime, "_execute_factor_plan", oom)
+    actual = sdv.eval_factors(factors, returns, metrics=("ic",))
+    assert actual.cache_stats["column_chunked_factors"] == 1
+    _assert_bits(actual.ic, reference.ic)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA")
+def test_trange_chunks_keep_last_valid_close_across_gaps(monkeypatch):
+    from sandevistan import runtime
+
+    sdv = matrix.sdv
+    close = torch.rand((250, 1000), device="cuda")
+    high = close + 0.5
+    high[::2, :21] = torch.nan
+    returns = torch.randn_like(close)
+    factors = {"trange": sdv.trange(high, close - 0.1, close)}
+    reference = sdv.eval_factors(factors, returns, metrics=("ic",))
+    execute = runtime._execute_factor_plan
+
+    def oom_once(plan, *args):
+        monkeypatch.setattr(runtime, "_execute_factor_plan", execute)
+        raise torch.OutOfMemoryError("injected CUDA OOM")
+
+    monkeypatch.setattr(runtime, "_execute_factor_plan", oom_once)
+    actual = sdv.eval_factors(factors, returns, metrics=("ic",))
+    assert actual.cache_stats["column_chunked_factors"] == 1
+    _assert_bits(actual.ic, reference.ic)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA")
+def test_auto_ic_keeps_existing_reducer_when_shift_becomes_fusable(monkeypatch):
+    from sandevistan import runtime
+
+    sdv = matrix.sdv
+    source = torch.randn((40, 129), device="cuda")
+    expr = sdv.shift(source, 1) * sdv.param("scale")
+    params = {"scale": [0.5, 1.0, 2.0, 3.0]}
+    monkeypatch.setattr(runtime, "_device_room", lambda *args, **kwargs: 50_000)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("newly fused shift must retain the automatic IC reduction path")
+
+    monkeypatch.setattr(runtime, "_run_online_ic", unexpected)
+    options = {"metrics": ("ic",), "param_chunk_size": 4}
+    actual = sdv.grid_search(expr, params, source, **options)
+    expected = sdv.grid_search(expr, params, source, config=sdv.CompileConfig(fuse_shifts=False), **options)
+    _assert_bits(actual.daily_ic, expected.daily_ic)

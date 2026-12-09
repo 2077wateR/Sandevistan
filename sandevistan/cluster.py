@@ -757,7 +757,9 @@ def _allocator_conf() -> str | None:
     return next((os.environ[key] for key in _ALLOC_CONF_KEYS if key in os.environ), None)
 
 
-def _worker_runtime_env() -> dict | None:
+def _worker_runtime_env(job_env=None) -> dict | None:
+    if job_env and any(key in job_env.get("env_vars", {}) for key in _ALLOC_CONF_KEYS):
+        return None
     env = {key: os.environ[key] for key in _ALLOC_CONF_KEYS if key in os.environ}
     if not env and sys.platform == "linux" and torch.version.cuda is not None:
         version = re.match(r"(\d+)\.(\d+)", torch.__version__)
@@ -813,7 +815,8 @@ def _run_cluster(builders, axes, names, metadata_values, data_source, *, load_kw
         try:
             if owns_ray:
                 ray.init(include_dashboard=False)
-            node_id = ray.get_runtime_context().get_node_id()
+            context = ray.get_runtime_context()
+            node_id = context.get_node_id()
             nodes = [node for node in ray.nodes() if node["Alive"]]
             local_gpus = next(node["Resources"].get("GPU", 0) for node in nodes if node["NodeID"] == node_id)
             cluster_gpus = sum(node["Resources"].get("GPU", 0) for node in nodes)
@@ -828,11 +831,14 @@ def _run_cluster(builders, axes, names, metadata_values, data_source, *, load_kw
             ):
                 raise ValueError("Cross-node panels must be shared .npy files or use a shared_dir")
             actor = ray.remote(num_gpus=1)(GPUGridActor)
-            runtime_env = _worker_runtime_env()
+            actor_options = {}
+            runtime_env = _worker_runtime_env(context.runtime_env)
             if runtime_env is not None:
-                actor = actor.options(runtime_env=runtime_env)
+                actor_options["runtime_env"] = runtime_env
             if local:
-                actor = actor.options(scheduling_strategy=NodeAffinitySchedulingStrategy(node_id, soft=False))
+                actor_options["scheduling_strategy"] = NodeAffinitySchedulingStrategy(node_id, soft=False)
+            if actor_options:
+                actor = actor.options(**actor_options)
             for fraction in fractions:
                 workers.append(actor.remote(
                     manifest, payload, (metrics, windows, warmup_bars), maxima, total, requested, margin,
