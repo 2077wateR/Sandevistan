@@ -5,7 +5,9 @@ from __future__ import annotations
 import io
 import math
 import os
+import re
 import socket
+import sys
 import time
 from collections import deque
 from contextlib import nullcontext
@@ -584,6 +586,7 @@ class GPUGridActor:
             "batch_min": self.batch_min,
             "batch_max": self.batch_max,
             "memory_fraction": self.memory_fraction,
+            "alloc_conf": _allocator_conf(),
             "oom_retries": self.oom_retries,
             "prefix_cache_hits": self.prefix_cache.hits if self.prefix_cache is not None else 0,
             "measured_combos_per_sec": self.combos_done / self.compute_sec if self.compute_sec else 0.0,
@@ -741,6 +744,22 @@ def _run_factor_workers(ray, workers, ready, total, flat, reuse):
     return finishes
 
 
+_ALLOC_CONF_KEYS = ("PYTORCH_CUDA_ALLOC_CONF", "PYTORCH_ALLOC_CONF")
+
+
+def _allocator_conf() -> str | None:
+    return next((os.environ[key] for key in _ALLOC_CONF_KEYS if key in os.environ), None)
+
+
+def _worker_runtime_env() -> dict | None:
+    env = {key: os.environ[key] for key in _ALLOC_CONF_KEYS if key in os.environ}
+    if not env and sys.platform == "linux" and torch.version.cuda is not None:
+        version = re.match(r"(\d+)\.(\d+)", torch.__version__)
+        modern = version is not None and tuple(map(int, version.groups())) >= (2, 10)
+        env[_ALLOC_CONF_KEYS[int(modern)]] = "expandable_segments:True"
+    return {"env_vars": env} if env else None
+
+
 def _run_cluster(builders, axes, names, metadata_values, data_source, *, load_kwargs, metrics, warmup_bars, slices,
                  micro_batch_size, num_gpus, vram_safety_margin_mb, out_memmap_path, gs_kwargs, factor_mode,
                  placement, shared_dir, worker_memory_fractions, scheduling):
@@ -803,6 +822,9 @@ def _run_cluster(builders, axes, names, metadata_values, data_source, *, load_kw
             ):
                 raise ValueError("Cross-node panels must be shared .npy files or use a shared_dir")
             actor = ray.remote(num_gpus=1)(GPUGridActor)
+            runtime_env = _worker_runtime_env()
+            if runtime_env is not None:
+                actor = actor.options(runtime_env=runtime_env)
             if local:
                 actor = actor.options(scheduling_strategy=NodeAffinitySchedulingStrategy(node_id, soft=False))
             for fraction in fractions:
