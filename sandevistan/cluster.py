@@ -414,6 +414,8 @@ class GPUGridActor:
         self.factor_cache_peak_mb = 0.0
         self.time_chunked_factors = self.column_chunked_factors = 0
         self.factor_names = tuple(self.builders) if factor_mode else ()
+        self._rank_order_ready = False
+        self._rank_order = None
         self.prefix_cache = None
         self.param_order = tuple(maxima)
         self.group_prefixes = False
@@ -483,10 +485,36 @@ class GPUGridActor:
             "peak_limit_mb": self.peak_limit,
         }
 
+    def _ensure_rank_order(self):
+        if self._rank_order_ready:
+            return self._rank_order
+        self._rank_order_ready = True
+        if "rank_ic" not in self.metrics:
+            return None
+        from .runtime import _prepare_factor_rank_order
+
+        portfolio = self.gs_kwargs.get("portfolio_config")
+        self._rank_order = _prepare_factor_rank_order(
+            self.data.fwd_ret.contiguous(), margin=self.margin, required=portfolio is not None,
+        )
+        return self._rank_order
+
     def describe_factors(self):
         from ._factor_cse import stage_output_costs, stage_output_keys
+        from .runtime import _device_room, _grid_memory, _grid_reuse_workspace
 
         stages = []
+        heavy = []
+        rank_ic = "rank_ic" in self.metrics
+        portfolio = self.gs_kwargs.get("portfolio_config")
+        shape = tuple(self.data.fwd_ret.shape)
+        device = self.data.fwd_ret.device
+        available = _device_room(device, _grid_memory(device), self.margin)
+        if rank_ic and not self._rank_order_ready:
+            # Account for the persistent return-order buffers when estimating
+            # whether a factor will trigger chunked fallback on this device.
+            self._ensure_rank_order()
+            available = _device_room(device, _grid_memory(device), self.margin)
         # Reuse identity tokens only for data tensors kept alive throughout
         # all calls. Builders may create temporary tensors and views.
         for builder in self.builders.values():
@@ -497,7 +525,11 @@ class GPUGridActor:
             stages.append({key: cost for keys, costs in zip(stage_output_keys(plan, config),
                                                              stage_output_costs(plan), strict=True)
                            for key, cost in zip(keys, costs, strict=True)})
-        return stages
+            ws = _grid_reuse_workspace(
+                plan, shape, 1, rank_ic=rank_ic, portfolio_config=portfolio, masked=self.mask is not None,
+            )
+            heavy.append(portfolio is None and ws > available)
+        return stages, heavy
 
     def run_factors(self, indices):
         from .runtime import eval_factors
@@ -506,8 +538,9 @@ class GPUGridActor:
         names = tuple(self.factor_names[index] for index in indices)
         options = dict(self.gs_kwargs, vram_safety_margin_mb=self.margin)
         subset = {name: self.builders[name] for name in names}
+        rank_order = self._ensure_rank_order()
         result = eval_factors(subset, self.data.fwd_ret, data=self.data, metrics=self.metrics, slices=self.windows,
-                              warmup_bars=self.warmup, tradable_mask=self.mask, **options)
+                              warmup_bars=self.warmup, tradable_mask=self.mask, _rank_order=rank_order, **options)
         block = result.summary.cpu().numpy()
         self.stage_totals[0] += result.cache_stats["stages_total"]
         self.stage_totals[1] += result.cache_stats["stages_skipped"]
@@ -694,8 +727,11 @@ def _run_grid_workers(ray, workers, ready, total, axes, names, flat, scheduling)
 
 def _run_factor_workers(ray, workers, ready, total, flat, reuse):
     if reuse:
-        metadata = ray.get(workers[0].describe_factors.remote())
-        groups = deque(factor_groups(metadata, len(workers)))
+        # Query the tightest-memory worker so factors that trigger chunked
+        # fallback on any device are scheduled individually for load balance.
+        tightest = min(range(len(workers)), key=lambda i: ready[i][4]["peak_limit_mb"])
+        metadata, heavy = ray.get(workers[tightest].describe_factors.remote())
+        groups = deque(factor_groups(metadata, len(workers), heavy=heavy))
     else:
         groups = deque((1, (index,)) for index in range(total))
     count = len(workers)

@@ -318,7 +318,159 @@ def _normalize_roots(exprs):
     return roots, output_type, keys
 
 
+def _order_group_min_live(graph, group, consumers, root_gids):
+    """Order stateless group nodes to release local intermediates as early as possible."""
+    group_set = set(group)
+    deps_in = {gid: {dep for dep in _value_inputs(graph[gid]) if dep in group_set} for gid in group}
+    succ_in = defaultdict(list)
+    for gid, deps in deps_in.items():
+        for dep in deps:
+            succ_in[dep].append(gid)
+    pending = {gid: len(deps) for gid, deps in deps_in.items()}
+    rem_local = {gid: len(consumers[gid] & group_set) for gid in group}
+    ext_set = {gid for gid in group if gid in root_gids or bool(consumers[gid] - group_set)}
+    ready = [gid for gid in group if pending[gid] == 0]
+    ordered = []
+    while ready:
+        best = min(
+            ready,
+            key=lambda gid: (
+                (1 if (rem_local[gid] > 0 or gid in ext_set) else 0)
+                - sum(1 for dep in deps_in[gid] if rem_local[dep] == 1 and dep not in ext_set),
+                gid,
+            ),
+        )
+        ready.remove(best)
+        ordered.append(best)
+        for dep in deps_in[best]:
+            rem_local[dep] -= 1
+        for succ in succ_in[best]:
+            pending[succ] -= 1
+            if pending[succ] == 0:
+                ready.append(succ)
+    return ordered
+
+
+def _split_stateless_group(graph, group, consumers, root_gids, config):
+    """Split a stateless pointwise group to minimize spilled intermediates and wide outputs."""
+    group_set = set(group)
+    ext_outs = [gid for gid in group if gid in root_gids or bool(consumers[gid] - group_set)]
+    if not ext_outs:
+        return None
+    cones = {}
+    shifts_of = {}
+    for out in ext_outs:
+        seen = set()
+        shifts = set()
+        stack = [out]
+        while stack:
+            current = stack.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            for dep in _value_inputs(graph[current]):
+                if dep in group_set:
+                    stack.append(dep)
+                elif graph[dep].op == "shift":
+                    shifts.add(dep)
+        cones[out] = seen
+        shifts_of[out] = shifts
+
+    # Linear long chains whose single output cone exceeds max_fused_nodes (e.g.
+    # multi-lag rank loops) use min-live ordering with shift-aware chunk budgets.
+    if any(len(cones[out]) + len(shifts_of[out]) > config.max_fused_nodes for out in ext_outs):
+        ordered = _order_group_min_live(graph, group, consumers, root_gids)
+        last_local_use = {
+            gid: max(idx for idx, candidate in enumerate(ordered) if candidate in consumers[gid])
+            for gid in ordered
+            if gid not in root_gids and consumers[gid] and consumers[gid] <= group_set
+        }
+        chunks = []
+        chunk = []
+        outputs = set()
+        shifts = set()
+        for pos, gid in enumerate(ordered):
+            node = graph[gid]
+            completed = {dep for dep in node.input_gids if dep in outputs and last_local_use.get(dep) == pos}
+            node_shifts = {dep for dep in _value_inputs(node) if graph[dep].op == "shift"}
+            new_shifts = node_shifts - shifts
+            if chunk and (
+                len(chunk) + 1 + len(shifts) + len(new_shifts) > config.max_fused_nodes
+                or len(outputs) - len(completed) + 1 > config.max_stage_outputs
+            ):
+                chunks.append((tuple(chunk), tuple(g for g in chunk if g in outputs), 0, 0))
+                chunk, outputs, shifts = [], set(), set()
+                new_shifts = node_shifts
+            else:
+                outputs.difference_update(completed)
+            chunk.append(gid)
+            outputs.add(gid)
+            shifts.update(new_shifts)
+        if chunk:
+            chunks.append((tuple(chunk), tuple(g for g in chunk if g in outputs), 0, 0))
+        return chunks
+
+    all_shifts = set().union(*shifts_of.values())
+    if len(ext_outs) <= 4 and len(group) + len(all_shifts) <= config.max_fused_nodes:
+        return [(tuple(group), tuple(ext_outs), 0, 0)]
+
+    # Cluster outputs by shared downstream consumers or strong cone overlap so
+    # independent branches stay decoupled and no half-computed intermediates spill.
+    ext_consumers = {out: frozenset(consumers[out] - group_set) for out in ext_outs}
+    max_cluster_outs = min(8, config.max_stage_outputs)
+    remaining = list(ext_outs)
+    clusters = []
+    while remaining:
+        seed = remaining.pop(0)
+        c_outs = [seed]
+        c_nodes = set(cones[seed])
+        c_shifts = set(shifts_of[seed])
+        c_cons = set(ext_consumers[seed])
+        changed = True
+        while changed and remaining and len(c_outs) < max_cluster_outs:
+            changed = False
+            best_i = None
+            best_score = (0, 0.0)
+            for idx, cand in enumerate(remaining):
+                new_nodes = c_nodes | cones[cand]
+                new_shifts = c_shifts | shifts_of[cand]
+                if len(new_nodes) + len(new_shifts) > config.max_fused_nodes:
+                    continue
+                shared_cons = len(c_cons & ext_consumers[cand])
+                shared_cone = len(c_nodes & cones[cand])
+                min_cone = min(len(c_nodes), len(cones[cand]))
+                if shared_cons == 0 and shared_cone * 2 < min_cone:
+                    continue
+                score = (int(shared_cons > 0), shared_cone / max(len(new_nodes), 1))
+                if score > best_score:
+                    best_score = score
+                    best_i = idx
+            if best_i is not None:
+                cand = remaining.pop(best_i)
+                c_outs.append(cand)
+                c_nodes |= cones[cand]
+                c_shifts |= shifts_of[cand]
+                c_cons |= ext_consumers[cand]
+                changed = True
+        clusters.append((tuple(sorted(c_nodes)), tuple(sorted(c_outs)), 0, 0))
+    return clusters
+
+
 def _split_group(graph, group, consumers, root_gids, config):
+    if (
+        config.locality_first
+        and len(group) > 4
+        and config.max_fused_nodes > 2
+        and config.max_stage_outputs > 1
+        and not any(
+            "alpha" in graph[gid].attrs or graph[gid].op in _STATE_REGS or "timeframe" in graph[gid].attrs
+            for gid in group
+        )
+    ):
+        stateless_chunks = _split_stateless_group(graph, group, consumers, root_gids, config)
+        if stateless_chunks is not None:
+            yield from stateless_chunks
+            return
     group_set = set(group)
     last_local_use = {
         gid: max(consumers[gid])
@@ -381,7 +533,11 @@ class EpilogueFusePass:
         self.graph = graph
         self.consumers = consumers
         self.roots = roots
-        self.chunk_of = {gid: nodes for chunks in groups.values() for nodes, *_ in chunks for gid in nodes}
+        self.chunks_of = defaultdict(list)
+        for chunks in groups.values():
+            for nodes, *_ in chunks:
+                for gid in nodes:
+                    self.chunks_of[gid].append(nodes)
         self.precision = FP32 if compute_dtype == "float32" else 0
 
     def _extend(self, source, target, epilogue):
@@ -419,8 +575,11 @@ class EpilogueFusePass:
         exact = True
         while gid not in self.roots and len(self.consumers[gid]) == 1:
             (successor,) = self.consumers[gid]
-            next_chunk = self.chunk_of.get(successor)
-            if next_chunk is None or (chunk is not None and next_chunk is not chunk):
+            candidates = self.chunks_of.get(successor)
+            if not candidates or len(candidates) != 1:
+                break
+            (next_chunk,) = candidates
+            if chunk is not None and next_chunk is not chunk:
                 break
             epilogue = self._extend(gid, successor, epilogue)
             if epilogue is None:
@@ -430,7 +589,7 @@ class EpilogueFusePass:
             exact &= self.graph[gid].op in ("neg", "abs", "sign")
             # Other nodes in the same fused kernel previously saw an
             # unrounded value. Only exact results can move that store earlier.
-            if exact or all(self.chunk_of.get(use) is not chunk for use in self.consumers[gid]):
+            if exact or all(chunk not in self.chunks_of.get(use, ()) for use in self.consumers[gid]):
                 best = tuple(absorbed), epilogue._replace(flags=epilogue.flags | self.precision)
         return best
 

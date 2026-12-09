@@ -17,20 +17,39 @@ def guided_size(worker, remaining, offset, capacities, rates, *, fast_axis=1):
     return min(size, remaining)
 
 
-def factor_groups(metadata, workers, *, reuse=True):
+def factor_groups(metadata, workers, *, reuse=True, heavy=None):
     if not reuse:
         return [(max(1, sum(stages.values())), (index,)) for index, stages in enumerate(metadata)]
-    costs = {key: cost for stages in metadata for key, cost in stages.items()}
-    order = schedule_factor_order(metadata, costs, tuple((tuple(stages),) for stages in metadata))
-    group_size = min(32, max(2, (len(order) + 2 * workers - 1) // (2 * workers)))
+    heavy_flags = tuple(bool(flag) for flag in heavy) if heavy is not None else (False,) * len(metadata)
     groups = []
-    for start in range(0, len(order), group_size):
-        indices = order[start:start + group_size]
-        counts = Counter(key for i in indices for key in metadata[i])
-        # Shared work is generally performed once, but still costs something
-        # to look up and may be recomputed under cache pressure.
-        cost = sum(costs[key] * (1 + 0.25 * (count - 1)) for key, count in counts.items())
-        groups.append((max(1, cost) + len(indices), indices))
+    normal = []
+    for index, stages in enumerate(metadata):
+        if heavy_flags[index]:
+            # Factors exceeding single-pass workspace skip CSE and execute via
+            # chunked fallback; schedule them individually heaviest-first so no
+            # single worker accumulates a disproportionate tail of heavy jobs.
+            cost = max(1, sum(stages.values())) * 3 + 1
+            groups.append((cost, (index,)))
+        else:
+            normal.append(index)
+
+    if normal:
+        normal_meta = [metadata[index] for index in normal]
+        costs = {key: cost for stages in normal_meta for key, cost in stages.items()}
+        local_order = schedule_factor_order(normal_meta, costs, tuple((tuple(stages),) for stages in normal_meta))
+        order = [normal[pos] for pos in local_order]
+        # Pack CSE-friendly factors into ~4 coherent groups per worker (capped
+        # at 160) so cross-factor stage reuse stays high without creating dozens
+        # of small batches that repeatedly clear cache.
+        target_groups = max(2 * workers, min(4 * workers, (len(order) + 15) // 16))
+        group_size = min(160, max(2, (len(order) + target_groups - 1) // target_groups))
+        for start in range(0, len(order), group_size):
+            indices = tuple(order[start:start + group_size])
+            counts = Counter(key for i in indices for key in metadata[i])
+            # Shared work is generally performed once, but still costs something
+            # to look up and may be recomputed under cache pressure.
+            cost = sum(costs[key] * (1 + 0.25 * (count - 1)) for key, count in counts.items())
+            groups.append((max(1, cost) + len(indices), indices))
     return sorted(groups, key=lambda group: -group[0])
 
 

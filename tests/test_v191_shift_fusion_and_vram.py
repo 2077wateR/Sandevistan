@@ -341,3 +341,51 @@ def test_batched_shift_cuda_graph_replays_lag_slots():
         assert source.device in _cuda_graph._GRAPHS
     finally:
         sdv.clear_cache()
+
+
+def test_factor_groups_isolates_heavy_factors_and_packs_large_zoos():
+    from sandevistan._cluster_schedule import factor_groups
+
+    metadata = [{f"g_{i % 8}".encode(): 10, f"f_{i}".encode(): 2} for i in range(400)]
+    heavy = [i in (5, 17, 99, 250) for i in range(400)]
+    groups = factor_groups(metadata, 2, heavy=heavy)
+    assert sorted(i for _, indices in groups for i in indices) == list(range(400))
+    heavy_groups = [indices for _, indices in groups if any(heavy[i] for i in indices)]
+    assert sorted(heavy_groups) == [(5,), (17,), (99,), (250,)]
+    normal_groups = [indices for _, indices in groups if not any(heavy[i] for i in indices)]
+    assert 4 <= len(normal_groups) <= 10
+
+
+def test_alpha158_rank60_peak_planes_and_zero_shifts():
+    from sandevistan.partition import StandaloneStage, _partition
+    from sandevistan.runtime import _grid_peak_planes
+
+    factors = matrix._pure_pv_factors(("alpha158",))
+    fields = {key: torch.full((96, 65), 1.0) for key in matrix.ALPHA158_FIELDS}
+    for name in ("CORD60", "CORR60", "RANK60", "BETA60"):
+        plan = _partition(factors[f"alpha158.{name}"](fields))
+        shifts = sum(isinstance(s, StandaloneStage) and s.op == "shift" for s in plan.stages)
+        assert shifts == 0, f"{name} still has {shifts} standalone shifts"
+    rank_plan = _partition(factors["alpha158.RANK60"](fields))
+    assert _grid_peak_planes(rank_plan, 4096, batch_planes=1, static_planes=1) <= 16
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA")
+def test_precomputed_rank_order_avoids_resort_and_matches_bits(monkeypatch):
+    from sandevistan import runtime
+
+    sdv = matrix.sdv
+    x = torch.randn((96, 129), device="cuda")
+    returns = torch.randn_like(x)
+    factors = {"a": sdv.shift(x, 1) + x, "b": sdv.shift(x, 3) - x}
+    expected = sdv.eval_factors(factors, returns, metrics=("ic", "rank_ic"))
+    order = runtime._prepare_factor_rank_order(returns, margin=None, required=False)
+    assert order is not None
+
+    def fail_prepare(*args, **kwargs):
+        pytest.fail("eval_factors must reuse supplied _rank_order without re-sorting returns")
+
+    monkeypatch.setattr(runtime, "_prepare_factor_rank_order", fail_prepare)
+    actual = sdv.eval_factors(factors, returns, metrics=("ic", "rank_ic"), _rank_order=order)
+    _assert_bits(actual.ic, expected.ic)
+    _assert_bits(actual.rank_ic, expected.rank_ic)

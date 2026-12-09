@@ -1396,6 +1396,25 @@ def _factor_summary(names, metrics, windows, ic_slices, rank_ic_slices, portfoli
     return torch.stack(scores, dim=1)
 
 
+_UNSET_RANK_ORDER = object()
+
+
+def _prepare_factor_rank_order(returns: torch.Tensor, *, margin: int | None, required: bool):
+    from ._factor_metrics import prepare_wide_return_order
+
+    device = returns.device
+    if not required and 5 * returns.nbytes > _device_room(device, _grid_memory(device), margin):
+        return None
+    try:
+        return (_prepare_return_order(returns) if returns.shape[1] <= grid_eval._PAIR_RANK_TILE_LIMIT
+                else prepare_wide_return_order(returns))
+    except torch.OutOfMemoryError:
+        if required:
+            raise
+    torch.cuda.empty_cache()
+    return None
+
+
 @torch.no_grad()
 def eval_factors(
     factors: Mapping[str, Expr | Callable[..., Expr]],
@@ -1411,6 +1430,7 @@ def eval_factors(
     reuse_factor_stages: bool | Literal["auto"] = "auto",
     cache_vram_mb: int | None = None,
     vram_safety_margin_mb: int | None = None,
+    _rank_order=_UNSET_RANK_ORDER,
 ) -> EvalFactorsResult:
     """Evaluate named factors sequentially on one CUDA device.
 
@@ -1422,7 +1442,6 @@ def eval_factors(
     evaluation's CUDA work has completed.
     """
     from ._factor_cse import FactorStageCache, schedule_factor_order, stage_output_costs, stage_output_keys
-    from ._factor_metrics import prepare_wide_return_order
 
     if not isinstance(factors, Mapping) or not factors or any(not isinstance(name, str) or not name for name in factors):
         raise ValueError("factors must be a nonempty mapping with nonempty string names")
@@ -1458,19 +1477,14 @@ def eval_factors(
     daily_shape = (len(names), shape[0])
     ic = returns.new_empty(daily_shape) if "ic" in metrics else None
     rank_ic = returns.new_empty(daily_shape) if "rank_ic" in metrics else None
-    rank_order = None
-    if rank_ic is not None and (
-        portfolio_config is not None
-        or 5 * returns.nbytes <= _device_room(device, _grid_memory(device), vram_safety_margin_mb)
-    ):
-        try:
-            rank_order = (_prepare_return_order(returns) if shape[1] <= grid_eval._PAIR_RANK_TILE_LIMIT
-                          else prepare_wide_return_order(returns))
-        except torch.OutOfMemoryError:
-            if portfolio_config is not None:
-                raise
-        if rank_order is None:
-            torch.cuda.empty_cache()
+    if rank_ic is None:
+        rank_order = None
+    elif _rank_order is not _UNSET_RANK_ORDER:
+        rank_order = _rank_order
+    else:
+        rank_order = _prepare_factor_rank_order(
+            returns, margin=vram_safety_margin_mb, required=portfolio_config is not None,
+        )
     net = turnover = None
     if portfolio_config is not None:
         net = torch.zeros(daily_shape, device=device, dtype=torch.float64)
