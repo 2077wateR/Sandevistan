@@ -1,6 +1,6 @@
 # Sandevistan 架构图 · Architecture atlas
 
-[中文首页](../README.md) · [English home](../README_EN.md) · [API](api.md) · [Benchmarks / 实测](benchmarks.md)
+[English home](../README.md) · [中文首页](../README_ZH.md) · [API](api.md) · [Benchmarks / 实测](benchmarks.md)
 
 这些图对应 [v1.9 预览源码](https://github.com/2077wateR/Sandevistan/tree/1b90101b6357afa04da173f46db67461d40d889d)。五张图覆盖数据输入、编译和执行、Ray 双卡部署、参数网格流转及代码依赖。双卡拓扑画的是此次单节点实测环境，多节点运行需要各 Actor 访问同一套面板。
 

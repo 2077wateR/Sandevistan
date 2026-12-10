@@ -1,6 +1,6 @@
 # Sandevistan GPU 实测 · GPU benchmarks
 
-[中文首页](../README.md) · [English home](../README_EN.md) · [Architecture / 架构](architecture.md)
+[English home](../README.md) · [中文首页](../README_ZH.md) · [Architecture / 架构](architecture.md)
 
 ## 最新双 RTX 3080 结果
 

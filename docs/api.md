@@ -1,6 +1,6 @@
 # Sandevistan Python API
 
-[中文首页](../README.md) · [English home](../README_EN.md) · [Architecture / 架构](architecture.md) · [Agent Skill](../.agents/skills/sandevistan/SKILL.md)
+[English home](../README.md) · [中文首页](../README_ZH.md) · [Architecture / 架构](architecture.md) · [Agent Skill](../.agents/skills/sandevistan/SKILL.md)
 
 这里按任务列出 `import sandevistan as sdv` 可直接访问的接口。函数的参数和默认值以当前源码为准。
 
