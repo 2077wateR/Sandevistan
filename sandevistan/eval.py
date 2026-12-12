@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from threading import Lock
 
+import numpy as np
 import torch
 import triton
 import triton.language as tl
@@ -10,8 +11,12 @@ from triton.experimental import gluon
 from triton.experimental.gluon import language as gl
 from triton.language.extra.cuda import libdevice
 
+from ._grid_report import SingleDeviceGridReport
 from .backtest import BacktestResult
 from .cross_triton import (
+    _FALLBACK_RANK_ELEMENTS,
+    _HAS_GLUON_RANK,
+    _cta_barrier,
     _RANK_TILE_LIMIT as _ROW_RANK_LIMIT,
     _average_rank_twice,
     _average_rank_twice_radix,
@@ -40,7 +45,7 @@ class SliceMetrics:
 
 
 @dataclass(frozen=True)
-class GridSearchResult:
+class GridSearchResult(SingleDeviceGridReport):
     daily_ic: torch.Tensor | None
     daily_rank_ic: torch.Tensor | None
     ic_slices: dict[str, SliceMetrics] | None
@@ -48,6 +53,10 @@ class GridSearchResult:
     effective_start_idx: int = 0
     chunk_size: int = 32
     portfolio: BacktestResult | None = None
+    param_names: tuple[str, ...] = ()
+    param_values: tuple[np.ndarray, ...] = ()
+    slice_names: tuple[str, ...] = ()
+    metric_names: tuple[str, ...] = ()
 
 
 @triton.jit
@@ -67,7 +76,9 @@ def _center(x, y, valid, mean_x, mean_y):
 def _correlation(cov, vx, vy, count):
     defined = (count >= 2) & (vx > 0.0) & (vy > 0.0)
     denominator = tl.sqrt(tl.where(defined, vx * vy, 1.0))
-    value = tl.clamp(cov / denominator, -1.0, 1.0)
+    # Triton 3.9 lowers a symmetric FP64 clamp to an unavailable LLVM
+    # intrinsic for sm_90 and newer. Keep the bounds explicit.
+    value = tl.minimum(tl.maximum(cov / denominator, -1.0), 1.0)
     return tl.where(defined, value, float("nan")).to(tl.float32)
 
 
@@ -298,13 +309,13 @@ def _write_ranks(values, indices, ranks, paired, cached, source_row, target_row,
     do_not_specialize_on_alignment=("sorted_values", "indices", "ranks", "paired", "cached"),
 )
 def _rank_sorted_kernel(sorted_values, indices, ranks, paired, cached, N: tl.int64, T: tl.int64,
-                        PAIRWISE: tl.constexpr):
+                        PAIRWISE: tl.constexpr, WIDE: tl.constexpr):
     row = tl.program_id(0).to(tl.int64)
     source_row = (row % T) * N if PAIRWISE else row * N
     target_row = row * N
     if N <= 1024:
         _write_ranks(sorted_values, indices, ranks, paired, cached, source_row, target_row, N, 1024, PAIRWISE)
-    elif PAIRWISE or N <= 4096:
+    elif PAIRWISE or not WIDE or N <= 4096:
         _write_ranks(sorted_values, indices, ranks, paired, cached, source_row, target_row, N, 4096, PAIRWISE)
     else:
         _write_ranks(sorted_values, indices, ranks, paired, cached, source_row, target_row, N, 8192, PAIRWISE)
@@ -315,7 +326,7 @@ def _launch_sorted_ranks(values, indices, result, *, paired=None, cached=None):
     with _RANK_LOCK, torch.cuda.device(values.device):
         _rank_sorted_kernel[(result.numel() // n,)](
             values, indices, result, paired, cached, n, values.shape[-2],
-            PAIRWISE=paired is not None, num_warps=16,
+            PAIRWISE=paired is not None, WIDE=_HAS_GLUON_RANK, num_warps=16,
         )
 
 
@@ -324,7 +335,7 @@ def _average_ranks(x: torch.Tensor) -> torch.Tensor:
     values, indices = x.sort(dim=-1)
     result = torch.empty_like(values)
     n = x.shape[-1]
-    if n <= _RANK_TILE_LIMIT:
+    if n <= _PAIR_RANK_TILE_LIMIT or (_HAS_GLUON_RANK and n <= _RANK_TILE_LIMIT):
         _launch_sorted_ranks(values, indices, result)
         return result
 
@@ -417,7 +428,7 @@ def _spearman_radix_ranks(source, paired, N, ranks_buf, keys_buf, indices_buf, B
     ranks = _average_rank_twice_radix(keys, sorted_keys, written, cols, BLOCK)
     ranks = gl.where(cols < count, ranks, 0).to(gl.uint16)
     gl.store(ranks_buf + original, ranks, cache_modifier=".cg")
-    gl.thread_barrier()
+    _cta_barrier()
     return count
 
 
@@ -462,12 +473,12 @@ def _wide_spearman_radix_kernel(
         # Both ranks are in original-column order, with zero at unpaired columns.
         value = _spearman_radix_correlation(ranks_buf, count, BLOCK)
         gl.store(out + row, value)
-        gl.thread_barrier()
+        _cta_barrier()
 
 
 def _daily_spearman(factors: torch.Tensor, returns: torch.Tensor, out: torch.Tensor, *, return_order=None) -> None:
     batch, t, n = factors.shape
-    if _PAIR_RANK_TILE_LIMIT < n <= _RANK_TILE_LIMIT:
+    if _HAS_GLUON_RANK and _PAIR_RANK_TILE_LIMIT < n <= _RANK_TILE_LIMIT:
         if _use_rank_radix(factors.device, n, batch * t, spearman=True):
             _launch_rank_radix(
                 _wide_spearman_radix_kernel, factors, batch * t, triton.next_power_of_2(n),
@@ -479,6 +490,19 @@ def _daily_spearman(factors: torch.Tensor, returns: torch.Tensor, out: torch.Ten
                 factors, returns, out, t, n, factors.stride(0),
                 LOG=(n - 1).bit_length(), num_warps=16, enable_fp_fusion=False,
             )
+        return
+
+    if not _HAS_GLUON_RANK and _PAIR_RANK_TILE_LIMIT < n <= _RANK_TILE_LIMIT:
+        # A single time series may also exceed the temporary storage budget.
+        rows = max(1, _FALLBACK_RANK_ELEMENTS // n)
+        for index in range(batch):
+            for first in range(0, t, rows):
+                days = slice(first, first + rows)
+                x, y = factors[index, days], returns[days]
+                valid = x.isfinite() & y.isfinite()
+                xr = _average_ranks(x.masked_fill(~valid, torch.inf))
+                yr = _average_ranks(y.masked_fill(~valid, torch.inf))
+                _daily_pearson(xr.unsqueeze(0), yr, out[index:index + 1, days])
         return
 
     # Bound sort/mask workspace independently of the size of the factor chunk.

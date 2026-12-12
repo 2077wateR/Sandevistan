@@ -70,7 +70,9 @@ def test_cs_rank_small_and_wide_widths_match_reference_with_zero_spills(ties):
         expected = pd.DataFrame(ref_in).rank(axis=1, pct=True, method=ties).to_numpy(dtype=np.float32)
         np.testing.assert_allclose(actual, expected, atol=1e-6, rtol=0, equal_nan=True)
 
-    device_cache = cross_triton._cs_rank_kernel.device_caches[torch.cuda.current_device()][0]
+    kernel = (cross_triton._cs_rank_kernel if cross_triton._HAS_GLUON_RANK
+              else cross_triton._cs_rank_scatter_kernel)
+    device_cache = kernel.device_caches[torch.cuda.current_device()][0]
     assert device_cache
     assert all(binary.n_spills == 0 for binary in device_cache.values())
 
@@ -214,9 +216,8 @@ def test_cluster_matches_single_gpu_grid(grid_panels, tmp_path, metrics, record_
         assert max_error < (1e-5 if portfolio else 1e-6)
     assert len(result.worker_stats) == num_gpus
     assert all(worker["batches_done"] > 0 for worker in result.worker_stats)
-    if two_cards:
-        counts = [worker["batches_done"] for worker in result.worker_stats]
-        assert max(counts) - min(counts) <= 1
+    assert all(worker["batch_max"] <= worker["initial_micro_batch_size"] for worker in result.worker_stats)
+    assert sum(worker["work_share_pct"] for worker in result.worker_stats) == pytest.approx(100)
     assert sum(worker["combos_done"] for worker in result.worker_stats) == result.total_combos
     assert len({worker["phys_gpu_id"] for worker in result.worker_stats}) == num_gpus
     assert len({worker["triton_cache_dir"] for worker in result.worker_stats}) == num_gpus

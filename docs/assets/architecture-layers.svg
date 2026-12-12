@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 600" role="img" aria-labelledby="layers-title layers-desc">
+<title id="layers-title">分层架构图</title>
+<desc id="layers-desc">从调用接口、数据和语义，经过编译及运行时，到指标内核和计算环境。</desc>
+<defs><marker id="layers-normal-arrow" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M 0,0 L 8,4 L 0,8 z" fill="#4f5d75"/></marker><marker id="layers-focus-arrow" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M 0,0 L 8,4 L 0,8 z" fill="#bf4520"/></marker><marker id="layers-network-arrow" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M 0,0 L 8,4 L 0,8 z" fill="#2e5aa8"/></marker></defs>
+<rect x="0" y="0" width="960" height="600" fill="#f5f5f5"/>
+<text x="36" y="64" font-family="Geist, 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif" font-size="14" font-weight="600" fill="#4f5d75" text-anchor="start">上层调用下层能力</text>
+<path d="M 64,120 L 64,488" fill="none" stroke="#4f5d75" stroke-width="1.5" marker-end="url(#layers-normal-arrow)"/>
+<rect x="100" y="92" width="824" height="60" rx="4" fill="#fff" stroke="#bfc0c0"/>
+<text x="116" y="127" font-family="Geist, 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif" font-size="13" font-weight="600" fill="#4f5d75" text-anchor="start">调用接口</text>
+<text x="250" y="127" font-family="Geist, 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif" font-size="16" font-weight="600" fill="#2d3142" text-anchor="start">Python API 与结果</text>
+<text x="902" y="127" font-family="'Geist Mono', ui-monospace, monospace" font-size="12" font-weight="400" fill="#5a6580" text-anchor="end">load · compute · grid_search · quick_backtest</text>
+<rect x="100" y="160" width="824" height="60" rx="4" fill="#ececec" stroke="#bfc0c0"/>
+<text x="116" y="195" font-family="Geist, 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif" font-size="13" font-weight="600" fill="#4f5d75" text-anchor="start">数据与语义</text>
+<text x="250" y="195" font-family="Geist, 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif" font-size="16" font-weight="600" fill="#2d3142" text-anchor="start">行情面板、因子图与回看窗口</text>
+<text x="902" y="195" font-family="'Geist Mono', ui-monospace, monospace" font-size="12" font-weight="400" fill="#5a6580" text-anchor="end">io.py · easy.py · ir.py · lookback.py</text>
+<rect x="100" y="228" width="824" height="60" rx="4" fill="#fff" stroke="#bfc0c0"/>
+<text x="116" y="263" font-family="Geist, 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif" font-size="13" font-weight="600" fill="#4f5d75" text-anchor="start">图优化与编译</text>
+<text x="250" y="263" font-family="Geist, 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif" font-size="16" font-weight="600" fill="#2d3142" text-anchor="start">共享子表达式、阶段切分、代码生成</text>
+<text x="902" y="263" font-family="'Geist Mono', ui-monospace, monospace" font-size="12" font-weight="400" fill="#5a6580" text-anchor="end">partition.py · codegen.py · _factor_cse.py</text>
+<rect x="100" y="296" width="824" height="60" rx="4" fill="#fbede7" stroke="#bf4520"/>
+<text x="116" y="331" font-family="Geist, 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif" font-size="13" font-weight="600" fill="#bf4520" text-anchor="start">调度与运行</text>
+<text x="250" y="331" font-family="Geist, 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif" font-size="16" font-weight="600" fill="#2d3142" text-anchor="start">设备画像、显存预算、微批和回收</text>
+<text x="902" y="331" font-family="'Geist Mono', ui-monospace, monospace" font-size="12" font-weight="400" fill="#5a6580" text-anchor="end">cluster.py · _cluster_schedule.py · runtime.py</text>
+<rect x="100" y="364" width="824" height="60" rx="4" fill="#fff" stroke="#bfc0c0"/>
+<text x="116" y="399" font-family="Geist, 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif" font-size="13" font-weight="600" fill="#4f5d75" text-anchor="start">指标与 GPU 内核</text>
+<text x="250" y="399" font-family="Geist, 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif" font-size="16" font-weight="600" fill="#2d3142" text-anchor="start">滚动、截面排序、IC 与组合回测</text>
+<text x="902" y="399" font-family="'Geist Mono', ui-monospace, monospace" font-size="12" font-weight="400" fill="#5a6580" text-anchor="end">rolling_triton · cross_triton · eval · backtest</text>
+<rect x="100" y="432" width="824" height="60" rx="4" fill="#ececec" stroke="#bfc0c0"/>
+<text x="116" y="467" font-family="Geist, 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif" font-size="13" font-weight="600" fill="#4f5d75" text-anchor="start">计算环境</text>
+<text x="250" y="467" font-family="Geist, 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif" font-size="16" font-weight="600" fill="#2d3142" text-anchor="start">张量与 CUDA 调用、JIT 内核、可选 Ray</text>
+<text x="902" y="467" font-family="'Geist Mono', ui-monospace, monospace" font-size="12" font-weight="400" fill="#5a6580" text-anchor="end">PyTorch · Triton/Gluon · NVIDIA CUDA · Ray</text>
+<line x1="36" y1="538" x2="924" y2="538" stroke="#bfc0c0"/><line x1="36" y1="565" x2="60" y2="565" stroke="#4f5d75" stroke-width="2"/><text x="68" y="570" font-family="Geist, 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif" font-size="13" font-weight="400" fill="#4f5d75" text-anchor="start">责任归属</text><line x1="172" y1="565" x2="196" y2="565" stroke="#bf4520" stroke-width="2"/><text x="204" y="570" font-family="Geist, 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif" font-size="13" font-weight="400" fill="#4f5d75" text-anchor="start">排查吞吐与显存从这里开始</text>
+</svg>

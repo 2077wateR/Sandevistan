@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 import json
 import operator
 import os
@@ -84,8 +84,10 @@ def generate_case(seed: int, index: int) -> Case:
         depths.append(1 + max(depths[i] for i in inputs) if inputs else 0)
         return index
 
+    def literal(value):
+        return add("literal", options=(value,))
+
     x, y, q = (add("input", options=(name,)) for name in ("x", "y", "positive"))
-    literal = lambda value: add("literal", options=(value,))
     period = int(rng.integers(2, 8))
     dynamic_period = bool(p_count and (feature in ("ema", "atr", "rsi", "macd") or index % 6 == 2))
     param_types = ["period" if dynamic_period else "scalar"] + ["scalar"] * (p_count - 1)
@@ -417,6 +419,10 @@ def _interpret(nodes, panels, bindings, dtype):
     values = []
     sensitive = []
     shape = panels["x"].shape
+    # A rolling or cross-sectional stage reads a stored FP32 panel. A second
+    # consumer (e.g. delay) of that same value sees the identical rounding.
+    stored = {index for node in nodes if node.op in WINDOWS for index in node.inputs}
+    stored.update(node.inputs[0] for node in nodes if node.op in CROSS)
     with np.errstate(all="ignore"):
         for node in nodes:
             op, indices, opts = node.op, node.inputs, node.options
@@ -515,6 +521,8 @@ def _interpret(nodes, panels, bindings, dtype):
                 value = _cross(op, args[0].astype(np.float32), (*args[1:], *opts), panels, dtype)
             else:
                 raise ValueError(f"Unsupported oracle operator {op}")
+            if len(values) in stored and isinstance(value, np.ndarray):
+                value = value.astype(np.float32, copy=False)
             values.append(value)
             sensitive.append(small)
     return np.asarray(values[-1], dtype=np.float32), np.broadcast_to(sensitive[-1], shape)

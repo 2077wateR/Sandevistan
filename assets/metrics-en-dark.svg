@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="132" viewBox="0 0 960 132" fill="none" role="img" aria-labelledby="m-en-d">
+  <title id="m-en-d">Sandevistan Key Audited Metrics (Dark)</title>
+  <defs>
+    <linearGradient id="cBgE" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0B0F1A"/>
+      <stop offset="100%" stop-color="#06080F"/>
+    </linearGradient>
+    <pattern id="cScanE" width="4" height="4" patternUnits="userSpaceOnUse">
+      <line x1="0" y1="0" x2="4" y2="0" stroke="#00F0FF" stroke-opacity="0.045" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <g transform="translate(0, 4)">
+    <polygon points="12,0 228,0 228,112 216,124 0,124 0,12" fill="url(#cBgE)" stroke="#FCEE0A" stroke-opacity="0.75" stroke-width="1.5"/>
+    <polygon points="12,0 228,0 228,112 216,124 0,124 0,12" fill="url(#cScanE)"/>
+    <polygon points="12,0 56,0 50,5 5,5 5,26 0,32 0,12" fill="#FCEE0A"/>
+    <text x="16" y="25" fill="#94A3B8" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="10" font-weight="700" letter-spacing="1">01 // 2× A100-40GB</text>
+    <text x="16" y="68" fill="#FCEE0A" font-family="'Rajdhani', 'Inter', sans-serif" font-size="36" font-weight="900" letter-spacing="0.5">7.93 B/s</text>
+    <text x="16" y="92" fill="#F1F5F9" font-family="'Inter', -apple-system, sans-serif" font-size="12.5" font-weight="600">Dual-GPU Compute Cells/s</text>
+    <text x="16" y="110" fill="#64748B" font-family="'Inter', -apple-system, sans-serif" font-size="11">16,384 combos · 17.99 s (No NVLink)</text>
+  </g>
+
+  <g transform="translate(244, 4)">
+    <polygon points="12,0 228,0 228,112 216,124 0,124 0,12" fill="url(#cBgE)" stroke="#00F0FF" stroke-opacity="0.75" stroke-width="1.5"/>
+    <polygon points="12,0 228,0 228,112 216,124 0,124 0,12" fill="url(#cScanE)"/>
+    <polygon points="12,0 56,0 50,5 5,5 5,26 0,32 0,12" fill="#00F0FF"/>
+    <text x="16" y="25" fill="#94A3B8" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="10" font-weight="700" letter-spacing="1">02 // FACTOR ZOO</text>
+    <text x="16" y="68" fill="#00F0FF" font-family="'Rajdhani', 'Inter', sans-serif" font-size="36" font-weight="900" letter-spacing="0.5">435 / 435</text>
+    <text x="16" y="92" fill="#F1F5F9" font-family="'Inter', -apple-system, sans-serif" font-size="12.5" font-weight="600">Open Factors Oracle-Verified</text>
+    <text x="16" y="110" fill="#64748B" font-family="'Inter', -apple-system, sans-serif" font-size="11">Alpha101 / 158 / 191 · 0 Spills</text>
+  </g>
+
+  <g transform="translate(488, 4)">
+    <polygon points="12,0 228,0 228,112 216,124 0,124 0,12" fill="url(#cBgE)" stroke="#FF003C" stroke-opacity="0.8" stroke-width="1.5"/>
+    <polygon points="12,0 228,0 228,112 216,124 0,124 0,12" fill="url(#cScanE)"/>
+    <polygon points="12,0 56,0 50,5 5,5 5,26 0,32 0,12" fill="#FF003C"/>
+    <text x="16" y="25" fill="#94A3B8" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="10" font-weight="700" letter-spacing="1">03 // 100K GRID</text>
+    <text x="16" y="68" fill="#FF2E63" font-family="'Rajdhani', 'Inter', sans-serif" font-size="36" font-weight="900" letter-spacing="0.5">6,023 /s</text>
+    <text x="16" y="92" fill="#F1F5F9" font-family="'Inter', -apple-system, sans-serif" font-size="12.5" font-weight="600">100k-Combo Online IC Sweep</text>
+    <text x="16" y="110" fill="#64748B" font-family="'Inter', -apple-system, sans-serif" font-size="11">16.60 s total · +0.95 MiB Driver RSS</text>
+  </g>
+
+  <g transform="translate(732, 4)">
+    <polygon points="12,0 228,0 228,112 216,124 0,124 0,12" fill="url(#cBgE)" stroke="#00F0FF" stroke-opacity="0.75" stroke-width="1.5"/>
+    <polygon points="12,0 228,0 228,112 216,124 0,124 0,12" fill="url(#cScanE)"/>
+    <polygon points="12,0 56,0 50,5 5,5 5,26 0,32 0,12" fill="#FCEE0A"/>
+    <text x="16" y="25" fill="#94A3B8" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="10" font-weight="700" letter-spacing="1">04 // RTX 4060 8GB</text>
+    <text x="16" y="68" fill="#F8FAFC" font-family="'Rajdhani', 'Inter', sans-serif" font-size="36" font-weight="900" letter-spacing="0.5">12.75 s</text>
+    <text x="16" y="92" fill="#F1F5F9" font-family="'Inter', -apple-system, sans-serif" font-size="12.5" font-weight="600">435 Full-Market Factors</text>
+    <text x="16" y="110" fill="#64748B" font-family="'Inter', -apple-system, sans-serif" font-size="11">Multi-Factor CSE · 0-Bit Diff</text>
+  </g>
+</svg>

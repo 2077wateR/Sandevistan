@@ -131,7 +131,11 @@ def test_online_auto_chunk_uses_partial_bytes_under_memory_pressure(monkeypatch)
     close = torch.rand((200, 4096), device="cuda")
     expr = _factor("ema", close)
     params = _parameters("ema", 16)
-    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (16 * 1024**2, 1024**3))
+    from sandevistan._device_model import memory_reserve
+
+    total = torch.cuda.get_device_properties(close.device).total_memory
+    # Leave 8 MiB of usable space above the proportional safety reserve.
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (memory_reserve(total) + 8 * 1024**2, total))
     monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device: 0)
     monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device: 0)
     fixed = sdv.grid_search(expr, params, close, config=sdv.CompileConfig(fuse_online_ic=False))

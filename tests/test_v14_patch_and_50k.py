@@ -15,17 +15,22 @@ CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="Requires CUDA")
 
 
 def test_online_workspace_budget_covers_long_grid_results():
-    t, p = 50_000, 256
+    t, p, block_n = 50_000, 256, 128
+    mib = 1024**2
+    total = 8 * 1024 * mib
+    daily_ic_bytes = t * p * 4
     for n in (1024, 2048):
-        price = torch.empty((t, n), device="meta")
-        expr = sdv.macd(price, sdv.param("f"), sdv.param("s"), sdv.param("q"))[2]
-        config = sdv.CompileConfig()
-        plan = runtime._partition(expr, config)
-        stage = runtime._online_ic_stage(plan, ("ic",))
-        assert stage is not None
-        partial_bytes = runtime._online_bytes((t, n), config.block_n)
-        size = runtime._cap_online_chunk(64, partial_bytes)
-        assert size < 64 and partial_bytes * size + t * p * 4 < 250 * 1024**2
+        shape = (t, n)
+        partial_bytes = runtime._online_bytes(shape, block_n)
+        # Leave enough headroom for the results and ten sets of moments.
+        peak_bytes = daily_ic_bytes + 10 * partial_bytes
+        options = dict(block_n=block_n, num_sms=32, free_cuda=total, total_cuda=total,
+                       fixed_bytes=daily_ic_bytes, bytes_per_param=partial_bytes, online=True)
+        assert runtime.resolve_auto_chunk_size(shape, p, peak_vram_mb=peak_bytes // mib, **options) == 2
+        peak_mb = (daily_ic_bytes + partial_bytes + mib - 1) // mib
+        assert runtime.resolve_auto_chunk_size(shape, p, peak_vram_mb=peak_mb, **options) == 1
+        with pytest.raises(MemoryError, match="needs .* bytes for one parameter"):
+            runtime.resolve_auto_chunk_size(shape, p, peak_vram_mb=peak_mb - 1, **options)
 
 
 @CUDA

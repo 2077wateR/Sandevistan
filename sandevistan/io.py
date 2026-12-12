@@ -33,7 +33,7 @@ _MINUTE_NS = 60_000_000_000
 _DAY_NS = 86_400_000_000_000
 _FREQ_UNITS = {"m": _MINUTE_NS, "h": 60 * _MINUTE_NS, "d": _DAY_NS}
 _AGGREGATIONS = {"first", "max", "min", "last", "sum", "mean"}
-_CACHE_VERSION = 1
+_CACHE_VERSION = 2
 
 
 class AlignedPanels(NamedTuple):
@@ -135,17 +135,19 @@ def _resample_options(freq, session, agg_map):
     return freq, width, agg_map
 
 
-def _date_bound(value, *, end=False):
+def _date_bound(value, *, end=False, exchange_local=False):
     if value is None:
         return None
     if not isinstance(value, (str, date, np.datetime64)):
         raise TypeError("Date bounds must be ISO date strings, dates, or datetimes")
     offset = 0
-    if isinstance(value, datetime) and value.utcoffset() is not None:
+    aware = isinstance(value, datetime) and value.utcoffset() is not None
+    if aware:
         value = value.astimezone(timezone.utc).replace(tzinfo=None)
     if isinstance(value, str):
         value = value.strip()
         if match := _TIMESTAMP_OFFSET.search(value, 10):
+            aware = True
             zone = match[0]
             value = value[:match.start()]
             if zone != "Z":
@@ -158,6 +160,11 @@ def _date_bound(value, *, end=False):
     if np.isnat(timestamp) or unit not in {"D", "h", "m", "s", "ms", "us", "ns"} or bound.astype(timestamp.dtype) != timestamp:
         raise ValueError("Date bounds must be representable as nanosecond timestamps")
     bound_ns = int(bound.astype(np.int64)) - offset * 60 * 1_000_000_000
+    if aware and exchange_local:
+        from zoneinfo import ZoneInfo
+
+        local = datetime.fromtimestamp(bound_ns // 1_000_000_000, ZoneInfo("Asia/Shanghai"))
+        bound_ns += int(local.utcoffset().total_seconds()) * 1_000_000_000
     if end and unit == "D":
         bound_ns += _DAY_NS - 1
     limits = np.iinfo(np.int64)
@@ -166,7 +173,14 @@ def _date_bound(value, *, end=False):
     return bound_ns
 
 
-def _parsed_date(pl, value, dtype):
+def _parsed_date(pl, value, dtype, exchange_local=False):
+    def naive(aware):
+        if exchange_local:
+            aware = aware.dt.convert_time_zone("Asia/Shanghai")
+        return aware.dt.replace_time_zone(None)
+
+    if isinstance(dtype, pl.Datetime) and dtype.time_zone is not None:
+        return naive(value).cast(pl.Datetime("ns")) if exchange_local else value.cast(pl.Datetime("ns"))
     if dtype == pl.Date or isinstance(dtype, pl.Datetime):
         return value.cast(pl.Datetime("ns"))
     text = value.cast(pl.String).str.strip_chars().str.replace("T", " ", literal=True)
@@ -174,7 +188,7 @@ def _parsed_date(pl, value, dtype):
         text.str.to_datetime("%Y-%m-%d", time_unit="ns", strict=False),
         text.str.to_datetime("%Y-%m-%d %H:%M:%S%.f", time_unit="ns", strict=False),
         text.str.to_datetime("%Y-%m-%d %H:%M", time_unit="ns", strict=False),
-        text.str.to_datetime("%+", time_unit="ns", strict=False).dt.replace_time_zone(None),
+        naive(text.str.to_datetime("%+", time_unit="ns", strict=False)),
         text.str.to_datetime("%Y%m%d", time_unit="ns", strict=False),
     )
 
@@ -202,7 +216,8 @@ def _date_predicate(pl, value, dtype, parsed, start, end):
 
 
 def _scan_one_source(pl, path, fields, start, end, normalize, *,
-                     date_col, code_col, column_map, auto_column_map, resampling=False, want_fast_spec=False):
+                     date_col, code_col, column_map, auto_column_map, resampling=False, want_fast_spec=False,
+                     exchange_local=False):
     is_csv = path.suffix.lower() == ".csv"
     if is_csv:
         scan = pl.scan_csv(path, infer_schema=False, glob=False)
@@ -243,9 +258,12 @@ def _scan_one_source(pl, path, fields, start, end, normalize, *,
     elif normalize:
         code = code.replace(normalize)
     raw_date = pl.col(date_col)
-    parsed = _parsed_date(pl, raw_date, schema[date_col])
+    dtype = schema[date_col]
+    parsed = _parsed_date(pl, raw_date, dtype, exchange_local)
     if start is not None or end is not None:
-        scan = scan.filter(_date_predicate(pl, raw_date, schema[date_col], parsed, start, end))
+        if exchange_local and isinstance(dtype, pl.Datetime) and dtype.time_zone is not None:
+            raw_date, dtype = parsed, pl.Datetime("ns")
+        scan = scan.filter(_date_predicate(pl, raw_date, dtype, parsed, start, end))
     rows = scan.select(
         parsed.alias(_TS),
         code.alias(_CODE),
@@ -255,7 +273,7 @@ def _scan_one_source(pl, path, fields, start, end, normalize, *,
         return rows, available
     date_dtype = schema[date_col]
     fast_spec = None
-    if (not is_csv and start is None and end is None and normalize is None
+    if (not is_csv and not exchange_local and start is None and end is None and normalize is None
             and code_col in schema and schema[code_col] == pl.String
             and (date_dtype == pl.String or date_dtype == pl.Date or isinstance(date_dtype, pl.Datetime))
             and all(schema[field].is_float() or schema[field].is_integer() for field in available)):
@@ -278,23 +296,19 @@ def _long_rows(pl, files, fields, price, start, end, normalize, *,
     scans = []
     for i, path in enumerate(files):
         day = days[i] if fast else None
-        # A bound fully outside a named day need not be applied to its rows.
-        left = None if day is not None and start is not None and start <= day else start
-        right = None if day is not None and end is not None and end >= day + _DAY_NS - 1 else end
-        if fast:
-            rows, found, fast_spec = _scan_one_source(
-                pl, path, candidates, left, right, normalize,
-                date_col=date_col, code_col=code_col, column_map=column_map,
-                auto_column_map=auto_column_map, resampling=True, want_fast_spec=True,
-            )
-            scans.append((rows, found, day, left is None and right is None, fast_spec))
-        else:
-            rows, found = _scan_one_source(
-                pl, path, candidates, left, right, normalize,
-                date_col=date_col, code_col=code_col, column_map=column_map,
-                auto_column_map=auto_column_map, resampling=width_ns is not None,
-            )
-            scans.append((rows, found, day, left is None and right is None, None))
+        # Always filter by the actual timestamp, even for date-named files.
+        result = _scan_one_source(
+            pl, path, candidates, start, end, normalize,
+            date_col=date_col, code_col=code_col, column_map=column_map,
+            auto_column_map=auto_column_map, resampling=width_ns is not None,
+            want_fast_spec=fast, exchange_local=session == "cn_a",
+        )
+        rows, found = result[:2]
+        if session == "cn_a" and width_ns < _DAY_NS:
+            from ._resample_io import _trading_rows
+
+            rows = _trading_rows(pl, rows)
+        scans.append((rows, found, day, start is None and end is None, result[2] if fast else None))
     available = set().union(*(set(found) for _, found, *_ in scans))
     required = {price, "volume"}
     if fields is not None and not allow_missing_fields:
@@ -368,12 +382,12 @@ def _dense_panels(pl, rows, fields, price, horizon):
     )
 
 
-def _cache_fingerprint(files, options):
+def _cache_fingerprint(files, options, *, version=_CACHE_VERSION):
     sources = []
     for path in files:
         stat = path.stat()
         sources.append((str(path), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
-    payload = json.dumps((_CACHE_VERSION, sources, options), sort_keys=True).encode("utf-8")
+    payload = json.dumps((version, sources, options), sort_keys=True).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()
 
 
@@ -429,6 +443,7 @@ def load_aligned_panels(
     code_normalize: Normalizations | None = None,
     export_parquet: PathInput | None = None,
     cache_dir: PathInput | None = None,
+    date_partitioned: bool = False,
 ) -> AlignedPanels:
     """Read CSV/Parquet files, globs, or directories into aligned NumPy panels.
 
@@ -447,14 +462,19 @@ def load_aligned_panels(
     Set ``allow_missing_fields`` to omit requested fields absent from all files.
     The label price and volume are read internally for any field selection. The
     dates are ascending ``datetime64[ns]``; offset-aware timestamps are stored
-    in UTC. Day-only bounds are inclusive of the whole day. Return labels use
+    in UTC for calendar bars and in Shanghai local time for cn_a bars.
+    Day-only bounds are inclusive of the whole day. Return labels use
     ``close[t+h] / close[t] - 1`` or ``open[t+h+1] / open[t+1] - 1`` on the
     filtered time axis. Missing or undefined labels are NaN. The tradability
     mask marks positive finite volumes at the signal row.
 
     ``freq`` aggregates source rows before panel alignment and return labels.
     Calendar intraday bars use the last observed market timestamp in each bin.
-    ``session="cn_a"`` uses the scheduled close of each A-share interval.
+    ``session="cn_a"`` keeps intraday records in 09:25–11:30 and 13:00–15:00
+    inclusive, with the opening auction in the first interval. Labels are
+    scheduled closes. Set date_partitioned=True only when date-named files
+    are guaranteed to contain that date exclusively. It skips files outside
+    the requested range.
     ``agg_map`` overrides the default price and volume aggregations by field.
 
     ``export_parquet`` writes the filtered, normalized long-form table.
@@ -490,7 +510,10 @@ def load_aligned_panels(
         if any(not isinstance(field, str) or not field or field in axis_columns for field in fields):
             raise ValueError("fields must contain names of numeric columns")
         fields = tuple(dict.fromkeys(fields))
-    start, end = _date_bound(start_date), _date_bound(end_date, end=True)
+    if not isinstance(date_partitioned, bool):
+        raise TypeError("date_partitioned must be a bool")
+    start = _date_bound(start_date, exchange_local=session == "cn_a")
+    end = _date_bound(end_date, end=True, exchange_local=session == "cn_a")
     if start is not None and end is not None and start > end:
         raise ValueError("start_date must not be later than end_date")
     if isinstance(code_normalize, Mapping):
@@ -504,12 +527,11 @@ def load_aligned_panels(
         raise TypeError("code_normalize must be a (pattern, replacement) tuple or a string mapping")
 
     source_files = _source_files(sources)
-    files = _prune_files_by_date(source_files, start, end)
+    files = _prune_files_by_date(source_files, start, end) if date_partitioned else source_files
     archive = None if export_parquet is None else Path(export_parquet).expanduser().resolve()
     if archive is not None and archive in {path.resolve() for path in source_files}:
         raise ValueError("export_parquet must not overwrite an input file")
     options = fields, start, end, horizon, price_mode, code_normalize
-    # Keep cache keys from earlier releases valid for the unchanged default schema.
     if (date_col, code_col) != ("date", "code") or column_map:
         options += (date_col, code_col, column_map)
     if allow_missing_fields or auto_column_map:
@@ -522,9 +544,10 @@ def load_aligned_panels(
         parent = Path(cache_dir).expanduser()
         entry = parent / _cache_fingerprint(files, options)
         cached = _load_cache(entry)
-        if cached is None and freq is None and len(files) != len(source_files):
-            # Before pruning, bounded raw-panel caches included out-of-range files in the key.
-            cached = _load_cache(parent / _cache_fingerprint(source_files, options))
+        # Raw, unresampled v1 entries keyed on *all* source files used the
+        # same row filtering. Never reuse a resampled or pruned v1 entry.
+        if cached is None and freq is None and files == source_files:
+            cached = _load_cache(parent / _cache_fingerprint(files, options, version=1))
         if cached is not None and archive is None:
             return cached
 

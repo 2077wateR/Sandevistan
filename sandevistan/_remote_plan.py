@@ -1,0 +1,202 @@
+"""Lower a parameterized Sandevistan plan to a native CUDA worker program."""
+
+from dataclasses import replace
+
+import numpy as np
+import torch
+import triton
+
+from . import _backtest_triton as bt
+from . import eval as evaluation
+from . import ops_triton
+from ._launch import launch_warps, online_width
+from ._remote_kernels import _ic_summary, _rank, _shift, _targets
+from ._remote_program import BATCH, Program
+from .backtest import _rank_parameters
+from .codegen import _get_kernel
+from .epilogue import IDENTITY_EPILOGUE
+from .partition import FusedStage, ParamSlot, RollingMeanStdStage
+from .runtime import _execute_stage
+
+
+def _batch(count):
+    return count
+
+
+def _rows(days):
+    return lambda count: count * days
+
+
+def _rank_width(n):
+    if n > 8192:
+        raise ValueError("RemoteGPU requires at most 8192 assets for rank and portfolio operations")
+    block = max(128, triton.next_power_of_2(n))
+    return block, min(16, max(4, block // 256))
+
+
+def split_plan(plan, prepared, config, metrics, portfolio):
+    """Compute parameter-independent stages once. Send only required operands."""
+    (t, n), device, inputs, _ = prepared
+    if "rank_ic" in metrics or portfolio is not None:
+        _rank_width(n)
+    static = dict(inputs)
+    dynamic = []
+    needed = set()
+    for stage, dependencies in zip(plan.stages, plan.stage_params, strict=True):
+        if not dependencies:
+            outputs = _execute_stage(stage, static, (t, n), device, config)
+            static.update(zip(stage.output_gids, outputs, strict=True))
+            continue
+        if not isinstance(stage, (FusedStage, RollingMeanStdStage)):
+            op = getattr(stage, "op", type(stage).__name__)
+            if op not in ("shift", "rolling_mean", "rolling_std", "cs_rank", "cs_demean", "cs_zscore"):
+                raise ValueError(f"RemoteGPU does not support parameter-dependent {op}")
+            if op == "cs_rank":
+                _rank_width(n)
+        if getattr(stage, "scalar_input", None) is not None:
+            raise ValueError("RemoteGPU requires panel inputs for standalone stages")
+        if getattr(stage, "attrs", {}).get("lag", 0) > t:
+            raise ValueError("RemoteGPU rolling lag exceeds the panel length")
+        dynamic.append(stage)
+        needed.update(gid for gid in stage.input_gids if gid in static)
+    if not dynamic or plan.root_gids[0] not in plan.batched_gids:
+        raise ValueError("RemoteGPU requires a parameter-dependent expression")
+    return dynamic, {gid: static[gid] for gid in sorted(needed)}
+
+
+def _fused(program, stage, inputs, outputs, bindings, config, shape, device, online=False):
+    t, n = shape
+    graph = stage.lowered
+    fn = _get_kernel(graph, online_ic=online).kernel_fn
+    bound = [bindings[value] if isinstance(value, ParamSlot) else value for value in graph.param_values]
+    clocks = [program.panel(tf.bar_close_mask) for tf in graph.timeframes]
+    if online:
+        width = online_width(device, config.block_n, stage)
+        blocks = triton.cdiv(n, width)
+        grid_x = blocks if graph.is_stateful else blocks * t
+        dims = (t, n, BATCH, 0, t, blocks)
+        block = {"BLOCK_N": width}
+    elif graph.is_stateful:
+        width = config.block_n
+        grid_x, dims, block = triton.cdiv(n, width), (t, n, BATCH), {"BLOCK_N": width}
+    else:
+        width = config.pointwise_block
+        grid_x, dims, block = triton.cdiv(t * n, width), (t * n, BATCH), {"BLOCK_SIZE": width}
+    program.add(fn, (grid_x, _batch), *inputs, *outputs, *dims, *bound, *clocks,
+                warps=launch_warps(device, width, stage, online=online),
+                fp_fusion=config.compute_dtype == "float32", **block)
+
+
+def _standalone(program, stage, inputs, outputs, shape, config):
+    t, n = shape
+    attrs = stage.attrs
+    epilogues = stage.epilogues or (IDENTITY_EPILOGUE,) * len(outputs)
+    both = isinstance(stage, RollingMeanStdStage)
+    if both or stage.op in ("rolling_mean", "rolling_std"):
+        width = config.block_n
+        program.add(ops_triton._rolling_kernel, (triton.cdiv(n, width), _batch),
+                    inputs[0], outputs[-1], outputs[0], t, n, attrs["window"],
+                    attrs.get("ddof", 0), attrs.get("lag", 0), *epilogues[-1], *epilogues[0],
+                    BLOCK_N=width, STD=both or stage.op == "rolling_std", BOTH=both)
+    elif stage.op == "shift":
+        program.add(_shift, (triton.cdiv(t * n, 256), _batch),
+                    inputs[0], outputs[0], t, n, attrs["periods"], BLOCK=256)
+    elif stage.op == "cs_rank":
+        block, warps = _rank_width(n)
+        program.add(_rank, (_rows(t), 1), inputs[0], inputs[0], outputs[0], t, n, *epilogues[0],
+                    BLOCK=block, AVERAGE=attrs.get("ties") == "average", PAIR=False, RETURNS=False, warps=warps)
+    else:
+        for src, dst, epilogue in zip(inputs, outputs, epilogues, strict=True):
+            program.add(ops_triton._cross_section_kernel, (_rows(t), 1), src, dst, n, *epilogue,
+                        BLOCK_N=1024, BATCHED=False, ZSCORE=stage.op == "cs_zscore", warps=8)
+
+
+def _portfolio(program, factor, returns, mask, shape, start, config):
+    t, n = shape
+    days = t - start
+    period = min(days, int(config.rebalance_every))
+    rows = triton.cdiv(days, period)
+    combined = config.mode == "long_short"
+    q, k, pct = _rank_parameters(config, n)
+    block, warps = _rank_width(n)
+    ranks = program.array(rows * n, np.int32)
+    counts = program.array(rows, np.int32)
+    indices = ranks if mask is not None else program.array(rows * n, np.int32)
+    program.add(_targets, (_rows(rows), 1), factor, mask or returns, indices, ranks, counts,
+                t, n, start, period, rows, BLOCK=block, MASKED=mask is not None,
+                TOP=config.mode == "top_k", warps=warps)
+    gross, traded = program.array(days, np.float64), program.array(days, np.float64)
+    labels = replace(returns, offset=start * n * returns.dtype.itemsize)
+    params = (q, k, pct, int(config.return_mode == "rebalance"), n, 1)
+    if mask is None:
+        program.add(bt._steady_portfolio, (days, 1, _batch), indices, counts, ranks, labels, gross, traded,
+                    n, days, period, 0, 0, rows, 1, *params, COMBINED=combined, BLOCK=256)
+    else:
+        groups = 2 if combined else 1
+        state = program.array(groups * n, np.float64, clear=True)
+        args = (ranks, counts, labels, replace(mask, offset=start * n * mask.dtype.itemsize),
+                state, gross, traded, n, days, period, 0, rows, 1)
+        if n <= 4096:
+            program.add(bt._masked_portfolio, (1, _batch), *args, *params, n, 1, COMBINED=combined, warps=8)
+        else:
+            program.add(bt._wide_masked_portfolio, (1, _batch), *args, groups, *params, n, 1,
+                        COMBINED=combined, BLOCK=512, warps=8)
+    return {"gross": gross, "turnover": traded}
+
+
+def build_program(worker, plan, prepared, split, config, data, metrics, start, portfolio, online, aligned):
+    program = Program(worker)
+    shape, device, _, _ = prepared
+    t, n = shape
+    stages, panels = split
+    env = {gid: program.panel(tensor) for gid, tensor in panels.items()}
+    returns = program.panel(data.fwd_ret)
+    bindings = {}
+    for slot in plan.param_slots:
+        dtype = np.float64 if slot.force_fp64 or config.compute_dtype == "float64" else np.float32
+        bindings[slot] = program.array(1, np.int64 if slot.is_period else dtype)
+    results = {}
+    if online:
+        stage = stages[0]
+        blocks = triton.cdiv(n, online_width(device, config.block_n, stage))
+        partials = program.array(t * blocks * 6, np.float64)
+        inputs = [env[gid] for gid in stage.input_gids]
+        _fused(program, stage, inputs, (returns, partials), bindings, config, shape, device, online=True)
+        results["ic"] = program.array(t)
+        program.add(evaluation._online_ic_finish_kernel, (t, _batch),
+                    partials, results["ic"], t, t, 0, blocks, warps=1)
+    else:
+        for stage in stages:
+            inputs = [env[gid] for gid in stage.input_gids]
+            outputs = [program.array(t * n) for gid in stage.output_gids]
+            if isinstance(stage, FusedStage):
+                _fused(program, stage, inputs, outputs, bindings, config, shape, device)
+            else:
+                _standalone(program, stage, inputs, outputs, shape, config)
+            env.update(zip(stage.output_gids, outputs, strict=True))
+        factor = env[plan.root_gids[0]]
+        if "ic" in metrics:
+            results["ic"] = program.array(t)
+            program.add(evaluation._pearson_kernel, (t, _batch), factor, returns, results["ic"],
+                        t, n, t * n, 0, warps=8)
+        if "rank_ic" in metrics:
+            block, warps = _rank_width(n)
+            x, y = program.array(t * n), program.array(t * n)
+            for target, src, paired, is_return in ((x, factor, returns, False), (y, returns, factor, True)):
+                program.add(_rank, (_rows(t), 1), src, paired, target, t, n, *IDENTITY_EPILOGUE,
+                            BLOCK=block, AVERAGE=True, PAIR=True, RETURNS=is_return, warps=warps)
+            results["rank_ic"] = program.array(t)
+            program.add(evaluation._pearson_kernel, (t, _batch), x, y, results["rank_ic"], t, n, t * n, t * n, warps=8)
+        if portfolio is not None:
+            mask = None if data.tradable_mask is None else program.panel(data.tradable_mask)
+            results.update(_portfolio(program, factor, returns, mask, shape, start, portfolio))
+    # Send per-window statistics whenever this is smaller than daily IC.
+    if 10 * len(aligned) < t and ("ic" in results or "rank_ic" in results):
+        bounds = program.panel(torch.tensor(list(aligned.values()), dtype=torch.int64, device="cpu"))
+        for name in ("ic", "rank_ic"):
+            if name in results:
+                reduced = program.array(5 * len(aligned), np.float64)
+                program.add(_ic_summary, (len(aligned), _batch), results.pop(name), bounds,
+                            reduced, t, len(aligned), BLOCK=256)
+                results[name + "_summary"] = reduced
+    return program, bindings, results

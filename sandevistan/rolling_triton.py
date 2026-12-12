@@ -520,6 +520,8 @@ _STREAMING = {"rolling_sum": _rolling_sum_kernel, "decay_linear": _decay_linear_
 _SCANNING = {"ts_rank": _ts_rank_kernel, "rolling_prod": _rolling_prod_kernel}
 _LARGE_WINDOW = 16
 _LARGE_BLOCK = 32
+# Only the incremental pair kernel needs two columns per lane on Triton 3.8.
+_PAIR_BLOCK = 64 if triton.__version__.startswith("3.8.") else _LARGE_BLOCK
 _EXTREMA_SCRATCH_BUDGET = 64 * 1024**2
 _REANCHOR_PERIOD = 256
 KERNELS = (
@@ -621,7 +623,7 @@ def execute(operations, operands, shape, window, ddof, *, block_n, epilogues=(),
     op = operations[0]
     dimensions = (t, n, window)
     use_large_window = incremental and window >= _LARGE_WINDOW
-    large_blocks = triton.cdiv(n, _LARGE_BLOCK)
+    pair_blocks = triton.cdiv(n, _PAIR_BLOCK)
     with _LAUNCH_LOCK, torch.cuda.device(x.device):
         if op in _STREAMING:
             _STREAMING[op][(blocks, batch)](
@@ -648,9 +650,9 @@ def execute(operations, operands, shape, window, ddof, *, block_n, epilogues=(),
             y = operands[1]
             flags, pointers, scalars = _output_bindings(_PAIR_WINDOW_OPS, operations, outputs, epilogues)
             if use_large_window:
-                _rolling_pair_incremental_kernel[(large_blocks * triton.cdiv(t, _REANCHOR_PERIOD) * batch,)](
+                _rolling_pair_incremental_kernel[(pair_blocks * triton.cdiv(t, _REANCHOR_PERIOD) * batch,)](
                     x, y, *pointers, *dimensions, ddof, *_strides(x), *_strides(y), *scalars,
-                    BLOCK=_LARGE_BLOCK, TILE=_REANCHOR_PERIOD, OUTPUTS=flags, num_warps=1, enable_fp_fusion=False,
+                    BLOCK=_PAIR_BLOCK, TILE=_REANCHOR_PERIOD, OUTPUTS=flags, num_warps=1, enable_fp_fusion=False,
                 )
             else:
                 _rolling_pair_kernel[grid](

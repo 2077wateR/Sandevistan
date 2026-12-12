@@ -224,7 +224,7 @@ def test_pruning_skips_out_of_range_files_before_reading_and_fingerprinting(tmp_
         "2024-01-02 09:33:00.000000005,A,40,4\n",
         encoding="utf-8",
     )
-    options = dict(start_date="2024-01-02 09:31:00", end_date="2024-01-02 09:33:00.000000004",
+    options = dict(date_partitioned=True, start_date="2024-01-02 09:31:00", end_date="2024-01-02 09:33:00.000000004",
                    cache_dir=tmp_path / "cache")
     if freq is not None:
         options["freq"] = freq
@@ -271,7 +271,7 @@ def test_pruning_reports_empty_file_selection(tmp_path, freq):
 
     options = {"freq": freq} if freq is not None else {}
     with pytest.raises(ValueError, match=r"(?i)(date|range|bound)"):
-        sdv.load_aligned_panels(source, start_date="2024-01-02", **options)
+        sdv.load_aligned_panels(source, date_partitioned=True, start_date="2024-01-02", **options)
 
 
 @pytest.mark.parametrize("kwargs", [
@@ -508,4 +508,3 @@ def test_fast_parquet_path_falls_back_on_every_guard(tmp_path, polars, freq, ses
     np.testing.assert_array_equal(panels.inputs["close"], [[14.0, 24.0]])
     np.testing.assert_array_equal(panels.inputs["volume"], [[5.0, 9.0]])
     np.testing.assert_array_equal(panels.inputs["amount"], [[64.0, 204.0]])
-

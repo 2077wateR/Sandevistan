@@ -1,62 +1,104 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="220" viewBox="0 0 960 220" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="260" viewBox="0 0 960 260" fill="none">
   <defs>
-    <linearGradient id="bgLight" x1="0" y1="0" x2="960" y2="220" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#F8FAFC"/>
-      <stop offset="55%" stop-color="#F1F5F9"/>
-      <stop offset="100%" stop-color="#EEF2FF"/>
+    <linearGradient id="cpBgLight" x1="0" y1="0" x2="960" y2="260" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FAFBF5"/>
+      <stop offset="55%" stop-color="#F4F6FA"/>
+      <stop offset="100%" stop-color="#FFFBEB"/>
     </linearGradient>
-    <linearGradient id="accentLight" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#0891B2"/>
-      <stop offset="55%" stop-color="#0284C7"/>
-      <stop offset="100%" stop-color="#4F46E5"/>
+    <linearGradient id="scanBarLight" x1="0" y1="0" x2="960" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0A0B14"/>
+      <stop offset="55%" stop-color="#00A8B5"/>
+      <stop offset="100%" stop-color="#FF003C"/>
     </linearGradient>
-    <linearGradient id="lineGlowLight" x1="0" y1="0" x2="960" y2="0" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0891B2" stop-opacity="0"/>
-      <stop offset="30%" stop-color="#0891B2" stop-opacity="0.8"/>
-      <stop offset="70%" stop-color="#4F46E5" stop-opacity="0.8"/>
-      <stop offset="100%" stop-color="#4F46E5" stop-opacity="0"/>
+    <linearGradient id="spineTrailLight" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#FF003C"/>
+      <stop offset="50%" stop-color="#00A8B5"/>
+      <stop offset="100%" stop-color="#0A0B14"/>
     </linearGradient>
-    <radialGradient id="orbLight1" cx="20%" cy="35%" r="45%">
-      <stop offset="0%" stop-color="#06B6D4" stop-opacity="0.14"/>
-      <stop offset="100%" stop-color="#06B6D4" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="orbLight2" cx="85%" cy="65%" r="45%">
-      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.14"/>
-      <stop offset="100%" stop-color="#6366F1" stop-opacity="0"/>
-    </radialGradient>
-    <pattern id="gridLight" width="32" height="32" patternUnits="userSpaceOnUse">
-      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#CBD5E1" stroke-width="0.75" stroke-opacity="0.55"/>
+    <pattern id="hudGridLight" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#CBD5E1" stroke-width="0.7" stroke-opacity="0.6"/>
     </pattern>
+    <clipPath id="chamferClipLight">
+      <polygon points="24,0 960,0 960,236 936,260 0,260 0,24"/>
+    </clipPath>
   </defs>
 
-  <rect width="960" height="220" rx="16" fill="url(#bgLight)"/>
-  <rect width="960" height="220" rx="16" fill="url(#gridLight)"/>
-  <rect width="960" height="220" rx="16" fill="url(#orbLight1)"/>
-  <rect width="960" height="220" rx="16" fill="url(#orbLight2)"/>
-  <rect x="0.75" y="0.75" width="958.5" height="218.5" rx="15.25" stroke="#CBD5E1" stroke-width="1.5"/>
+  <g clip-path="url(#chamferClipLight)">
+    <rect width="960" height="260" fill="url(#cpBgLight)"/>
+    <rect width="960" height="260" fill="url(#hudGridLight)"/>
 
-  <!-- Subtle speed traces on right -->
-  <g opacity="0.45" stroke-linecap="round">
-    <path d="M680 56 H860 L884 40 H926" stroke="#0891B2" stroke-width="1.5"/>
-    <path d="M720 82 H910" stroke="#0284C7" stroke-width="1"/>
-    <path d="M700 144 H840 L866 164 H928" stroke="#4F46E5" stroke-width="1.5"/>
-    <path d="M750 170 H896" stroke="#6366F1" stroke-width="1"/>
-    <circle cx="860" cy="56" r="3" fill="#0891B2"/>
-    <circle cx="840" cy="144" r="3" fill="#4F46E5"/>
+    <!-- Top Cyberpunk Caution Strip -->
+    <rect x="0" y="0" width="960" height="5" fill="#FCEE0A"/>
+    <polygon points="24,0 246,0 232,27 0,27 0,24" fill="#0A0B14"/>
+    <text x="26" y="18" fill="#FCEE0A" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="800" letter-spacing="1.4">OS // SANDEVISTAN MK.5</text>
+
+    <!-- Top Right Telemetry HUD -->
+    <text x="936" y="20" text-anchor="end" fill="#0E7490" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="700" letter-spacing="1.2">NC-2077  |  NEURAL_SYNC: CUDA  |  SPILLS: 00</text>
+    <line x1="252" y1="27" x2="940" y2="27" stroke="#0A0B14" stroke-opacity="0.2" stroke-width="1"/>
+
+    <!-- Background Glitch Circuit Traces (Right Side) -->
+    <g opacity="0.55" stroke-linecap="square">
+      <path d="M675 68 H828 L850 48 H942" stroke="#00A8B5" stroke-width="1.5"/>
+      <path d="M715 92 H916" stroke="#0A0B14" stroke-width="1" stroke-dasharray="14 6"/>
+      <path d="M692 178 H832 L858 202 H942" stroke="#FF003C" stroke-width="1.5"/>
+      <rect x="824" y="64" width="8" height="8" fill="#00A8B5"/>
+      <rect x="828" y="174" width="8" height="8" fill="#FF003C"/>
+      <rect x="914" y="88" width="12" height="8" fill="#FCEE0A" stroke="#0A0B14" stroke-width="1"/>
+    </g>
+
+    <!-- Sandevistan Cyberware Spine Emblem -->
+    <g transform="translate(52, 54)">
+      <polygon points="14,0 132,0 132,134 118,148 0,148 0,14" fill="#0A0B14" stroke="#0A0B14" stroke-width="2"/>
+      <polygon points="14,0 50,0 42,8 8,8 8,42 0,50 0,14" fill="#FCEE0A"/>
+      <polygon points="132,108 132,134 118,148 92,148 100,140 114,140 124,130 124,116" fill="#FF003C"/>
+
+      <g transform="translate(-14, 0)" opacity="0.5">
+        <polygon points="56,22 78,22 72,34 50,34" fill="#FF003C"/>
+        <polygon points="50,42 74,42 68,54 44,54" fill="#FF003C"/>
+        <polygon points="44,62 70,62 64,74 38,74" fill="#FF003C"/>
+        <polygon points="50,82 74,82 68,94 44,94" fill="#FF003C"/>
+        <polygon points="56,102 78,102 72,114 50,114" fill="#FF003C"/>
+      </g>
+      <g transform="translate(-6, 0)" opacity="0.8">
+        <polygon points="56,22 78,22 72,34 50,34" fill="#00F0FF"/>
+        <polygon points="50,42 74,42 68,54 44,54" fill="#00F0FF"/>
+        <polygon points="44,62 70,62 64,74 38,74" fill="#00F0FF"/>
+        <polygon points="50,82 74,82 68,94 44,94" fill="#00F0FF"/>
+        <polygon points="56,102 78,102 72,114 50,114" fill="#00F0FF"/>
+      </g>
+      <g transform="translate(8, 0)">
+        <polygon points="56,22 82,22 76,34 50,34" fill="#FCEE0A"/>
+        <polygon points="50,42 78,42 72,54 44,54" fill="#FCEE0A"/>
+        <polygon points="44,62 76,62 70,74 38,74" fill="#FCEE0A"/>
+        <polygon points="50,82 78,82 72,94 44,94" fill="#FCEE0A"/>
+        <polygon points="56,102 82,102 76,114 50,114" fill="#FCEE0A"/>
+        <path d="M88 18 L66 68 H84 L62 126 L104 60 H84 L96 18 Z" fill="#00F0FF"/>
+        <path d="M86 22 L68 68 H82 L66 118 L99 62 H83 L93 22 Z" fill="#FFFFFF"/>
+      </g>
+    </g>
+
+    <!-- Chromatic Glitch Wordmark on Yellow Accent Plate -->
+    <g transform="translate(214, 122)">
+      <polygon points="-8,-52 508,-52 496,10 -8,10" fill="#FCEE0A"/>
+      <text x="-2" y="2" fill="#FF003C" opacity="0.45" font-family="'Rajdhani', 'Orbitron', 'Inter', 'Segoe UI', sans-serif" font-size="58" font-weight="900" letter-spacing="5">SANDEVISTAN</text>
+      <text x="2" y="-2" fill="#00A8B5" opacity="0.45" font-family="'Rajdhani', 'Orbitron', 'Inter', 'Segoe UI', sans-serif" font-size="58" font-weight="900" letter-spacing="5">SANDEVISTAN</text>
+      <text x="0" y="0" fill="#0A0B14" font-family="'Rajdhani', 'Orbitron', 'Inter', 'Segoe UI', sans-serif" font-size="58" font-weight="900" letter-spacing="5">SANDEVISTAN</text>
+      <rect x="0" y="18" width="520" height="3" fill="url(#spineTrailLight)"/>
+      <rect x="528" y="18" width="18" height="3" fill="#FF003C"/>
+      <rect x="552" y="18" width="8" height="3" fill="#00A8B5"/>
+    </g>
+
+    <!-- Subtitle & Specs -->
+    <text x="216" y="168" fill="#0F172A" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="16" font-weight="700" letter-spacing="1.4">LAZY GPU FACTOR GRAPH COMPILER  //  TRITON &amp; MULTI-GPU BACKTEST ENGINE</text>
+    <text x="216" y="195" fill="#0E7490" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="700" letter-spacing="0.8">&gt; TIME_DILATION: 7.93B CELLS/S   |   FACTOR_ZOO: 435/435   |   ZERO C++ / NVCC BUILD</text>
+
+    <!-- Bottom Tactical HUD Bar -->
+    <line x1="20" y1="224" x2="940" y2="224" stroke="#0A0B14" stroke-opacity="0.25" stroke-width="1"/>
+    <text x="24" y="245" fill="#334155" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600" letter-spacing="1">PYTORCH >= 2.11  ·  TRITON / GLUON >= 3.6  ·  RAY MULTI-GPU  ·  MIT LICENSE</text>
+    <polygon points="784,230 936,230 924,250 772,250" fill="#FF003C"/>
+    <text x="854" y="244" text-anchor="middle" fill="#FFFFFF" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="800" letter-spacing="1.4">OVERCLOCKED</text>
   </g>
 
-  <!-- Geometric Neural-Spine / Lightning Emblem -->
-  <g transform="translate(68, 54)">
-    <rect x="0" y="0" width="112" height="112" rx="24" fill="#FFFFFF" stroke="url(#accentLight)" stroke-width="2"/>
-    <path d="M30 34 L52 34 L46 44 L24 44 Z" fill="#0891B2" opacity="0.35"/>
-    <path d="M24 51 L46 51 L40 61 L18 61 Z" fill="#0284C7" opacity="0.55"/>
-    <path d="M30 68 L52 68 L46 78 L24 78 Z" fill="#4F46E5" opacity="0.35"/>
-    <path d="M68 20 L40 60 H60 L48 92 L88 48 H66 L78 20 Z" fill="url(#accentLight)"/>
-  </g>
-
-  <!-- Title & Tagline -->
-  <text x="210" y="106" fill="#0F172A" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="52" font-weight="800" letter-spacing="3">SANDEVISTAN</text>
-  <rect x="212" y="122" width="440" height="2" rx="1" fill="url(#lineGlowLight)"/>
-  <text x="212" y="150" fill="#475569" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="16" font-weight="500" letter-spacing="1.4">LAZY GPU FACTOR GRAPH COMPILER · TRITON &amp; MULTI-GPU BACKTEST ENGINE</text>
-  <text x="212" y="176" fill="#0284C7" font-family="'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="600" letter-spacing="0.6">PyTorch  ·  Triton / Gluon  ·  Ray Multi-GPU  ·  Zero C++ / NVCC Build</text>
+  <!-- Outer Chamfered Tactical Frame -->
+  <polygon points="24,1 959,1 959,236 936,259 1,259 1,24" fill="none" stroke="#0A0B14" stroke-width="2"/>
 </svg>

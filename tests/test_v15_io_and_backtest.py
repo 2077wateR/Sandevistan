@@ -722,4 +722,3 @@ def test_v152_wide_masked_triton_kernel_handles_unlimited_widths_without_spills(
         for binary in cache.values()
     ]
     assert len(binaries) == 2 and all(binary.n_spills == 0 for binary in binaries)
-

@@ -21,6 +21,14 @@ def _temporary_name(name, fields):
     return name
 
 
+def _trading_rows(pl, rows):
+    # Keep the opening auction, reject lunch and after-hours prints.
+    clock = pl.col(_TS).cast(pl.Int64) % _DAY_NS
+    trading = (clock.is_between(565 * _MINUTE_NS, 690 * _MINUTE_NS)
+               | clock.is_between(780 * _MINUTE_NS, 900 * _MINUTE_NS))
+    return rows.filter(trading.fill_null(True))
+
+
 def _bucket_start(pl, width_ns, session):
     timestamp = pl.col(_TS).cast(pl.Int64)
     if width_ns >= _DAY_NS or session == "calendar":
@@ -29,7 +37,7 @@ def _bucket_start(pl, width_ns, session):
     time_of_day = timestamp - day_start
     half_start = pl.when(time_of_day <= 690 * _MINUTE_NS).then(570 * _MINUTE_NS).otherwise(780 * _MINUTE_NS)
     elapsed = (time_of_day - half_start - 1).clip(lower_bound=0)
-    index = (elapsed // width_ns).clip(upper_bound=120 * _MINUTE_NS // width_ns - 1)
+    index = elapsed // width_ns
     return day_start + half_start + (index + 1) * width_ns
 
 
@@ -194,13 +202,27 @@ def _deduplicate(rows):
     return rows.unique(subset=[_TS, _CODE], keep="last")
 
 
+def _verified_daily_partitions(pl, scans):
+    # Project only timestamps. Per-file aggregation requires each (timestamp,
+    # asset) to occur in only one file, even for intraday intervals.
+    timestamp = pl.col(_TS).cast(pl.Int64)
+    for start in range(0, len(scans), _CONCURRENT_SCANS):
+        checks = [
+            rows.select(timestamp.is_between(day, day + _DAY_NS - 1).fill_null(False).all())
+            for rows, _, day, *_ in scans[start:start + _CONCURRENT_SCANS]
+        ]
+        if not all(frame.item() for frame in pl.collect_all(checks, engine="streaming")):
+            return False
+    return True
+
+
 def _aggregate_daily_files(pl, scans, width_ns, session, agg_map):
     """Aggregate distinct date-named files with bounded concurrent raw scans."""
     agg_map = {} if agg_map is None else agg_map
     fields = tuple(dict.fromkeys(field for _, available, *_ in scans for field in available))
     # A calendar bucket may cross midnight even when it is shorter than one day.
     # Collect those files together so the shared bucket still has one market close.
-    if session == "calendar" and _DAY_NS % width_ns:
+    if (session == "calendar" and _DAY_NS % width_ns) or not _verified_daily_partitions(pl, scans):
         rows = _deduplicate(pl.concat([rows for rows, *_ in scans], how="diagonal_relaxed"))
         return _aggregate_rows(pl, rows, fields, width_ns, session, agg_map)
     outputs = []

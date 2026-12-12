@@ -1,0 +1,5 @@
+interface:
+  display_name: "Sandevistan"
+  short_description: "Build and evaluate GPU factor expressions"
+  brand_color: "#BF4520"
+  default_prompt: "Use $sandevistan to build a factor, evaluate its IC, or run a parameter grid."

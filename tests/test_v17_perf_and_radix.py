@@ -87,6 +87,16 @@ def test_rank_algorithms_match_on_strided_rows_and_special_values(n, ties, monke
     _same_float_bits(rank(values, ties=ties, epilogue=epilogue), fused)
 
 
+def _reference_ic(x, y):
+    import pandas as pd
+
+    a, b = x.cpu().numpy(), y.cpu().numpy()
+    valid = np.isfinite(a) & np.isfinite(b)
+    x_rank = pd.DataFrame(np.where(valid, a, np.nan)).rank(axis=1)
+    y_rank = pd.DataFrame(np.where(valid, b, np.nan)).rank(axis=1)
+    return x_rank.corrwith(y_rank, axis=1).to_numpy()
+
+
 @GPU
 def test_wide_rank_and_spearman_spills_and_bounded_workspace(monkeypatch):
     from sandevistan import cross_triton, eval as grid_eval
@@ -106,6 +116,24 @@ def test_wide_rank_and_spearman_spills_and_bounded_workspace(monkeypatch):
                     bitonic = sdv.cs_ic(values, returns, method="spearman")
                     torch.testing.assert_close(radix, bitonic, atol=1e-6, rtol=0, equal_nan=True)
             torch.cuda.synchronize()
+            if not cross_triton._HAS_GLUON_RANK:
+                # Check the kernels actually used by the tiled fallback. This
+                # backend has no persistent radix allocation, so measure peak
+                # transient storage directly, including both rank panels.
+                for kernel in (cross_triton._cs_rank_scatter_kernel, grid_eval._pearson_kernel):
+                    compiled = tuple(kernel.device_caches[index][0].values())
+                    assert compiled and all(binary.n_spills == 0 for binary in compiled)
+                assert device not in cross_triton._RANK_RADIX_WORKSPACES
+                x = values.repeat(12, 1)
+                y = x.roll(1, dims=-1)
+                torch.cuda.synchronize()
+                before = torch.cuda.memory_allocated()
+                torch.cuda.reset_peak_memory_stats()
+                actual = sdv.cs_ic(x, y)
+                torch.cuda.synchronize()
+                assert torch.cuda.max_memory_allocated() - before <= 32 * 1024**2
+                np.testing.assert_allclose(actual.cpu(), _reference_ic(x, y), atol=1e-6, rtol=0, equal_nan=True)
+                continue
             for kernel in (cross_triton._cs_rank_radix_kernel, grid_eval._wide_spearman_radix_kernel):
                 compiled = tuple(kernel.device_caches[index][0].values())
                 assert compiled and all(binary.n_spills == 0 for binary in compiled)

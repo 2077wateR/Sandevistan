@@ -151,7 +151,7 @@ def test_v151_quick_backtest_matches_manual_expr_window_and_slices(tmp_path):
     start, end = "2024-02-03", "2024-02-06"
     requested = {"日期段": ("2024-02-04", "2024-02-05"), "行段": (1, 3), "切片": slice(2, 5)}
     config = dict(mode="top_k", top_pct=0.4, rebalance_every=2, fee_rate=0.002, annual_periods=365)
-    report = sdv.quick_backtest(signal, data, start=start, end=end, slices=requested,
+    report = sdv.quick_backtest(signal, data, start=start, end=end, end_mode="signal", slices=requested,
                                 compute_dtype="float64", **config)
 
     start_idx = np.searchsorted(data.dates, np.datetime64(start))
