@@ -16,3 +16,6 @@ test = ["pandas>=2.2", "pytest>=8"]
 
 [tool.setuptools.packages.find]
 include = ["sandevistan"]
+
+[tool.setuptools.package-data]
+sandevistan = ["_cuda_worker.c"]
