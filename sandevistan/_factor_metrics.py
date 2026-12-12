@@ -8,6 +8,10 @@ from triton.experimental import gluon
 from triton.experimental.gluon import language as gl
 
 from .cross_triton import (
+    _FALLBACK_RANK_ELEMENTS,
+    _HAS_GLUON_RANK,
+    _NEW_RANK_LAYOUT,
+    _cta_barrier,
     _average_rank_twice, _launch_rank_radix, _rank_add, _rank_bitonic_sort,
     _scan_max, _scan_min, _sort_rank_row, _use_rank_radix,
 )
@@ -15,6 +19,10 @@ from .eval import (
     _PAIR_RANK_TILE_LIMIT, _RANK_TILE_LIMIT, _RANK_LOCK, _average_ranks,
     _correlation, _daily_pearson, _rank_pair_moments, _spearman_radix_ranks,
 )
+
+
+# Group the 16 elements per lane together on the newer Gluon backends.
+_ORDERED_GROUP = gl.constexpr(16 if _NEW_RANK_LAYOUT else 4)
 
 
 @dataclass(frozen=True)
@@ -25,7 +33,9 @@ class WideReturnOrder:
 
 def prepare_wide_return_order(returns: torch.Tensor) -> WideReturnOrder:
     values, indices = returns.masked_fill(~returns.isfinite(), torch.inf).sort(dim=-1)
-    return WideReturnOrder(values, indices.to(torch.int32) if returns.shape[-1] <= _RANK_TILE_LIMIT else indices)
+    if _HAS_GLUON_RANK and returns.shape[-1] <= _RANK_TILE_LIMIT:
+        indices = indices.to(torch.int32)
+    return WideReturnOrder(values, indices)
 
 
 @gluon.jit
@@ -71,7 +81,7 @@ def _ordered_spearman_radix(factor, returns, sorted_returns, return_indices, out
                                       ranks_buf, keys_buf, indices_buf, BLOCK)
         score = _ordered_pair_reduce(sorted_returns + offset, return_indices + offset, ranks_buf, N, count, BLOCK)
         gl.store(out + day, score)
-        gl.thread_barrier()
+        _cta_barrier()
 
 
 @gluon.jit(
@@ -80,7 +90,7 @@ def _ordered_spearman_radix(factor, returns, sorted_returns, return_indices, out
 )
 def _ordered_spearman_bitonic(factor, returns, sorted_returns, return_indices, out, N: gl.int32, LOG: gl.constexpr):
     BLOCK: gl.constexpr = 2**LOG
-    layout: gl.constexpr = gl.BlockedLayout([4], [32], [gl.num_warps()], [0])
+    layout: gl.constexpr = gl.BlockedLayout([_ORDERED_GROUP], [32], [gl.num_warps()], [0])
     day = gl.program_id(0).to(gl.int64)
     cols = gl.arange(0, BLOCK, layout=layout)
     offset = day * N
@@ -107,7 +117,8 @@ def _ordered_spearman_bitonic(factor, returns, sorted_returns, return_indices, o
 def _ultrawide_pairwise(factor, returns, out, order):
     _, t, n = factor.shape
     edge = torch.ones((1, 1), dtype=torch.bool, device=factor.device)
-    row_tile = max(1, (1024 * 1024) // n)
+    elements = _FALLBACK_RANK_ELEMENTS if n <= _RANK_TILE_LIMIT else 1024 * 1024
+    row_tile = max(1, elements // n)
     for start in range(0, t, row_tile):
         stop = start + row_tile
         rows = factor[0, start:stop]
@@ -128,7 +139,7 @@ def _ultrawide_pairwise(factor, returns, out, order):
 def daily_wide_factor_spearman(factor, returns, out, order):
     """Match the existing paired average ranks using a previously sorted return panel."""
     _, t, n = factor.shape
-    if not _PAIR_RANK_TILE_LIMIT < n <= _RANK_TILE_LIMIT:
+    if not _HAS_GLUON_RANK or not _PAIR_RANK_TILE_LIMIT < n <= _RANK_TILE_LIMIT:
         _ultrawide_pairwise(factor, returns, out, order)
         return
     if _use_rank_radix(factor.device, n, t, spearman=True):

@@ -291,7 +291,9 @@ def calibrate_device(device, *, launch=True, rank=True, spearman=None):
         current = cached_profile(device)
         if torch.cuda.is_current_stream_capturing():
             return current
-        requested = {"launch": launch, "rank": rank, "spearman": rank if spearman is None else spearman}
+        from .cross_triton import _HAS_GLUON_RANK
+        requested = {"launch": launch, "rank": rank and _HAS_GLUON_RANK,
+                     "spearman": (rank if spearman is None else spearman) and _HAS_GLUON_RANK}
         sections = {}
         for name, enabled in requested.items():
             if not enabled or name in current:

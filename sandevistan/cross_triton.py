@@ -13,6 +13,17 @@ from triton.experimental.gluon import language as gl
 from .epilogue import EPILOGUE_ARGS, IDENTITY_EPILOGUE, _finish
 
 
+# Gluon renamed its CTA barrier in Triton 3.7. Both defaults synchronize one CTA.
+_cta_barrier = getattr(gl, "barrier", None) or getattr(gl, "thread_barrier", None)
+_HAS_GLUON_RANK = _cta_barrier is not None and hasattr(gl, "num_warps") and hasattr(gl, "gather")
+
+# An 8192-element rank block can spill registers with 16 warps on Triton 3.7–3.9.
+# Keep the original geometry for smaller blocks and for Spearman.
+_NEW_RANK_LAYOUT = triton.__version__.startswith(("3.7.", "3.8.", "3.9."))
+
+# Keep wide average-tie bitonic rank spill-free on the 3.8 compiler.
+_AVERAGE_GROUP = gl.constexpr(8 if triton.__version__.startswith("3.8.") else 4)
+
 _ROW_LOCK = Lock()
 _ROW_TILE = tl.constexpr(4096)
 _COMPACT_ROW_TILE = tl.constexpr(256)
@@ -20,6 +31,8 @@ _OLS_ELEMENTS = 4 * 1024 * 1024
 _GROUP_ELEMENTS = 512 * 1024
 _RANK_TILE_LIMIT = tl.constexpr(8192)
 _RANK_RADIX_MIN_WIDTH = 1025
+# Bound the temporary sort and scan buffers on backends without Gluon rank.
+_FALLBACK_RANK_ELEMENTS = 64 * 1024
 _RANK_RADIX_WORKSPACE_LIMIT = 32 * 1024**2
 _RANK_RADIX_LOCK = Lock()
 _RANK_RADIX_WORKSPACES = {}
@@ -318,12 +331,12 @@ def _sort_rank_row_radix(values, eligible, cols, keys_buf, indices_buf, BLOCK: g
             indices_slot = indices_buf + slot * BLOCK
             gl.store(keys_slot + dst, keys, cache_modifier=".cg")
             gl.store(indices_slot + dst, originals, cache_modifier=".cg")
-            gl.thread_barrier()
+            _cta_barrier()
             keys = gl.load(keys_slot + cols, volatile=True)
             originals = gl.load(indices_slot + cols, volatile=True)
             slot ^= 1
     # A later row or the other Spearman operand may reuse the same slots.
-    gl.thread_barrier()
+    _cta_barrier()
     return keys, originals.to(gl.int32), keys_buf + (slot ^ 1) * BLOCK, variable_bits != 0
 
 
@@ -375,7 +388,8 @@ def _cs_rank_kernel(
     LOG: gl.constexpr, AVERAGE: gl.constexpr,
 ):
     BLOCK: gl.constexpr = 2**LOG
-    layout: gl.constexpr = gl.BlockedLayout([4], [32], [gl.num_warps()], [0])
+    group: gl.constexpr = _AVERAGE_GROUP if AVERAGE and BLOCK == 8192 else 4
+    layout: gl.constexpr = gl.BlockedLayout([group], [32], [gl.num_warps()], [0])
     row = gl.program_id(0).to(gl.int64)
     cols = gl.arange(0, BLOCK, layout=layout)
     values = gl.load(x + row * row_stride + cols * col_stride, cols < N, other=float("nan"))
@@ -421,7 +435,7 @@ def _cs_rank_radix_kernel(
         )
         # All neighbor reads must finish before the next row overwrites this slot.
         if AVERAGE:
-            gl.thread_barrier()
+            _cta_barrier()
 
 
 @triton.jit(
@@ -430,7 +444,7 @@ def _cs_rank_radix_kernel(
 )
 def _cs_rank_scatter_kernel(
     ordinals, indices, counts, out, N: tl.int64, epilogue_scale: tl.float64, epilogue_bias: tl.float64,
-    epilogue_flags: tl.int32, BLOCK: tl.constexpr, AVERAGE: tl.constexpr,
+    epilogue_flags: tl.int32, BLOCK: tl.constexpr, AVERAGE: tl.constexpr, CANONICAL: tl.constexpr,
 ):
     row = tl.program_id(0).to(tl.int64)
     cols = tl.program_id(1).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
@@ -443,6 +457,9 @@ def _cs_rank_scatter_kernel(
     else:
         rank = tl.where(cols < count, (cols + 1).to(tl.float32), float("nan"))
     percentile = tl.div_rn(rank, tl.maximum(count, 1).to(tl.float32))
+    # Match the quiet NaN used by the Gluon store even on pre-3.6 backends.
+    if CANONICAL:
+        percentile = tl.where(cols < count, percentile, float("nan"))
     tl.store(out + offset + original, _finish(percentile, epilogue_scale, epilogue_bias, epilogue_flags), mask)
 
 
@@ -498,7 +515,7 @@ class _RankRadixWorkspace:
 
 
 def _use_rank_radix(device, width, rows, *, spearman=False):
-    if not _RANK_RADIX_MIN_WIDTH <= width <= _RANK_TILE_LIMIT.value:
+    if not _HAS_GLUON_RANK or not _RANK_RADIX_MIN_WIDTH <= width <= _RANK_TILE_LIMIT.value:
         return False
     algo = getenv("SANDEVISTAN_RANK_ALGO", "auto")
     if algo == "bitonic":
@@ -518,6 +535,8 @@ def _use_rank_radix(device, width, rows, *, spearman=False):
 
 def _launch_rank_radix(kernel, x, rows, block, *args, spearman=False, num_warps=16, **meta):
     device = x.device
+    if _NEW_RANK_LAYOUT and not spearman and block == 8192 and num_warps == 16:
+        num_warps = 8
     with _RANK_RADIX_LOCK, torch.cuda.device(device):
         stream = torch.cuda.current_stream(device)
         width = _RANK_TILE_LIMIT.value
@@ -601,7 +620,7 @@ def rank(x, *, ties, epilogue=IDENTITY_EPILOGUE):
     t, n = x.shape
     out = torch.empty(x.shape, dtype=x.dtype, device=x.device)
     average = ties == "average"
-    if n <= _RANK_TILE_LIMIT.value and x.dtype == torch.float32:
+    if _HAS_GLUON_RANK and n <= _RANK_TILE_LIMIT.value and x.dtype == torch.float32:
         block = max(128, triton.next_power_of_2(n))
         if t and _use_rank_radix(x.device, n, t):
             _launch_rank_radix(
@@ -615,6 +634,17 @@ def rank(x, *, ties, epilogue=IDENTITY_EPILOGUE):
             )
         return out
 
+    if not _HAS_GLUON_RANK and n <= _RANK_TILE_LIMIT.value:
+        tile = max(1, _FALLBACK_RANK_ELEMENTS // max(1, n))
+        for start in range(0, t, tile):
+            rows = slice(start, start + tile)
+            _scatter_ranks(x[rows], out[rows], average, epilogue)
+        return out
+    return _scatter_ranks(x, out, average, epilogue)
+
+
+def _scatter_ranks(x, out, average, epilogue):
+    t, n = x.shape
     valid = x.isfinite() if average else ~x.isnan()
     if average:
         values, indices = x.masked_fill(~valid, torch.inf).sort(dim=-1)
@@ -632,6 +662,7 @@ def rank(x, *, ties, epilogue=IDENTITY_EPILOGUE):
     with _ROW_LOCK, torch.cuda.device(x.device):
         _cs_rank_scatter_kernel[(t, triton.cdiv(n, 1024))](
             ordinals, indices.contiguous(), counts, out, n, *epilogue, BLOCK=1024, AVERAGE=average,
+            CANONICAL=not _HAS_GLUON_RANK and n <= _RANK_TILE_LIMIT.value,
             num_warps=8, enable_fp_fusion=False,
         )
     return out

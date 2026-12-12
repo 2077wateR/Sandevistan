@@ -13,8 +13,8 @@
 <br />
 
 [![Python](https://img.shields.io/badge/Python-%E2%89%A53.10-FCEE0A?style=flat-square&labelColor=05050A&logo=python&logoColor=FCEE0A)](#install)
-[![PyTorch](https://img.shields.io/badge/PyTorch-%E2%89%A52.11-FF003C?style=flat-square&labelColor=05050A&logo=pytorch&logoColor=FF003C)](#install)
-[![Triton](https://img.shields.io/badge/Triton-%E2%89%A53.6-00F0FF?style=flat-square&labelColor=05050A&logo=nvidia&logoColor=00F0FF)](#install)
+[![PyTorch](https://img.shields.io/badge/PyTorch-2.8%20to%202.15-FF003C?style=flat-square&labelColor=05050A&logo=pytorch&logoColor=FF003C)](#install)
+[![Triton](https://img.shields.io/badge/Triton-3.4%20to%203.9-00F0FF?style=flat-square&labelColor=05050A&logo=nvidia&logoColor=00F0FF)](#install)
 [![Factor Zoo](https://img.shields.io/badge/Factor%20Zoo-435%2F435%20PASS-FCEE0A?style=flat-square&labelColor=05050A)](#benchmarks)
 [![Multi-GPU](https://img.shields.io/badge/2%C3%97%20A100-7.93B%20CELLS%2FS-00F0FF?style=flat-square&labelColor=05050A)](#a100-benchmarks)
 [![License](https://img.shields.io/badge/LICENSE-MIT-FF003C?style=flat-square&labelColor=05050A)](./LICENSE)
@@ -89,11 +89,11 @@
 
 - **硬件规格**：支持 CUDA 的 NVIDIA GPU（已在消费级 RTX 4060 8 GB、RTX 3090 24 GB 与数据中心 A100-SXM4-40GB 实测）
 - **运行平台**：Linux + CUDA（推荐 CUDA 12.8）
-- **核心依赖**：Python ≥ 3.10 · NumPy ≥ 1.24 · PyTorch ≥ 2.11 · Triton ≥ 3.6
+- **核心依赖**：Python ≥ 3.10 · NumPy ≥ 1.24 · `torch>=2.8,<2.16` · `triton>=3.4,<3.10`
 
 > [!NOTE]
-> **为什么要求 Triton ≥ 3.6？**  
-> 宽截面片上排序核（cs_rank / Spearman）使用 Triton 3.6+ Gluon 接口（如 num_warps），在 Triton 3.4 环境下会触发属性缺失。如果你的机器是旧版 Triton / PyTorch，欢迎在 Issue 反馈以便我们评估兼容回退路径。
+> **如何选择 Triton 版本？**
+> 请使用 PyTorch 在 Linux x86-64 上指定的 Triton 版本。Triton 3.4 和 3.5 上使用实验性排序回退，绕过 Gluon 的基数与双调排序，可能增加显存用量和耗时。
 
 ```bash
 git clone https://github.com/2077wateR/Sandevistan.git
@@ -531,7 +531,7 @@ cluster_zoo = sdv.cluster_eval_factors(
 2. **交易限制掩码**：当前 tradable_mask 为对称掩码（适合停牌锁仓），尚未原生支持 A 股非对称涨跌停（涨停可卖不可买 / 跌停可买不可卖）。
 3. **动态窗口参数**：delay / shift 与 rolling_* 窗口长度目前需为静态整数（阈值、周期类有状态指标如 ema / rsi / macd 等已支持 sdv.param()）。
 4. **分位数滚动算子**：rolling_quantile 尚未原生实现。
-5. **Triton 版本**：宽截面 Gluon 排序核当前依赖 Triton ≥ 3.6。
+5. **Triton 版本**　旧版本的排序回退属于实验性功能。
 
 <p align="center">
   <picture>

@@ -13,8 +13,8 @@
 <br />
 
 [![Python](https://img.shields.io/badge/Python-%E2%89%A53.10-FCEE0A?style=flat-square&labelColor=05050A&logo=python&logoColor=FCEE0A)](#install)
-[![PyTorch](https://img.shields.io/badge/PyTorch-%E2%89%A52.11-FF003C?style=flat-square&labelColor=05050A&logo=pytorch&logoColor=FF003C)](#install)
-[![Triton](https://img.shields.io/badge/Triton-%E2%89%A53.6-00F0FF?style=flat-square&labelColor=05050A&logo=nvidia&logoColor=00F0FF)](#install)
+[![PyTorch](https://img.shields.io/badge/PyTorch-2.8%20to%202.15-FF003C?style=flat-square&labelColor=05050A&logo=pytorch&logoColor=FF003C)](#install)
+[![Triton](https://img.shields.io/badge/Triton-3.4%20to%203.9-00F0FF?style=flat-square&labelColor=05050A&logo=nvidia&logoColor=00F0FF)](#install)
 [![Factor Zoo](https://img.shields.io/badge/Factor%20Zoo-435%2F435%20PASS-FCEE0A?style=flat-square&labelColor=05050A)](#benchmarks)
 [![Multi-GPU](https://img.shields.io/badge/2%C3%97%20A100-7.93B%20CELLS%2FS-00F0FF?style=flat-square&labelColor=05050A)](#a100-benchmarks)
 [![License](https://img.shields.io/badge/LICENSE-MIT-FF003C?style=flat-square&labelColor=05050A)](./LICENSE)
@@ -89,11 +89,11 @@ From your local CSV / Parquet market files, through lazy expression compilation 
 
 - **Hardware**: CUDA-capable NVIDIA GPU (verified on RTX 4060 Laptop 8 GB, RTX 3090 24 GB, and A100-SXM4-40GB)
 - **OS**: Linux + CUDA (CUDA 12.8 recommended)
-- **Core Dependencies**: Python ≥ 3.10 · NumPy ≥ 1.24 · PyTorch ≥ 2.11 · Triton ≥ 3.6
+- **Core Dependencies**: Python ≥ 3.10 · NumPy ≥ 1.24 · `torch>=2.8,<2.16` · `triton>=3.4,<3.10`
 
 > [!NOTE]
-> **Why Triton ≥ 3.6?**  
-> Wide cross-sectional on-chip sorting (cs_rank / Spearman) uses Triton 3.6+ Gluon primitives (such as num_warps), which raise AttributeError on Triton 3.4. If you need a fallback path for older Triton / PyTorch stacks, let us know in an Issue!
+> **Which Triton version should I use?**
+> Use the Triton version required by PyTorch on Linux x86-64. On Triton 3.4 and 3.5 an experimental fallback bypasses Gluon radix and bitonic sorting and may cost extra memory and time.
 
 ```bash
 git clone https://github.com/2077wateR/Sandevistan.git
@@ -531,7 +531,7 @@ Workload: 2× wide cross-sectional ranking (average tie) + 3-slice Pearson IC (F
 2. **Symmetric Tradability Mask**: tradable_mask is currently symmetric (ideal for halted/suspended stocks) and does not yet distinguish asymmetric limit-up/limit-down rules.
 3. **Static Rolling/Delay Windows**: delay, shift, and rolling_* window lengths currently require static integers (thresholds and stateful indicator periods like ema / rsi / macd support sdv.param()).
 4. **Rolling Quantile**: Native GPU rolling_quantile is not yet implemented.
-5. **Triton Version**: Wide cross-sectional Gluon sorting currently requires Triton ≥ 3.6.
+5. **Triton version**  The older sorting fallback is experimental.
 
 <p align="center">
   <picture>

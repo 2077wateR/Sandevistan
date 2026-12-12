@@ -188,11 +188,13 @@ def _wide_masked_tile(
     combined = config.mode == "long_short"
     legs, out_groups = _leg_counts(config)
     q, k, pct = rank_parameters
+    # These compiler versions can spill registers in the 1024-column masked kernel.
+    block = 512 if triton.__version__.startswith(("3.4.", "3.5.", "3.7.")) else 1024
     _cuda._wide_masked_portfolio[(legs, state.shape[0])](
         ranks, counts, fwd_ret, mask, state, gross, turnover,
         state.shape[2], fwd_ret.shape[0], period, first_day, counts.shape[1], out_groups, state.shape[1],
         q, k, pct, int(config.return_mode == "rebalance"),
-        *fwd_ret.stride(), *mask.stride(), COMBINED=combined, BLOCK=1024,
+        *fwd_ret.stride(), *mask.stride(), COMBINED=combined, BLOCK=block,
         num_warps=8, enable_fp_fusion=False,
     )
 

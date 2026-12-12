@@ -692,7 +692,8 @@ def _grid_tensor_multiplier(plan, n, *, rank_ic, batched=True):
 def _rank_workspace_bytes(plan, n, rank_ic):
     if n > cross_triton._RANK_TILE_LIMIT.value:
         return 0
-    rank_stage = n >= cross_triton._RANK_RADIX_MIN_WIDTH and any(
+    needs_workspace = not cross_triton._HAS_GLUON_RANK or n >= cross_triton._RANK_RADIX_MIN_WIDTH
+    rank_stage = needs_workspace and any(
         isinstance(stage, StandaloneStage) and stage.op == "cs_rank" for stage in plan.stages
     )
     wide_spearman = rank_ic and n > grid_eval._PAIR_RANK_TILE_LIMIT
