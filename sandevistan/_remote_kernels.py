@@ -1,0 +1,121 @@
+"""Standalone Triton operations used in place of host-side tensor sorts."""
+
+import triton
+import triton.language as tl
+
+from .epilogue import _finish
+from .eval import _scan_max, _scan_min
+
+
+@triton.jit
+def _ordered(values, valid, col, DESCENDING: tl.constexpr):
+    # Sort a signed numeric key, then the original column for stable ties.
+    # Canonicalize both signed zeros. The last key belongs to excluded assets.
+    bits = values.to(tl.int32, bitcast=True)
+    bits = tl.where(values == 0, 0, bits)
+    key = bits ^ ((bits >> 31) & 0x7fffffff)
+    if DESCENDING:
+        key = -key
+    key = tl.where(valid, key, 0x7fffffff)
+    packed = (key.to(tl.int64) << 16) | col.to(tl.int64)
+    ordered = tl.sort(packed)
+    return (ordered >> 16).to(tl.int32), (ordered & 0xffff).to(tl.int32)
+
+
+@triton.jit
+def _average(keys, col, BLOCK: tl.constexpr):
+    prev = tl.gather(keys, tl.maximum(col - 1, 0), axis=0)
+    following = tl.gather(keys, tl.minimum(col + 1, BLOCK - 1), axis=0)
+    left = tl.associative_scan(tl.where(keys != prev, col, 0), 0, _scan_max)
+    right = tl.associative_scan(tl.where(keys != following, col, BLOCK - 1), 0, _scan_min, reverse=True)
+    return (left + right).to(tl.float32) * 0.5 + 1.0
+
+
+@triton.jit
+def _rank(source, paired, out, T: tl.int64, N: tl.int64, scale: tl.float64, bias: tl.float64, flags: tl.int32,
+          BLOCK: tl.constexpr, AVERAGE: tl.constexpr, PAIR: tl.constexpr, RETURNS: tl.constexpr):
+    row = tl.program_id(0).to(tl.int64)
+    col = tl.arange(0, BLOCK)
+    daily = (row % T) * N + col
+    entire = row * N + col
+    x = tl.load(source + (daily if RETURNS else entire), col < N, other=float("nan"))
+    valid = tl.abs(x) < float("inf") if AVERAGE else x == x
+    if PAIR:
+        y = tl.load(paired + (entire if RETURNS else daily), col < N, other=float("nan"))
+        valid = valid & (tl.abs(y) < float("inf"))
+    keys, original = _ordered(x, valid, col, False)
+    count = tl.sum(valid.to(tl.int32), 0)
+    if AVERAGE:
+        rank = _average(keys, col, BLOCK)
+    else:
+        rank = (col + 1).to(tl.float32)
+    if not PAIR:
+        rank = tl.div_rn(rank, tl.maximum(count, 1).to(tl.float32))
+    value = tl.where(col < count, rank, float("nan"))
+    tl.store(out + row * N + original, _finish(value, scale, bias, flags), original < N)
+
+
+@triton.jit
+def _targets(factor, mask, indices, ranks, counts, T: tl.int64, N: tl.int64, start: tl.int64,
+             period: tl.int64, rows: tl.int64, BLOCK: tl.constexpr, MASKED: tl.constexpr, TOP: tl.constexpr):
+    row = tl.program_id(0).to(tl.int64)
+    col = tl.arange(0, BLOCK)
+    day = (row % rows) * period + start
+    x = tl.load(factor + ((row // rows) * T + day) * N + col, col < N, other=float("nan"))
+    valid = tl.abs(x) < float("inf")
+    if MASKED:
+        valid = valid & (tl.load(mask + day * N + col, col < N, other=0) != 0)
+    _, original = _ordered(x, valid, col, TOP)
+    count = tl.sum(valid.to(tl.int32), 0)
+    tl.store(counts + row, count)
+    if not MASKED:
+        tl.store(indices + row * N + col, original, col < N)
+    tl.store(ranks + row * N + original, tl.where(col < count, col, -1), original < N)
+
+
+@triton.jit
+def _shift(source, target, T: tl.int64, N: tl.int64, lag: tl.int64, BLOCK: tl.constexpr):
+    row = tl.program_id(1).to(tl.int64)
+    col = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+    offset = row * T * N + col
+    value = tl.load(source + offset - lag * N, (col >= lag * N) & (col < T * N), other=float("nan"))
+    tl.store(target + offset, value, col < T * N)
+
+
+@triton.jit
+def _ic_summary(daily, bounds, output, T: tl.int64, windows: tl.int64, BLOCK: tl.constexpr):
+    """Match eval._summarize_block with two FP64 passes over each time window."""
+    window = tl.program_id(0).to(tl.int64)
+    combo = tl.program_id(1).to(tl.int64)
+    start = tl.load(bounds + 2 * window)
+    end = tl.load(bounds + 2 * window + 1)
+    rows = daily + combo * T
+    lanes = tl.arange(0, BLOCK).to(tl.int64)
+    counts = tl.zeros((BLOCK,), tl.int64)
+    wins = tl.zeros((BLOCK,), tl.int64)
+    sums = tl.zeros((BLOCK,), tl.float64)
+    for begin in range(start, end, BLOCK):
+        idx = begin + lanes
+        value = tl.load(rows + idx, idx < end, other=float("nan")).to(tl.float64)
+        valid = tl.abs(value) < float("inf")
+        sums += tl.where(valid, value, 0.)
+        counts += valid.to(tl.int64)
+        wins += (value > 0.).to(tl.int64)
+    count = tl.sum(counts, 0)
+    mean = tl.sum(sums, 0) / tl.maximum(count, 1).to(tl.float64)
+    squares = tl.zeros((BLOCK,), tl.float64)
+    for begin in range(start, end, BLOCK):
+        idx = begin + lanes
+        value = tl.load(rows + idx, idx < end, other=float("nan")).to(tl.float64)
+        diff = tl.where(tl.abs(value) < float("inf"), value - mean, 0.)
+        squares += diff * diff
+    std = tl.sqrt(tl.sum(squares, 0) / tl.maximum(count - 1, 1).to(tl.float64))
+    ratio = mean / tl.where(std > 0., std, float("nan"))
+    win_rate = tl.div_rn(tl.sum(wins, 0).to(tl.float32), tl.maximum(count, 1).to(tl.float32))
+    result = output + (combo * windows + window) * 5
+    tl.store(result, tl.where(count > 0, mean, float("nan")).to(tl.float32))
+    tl.store(result + 1, tl.where(count > 1, std, float("nan")).to(tl.float32))
+    tl.store(result + 2, ratio.to(tl.float32))
+    tl.store(result + 3, tl.where(count > 0, win_rate, float("nan")))
+    # Keep long-history counts exact even beyond the integer range of FP32.
+    tl.store(result + 4, count.to(tl.float64))

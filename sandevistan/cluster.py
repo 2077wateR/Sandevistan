@@ -1,4 +1,4 @@
-"""Parameter sweeps across independent CUDA workers in a Ray cluster."""
+"""Parameter sweeps across independent CUDA workers via Ray or an explicit SSH host."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from ._cluster_schedule import earliest_worker, factor_groups, guided_size, upda
 from ._device_model import MIB, device_profile
 from ._grid_report import FIELD_LABELS, FULL_FIELDS, GridReport, field_tensor, primary_fields
 from ._labels import ReturnLabel, label_of
+from ._remote_cuda import RemoteGPU
 from ._slices import _resolve_slices
 from .backtest import PortfolioConfig
 from .easy import MarketData, _infer_annual_periods
@@ -910,14 +911,56 @@ def _run_factor_workers(ray, workers, ready, total, sink, reuse):
     return finishes
 
 
-def _run_cluster(builders, axes, names, metadata_values, data_source, *, load_kwargs, metrics, warmup_bars, slices,
-                 micro_batch_size, num_gpus, vram_safety_margin_mb, out_memmap_path, gs_kwargs, factor_mode,
-                 placement, shared_dir, worker_memory_fractions, scheduling, summary_fields):
+def _ray_workers(cleanup, manifest, panels, private_folder, placement, fractions, builders, kwargs,
+                 options, maxima, total, requested, margin, factor_mode):
+    """Acquire actors under the caller's cleanup stack, including partial startup failures."""
     try:
         import ray
         from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
     except ImportError as exc:
         raise ImportError("Cluster execution requires Ray. Install sandevistan[cluster].") from exc
+
+    payload = _compact_pickle(ray, builders, kwargs)
+    num_gpus = len(fractions)
+    if not ray.is_initialized():
+        ray.init(include_dashboard=False)
+        cleanup.callback(ray.shutdown)
+    node_id = ray.get_runtime_context().get_node_id()
+    nodes = [node for node in ray.nodes() if node["Alive"]]
+    local_gpus = next(node["Resources"].get("GPU", 0) for node in nodes if node["NodeID"] == node_id)
+    cluster_gpus = sum(node["Resources"].get("GPU", 0) for node in nodes)
+    local = placement == "local" or local_gpus >= num_gpus
+    available = local_gpus if local else cluster_gpus
+    if available < num_gpus:
+        scope = "local Ray node" if local else "Ray cluster"
+        raise ValueError(f"Requested {num_gpus} GPU(s), but the {scope} has {available:g}")
+    if not local and private_folder is not None and any(
+        panel is not None and Path(panel.path).is_relative_to(private_folder) for panel in panels
+    ):
+        raise ValueError("Cross-node panels must be shared .npy files or use a shared_dir")
+    actor = ray.remote(num_gpus=1)(GPUGridActor)
+    if local:
+        actor = actor.options(scheduling_strategy=NodeAffinitySchedulingStrategy(node_id, soft=False))
+    workers = []
+    for fraction in fractions:
+        worker = actor.remote(
+            manifest, payload, options, maxima, total, requested, margin,
+            factor_mode=factor_mode, memory_fraction=float(fraction),
+        )
+        cleanup.callback(ray.kill, worker)
+        workers.append(worker)
+    ready = ray.get([worker.ready.remote() for worker in workers])
+    return ray, workers, ready
+
+
+def _run_cluster(builders, axes, names, metadata_values, data_source, *, load_kwargs, metrics, warmup_bars, slices,
+                 micro_batch_size, num_gpus, vram_safety_margin_mb, out_memmap_path, gs_kwargs, factor_mode,
+                 placement, shared_dir, worker_memory_fractions, scheduling, summary_fields, remote_gpu=None):
+    if remote_gpu is not None:
+        if not isinstance(remote_gpu, RemoteGPU):
+            raise TypeError("remote_gpu must be a RemoteGPU")
+        if factor_mode or num_gpus != 2 or placement != "auto" or worker_memory_fractions is not None:
+            raise ValueError("RemoteGPU uses one local and one remote GPU without Ray placement or allocator fractions")
 
     started = time.perf_counter()
     num_gpus = _positive_int(num_gpus, "num_gpus")
@@ -946,14 +989,10 @@ def _run_cluster(builders, axes, names, metadata_values, data_source, *, load_kw
     override_mask = gs_kwargs.pop("tradable_mask", None)
     if "aligned_params" in gs_kwargs:
         raise TypeError("Cluster parameter chunks always use aligned_params internally")
-    payload = _compact_pickle(ray, builders, gs_kwargs)
     shape = tuple(len(axis) for axis in metadata_values)
     total = math.prod(shape)
     if total > np.iinfo(np.int64).max:
         raise OverflowError("The parameter grid exceeds the int64 indexing limit")
-    maxima = {} if factor_mode else {name: axis.max().item() for name, axis in zip(names, axes, strict=True)}
-    owns_ray = not ray.is_initialized()
-    workers = []
     with TemporaryDirectory(prefix="sdv-cluster-", dir=shared_dir) as folder, ExitStack() as cleanup:
         manifest = _source_manifest(data_source, load_kwargs, Path(folder), override_mask)
         windows = _resolve_slices(
@@ -980,45 +1019,34 @@ def _run_cluster(builders, axes, names, metadata_values, data_source, *, load_kw
                     raise ValueError(".fields.npy must differ from out_memmap_path")
                 if output_path.is_dir():
                     raise IsADirectoryError(output_path)
-        try:
-            if owns_ray:
-                ray.init(include_dashboard=False)
-            node_id = ray.get_runtime_context().get_node_id()
-            nodes = [node for node in ray.nodes() if node["Alive"]]
-            local_gpus = next(node["Resources"].get("GPU", 0) for node in nodes if node["NodeID"] == node_id)
-            cluster_gpus = sum(node["Resources"].get("GPU", 0) for node in nodes)
-            local = placement == "local" or local_gpus >= num_gpus
-            available = local_gpus if local else cluster_gpus
-            if available < num_gpus:
-                scope = "local Ray node" if local else "Ray cluster"
-                raise ValueError(f"Requested {num_gpus} GPU(s), but the {scope} has {available:g}")
-            if not local and shared_dir is None and any(
-                panel is not None and Path(panel.path).is_relative_to(folder) for panel in panels
-            ):
-                raise ValueError("Cross-node panels must be shared .npy files or use a shared_dir")
-            actor = ray.remote(num_gpus=1)(GPUGridActor)
-            if local:
-                actor = actor.options(scheduling_strategy=NodeAffinitySchedulingStrategy(node_id, soft=False))
-            for fraction in fractions:
-                workers.append(actor.remote(
-                    manifest, payload, (metrics, windows, warmup_bars, transport_fields), maxima, total, requested, margin,
-                    factor_mode=factor_mode, memory_fraction=float(fraction),
-                ))
-            ready = ray.get([worker.ready.remote() for worker in workers])
-            summary, summary_staging = _allocate_summary(result_path, (*shape, len(windows), len(metrics)), cleanup)
-            share_summary = compact or (result_path is None and legacy_fields == field_names)
-            if share_summary:
-                field_summary, fields_staging = summary, None
-            else:
-                field_summary, fields_staging = _allocate_summary(
-                    fields_path, (*shape, len(windows), len(field_names)), cleanup,
-                )
-            summary_rows = summary.reshape(total, len(windows), len(metrics))
-            field_rows = summary_rows if share_summary else field_summary.reshape(total, len(windows), len(field_names))
-            sink = _ClusterOutput(summary_rows, field_rows,
-                                  tuple(transport_fields.index(name) for name in legacy_fields),
-                                  tuple(transport_fields.index(name) for name in field_names),
-                                  (len(windows), len(transport_fields)))
+        summary, summary_staging = _allocate_summary(result_path, (*shape, len(windows), len(metrics)), cleanup)
+        share_summary = compact or (result_path is None and legacy_fields == field_names)
+        if share_summary:
+            field_summary, fields_staging = summary, None
+        else:
+            field_summary, fields_staging = _allocate_summary(
+                fields_path, (*shape, len(windows), len(field_names)), cleanup,
+            )
+        summary_rows = summary.reshape(total, len(windows), len(metrics))
+        field_rows = summary_rows if share_summary else field_summary.reshape(total, len(windows), len(field_names))
+        sink = _ClusterOutput(summary_rows, field_rows,
+                              tuple(transport_fields.index(name) for name in legacy_fields),
+                              tuple(transport_fields.index(name) for name in field_names),
+                              (len(windows), len(transport_fields)))
+        if remote_gpu is not None:
+            from ._remote_grid import run_grid
+
+            stats, finishes, dispatch_elapsed = run_grid(
+                remote_gpu, builders, axes, names, manifest, metrics, windows, transport_fields, warmup_bars,
+                requested, margin, scheduling, gs_kwargs, sink,
+            )
+        else:
+            maxima = {} if factor_mode else {name: axis.max().item() for name, axis in zip(names, axes, strict=True)}
+            ray, workers, ready = _ray_workers(
+                cleanup, manifest, panels, folder if shared_dir is None else None, placement, fractions,
+                builders, gs_kwargs, (metrics, windows, warmup_bars, transport_fields),
+                maxima, total, requested, margin, factor_mode,
+            )
             dispatch_start = time.perf_counter()
             if factor_mode:
                 finishes = _run_factor_workers(ray, workers, ready, total, sink,
@@ -1027,22 +1055,17 @@ def _run_cluster(builders, axes, names, metadata_values, data_source, *, load_kw
                 finishes = _run_grid_workers(ray, workers, ready, total, axes, names, sink, scheduling)
             dispatch_elapsed = time.perf_counter() - dispatch_start
             stats = ray.get([worker.get_stats.remote() for worker in workers])
-            earliest = min(finish for finish in finishes if finish is not None)
-            for worker, finish in zip(stats, finishes, strict=True):
-                worker["work_share_pct"] = 100 * worker["combos_done"] / total
-                worker["finish_offset_sec"] = None if finish is None else finish - earliest
-            if summary_staging is not None:
-                summary.flush()
-                if fields_staging is not None:
-                    field_summary.flush()
-                # Release every mapping before renaming, including on Windows.
-                del sink, summary_rows, field_rows, summary, field_summary
-                summary, field_summary = _publish_summaries(summary_staging, result_path, fields_staging, fields_path)
-        finally:
-            for worker in workers:
-                ray.kill(worker)
-            if owns_ray and ray.is_initialized():
-                ray.shutdown()
+        earliest = min(finish for finish in finishes if finish is not None)
+        for worker, finish in zip(stats, finishes, strict=True):
+            worker["work_share_pct"] = 100 * worker["combos_done"] / total
+            worker["finish_offset_sec"] = None if finish is None else finish - earliest
+        if summary_staging is not None:
+            summary.flush()
+            if fields_staging is not None:
+                field_summary.flush()
+            # Release every mapping before renaming, including on Windows.
+            del sink, summary_rows, field_rows, summary, field_summary
+            summary, field_summary = _publish_summaries(summary_staging, result_path, fields_staging, fields_path)
     elapsed = time.perf_counter() - started
     return ClusterGridResult(summary, names, metadata_values, elapsed, total, total / elapsed,
                              stats, tuple(windows), metrics, dispatch_elapsed, field_names, field_summary)
@@ -1061,6 +1084,7 @@ def cluster_grid_search(
     summary_fields: Literal["full", "compact"] | Sequence[str] = "full",
     micro_batch_size: int | None = None,
     num_gpus: int = 2,
+    remote_gpu: RemoteGPU | None = None,
     vram_safety_margin_mb: int | None = None,
     placement: str = "auto",
     shared_dir: str | os.PathLike | None = None,
@@ -1077,9 +1101,17 @@ def cluster_grid_search(
     `codes`, and `annual_periods`. Panels may be CPU arrays or .npy paths.
     Signed int32 and int64 inputs retain their dtype for uses such as group labels.
     Automatic placement can span Ray nodes when the local node lacks GPUs.
-    All workers need access to the same panel paths. Use a shared directory for
+    Ray workers need access to the same panel paths. Use a shared directory for
     temporary panels created from host arrays. Worker memory fractions set
     process-local PyTorch allocator limits. Use static scheduling for comparison.
+
+    Pass remote_gpu=RemoteGPU("user@host") to split the grid over the
+    controller GPU and a trusted Linux host with an NVIDIA driver. This mode
+    uses OpenSSH and an ephemeral native CUDA worker. No remote Python, Ray or
+    shared filesystem is required. The controller uploads compiled kernels,
+    input panels and labels, and receives IC summaries or series of per-bar
+    metrics for short histories and portfolios. Requires at least
+    two parameter combinations. Unsupported stages raise before connecting.
 
     The summary uses input axis order, then slice order, then metric order.
     IC columns hold mean IC and portfolio columns hold Sharpe. The output
@@ -1112,7 +1144,7 @@ def cluster_grid_search(
                         vram_safety_margin_mb=vram_safety_margin_mb, out_memmap_path=out_memmap_path,
                         gs_kwargs=gs_kwargs, factor_mode=False, scheduling=scheduling, placement=placement,
                         shared_dir=shared_dir, worker_memory_fractions=worker_memory_fractions,
-                        summary_fields=summary_fields)
+                        summary_fields=summary_fields, remote_gpu=remote_gpu)
 
 
 def cluster_eval_factors(
