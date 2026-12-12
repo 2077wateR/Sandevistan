@@ -25,6 +25,8 @@
 
 <br />
 
+**[▶ 48 秒宣传片预览](https://github.com/2077wateR/Sandevistan/blob/media/README.md)** · [下载有声版 MP4（1080p60，46 MB）](https://github.com/2077wateR/Sandevistan/raw/refs/heads/media/Sandevistan.mp4)
+
 **[义体特性](#why)** &nbsp;·&nbsp; **[系统架构](#architecture)** &nbsp;·&nbsp; **[安装](#install)** &nbsp;·&nbsp; **[自有数据上手](#quickstart)** &nbsp;·&nbsp; **[API 与默认参数](#api-reference)** &nbsp;·&nbsp; **[反馈与优化](#community)** &nbsp;·&nbsp; **[双卡实测数据](#benchmarks)**
 
 </div>

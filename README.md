@@ -25,6 +25,8 @@
 
 <br />
 
+**[▶ 48-second trailer preview](https://github.com/2077wateR/Sandevistan/blob/media/README.md)** · [Download the film with sound (MP4, 1080p60, 46 MB)](https://github.com/2077wateR/Sandevistan/raw/refs/heads/media/Sandevistan.mp4)
+
 **[Cyberware](#why)** &nbsp;·&nbsp; **[Architecture](#architecture)** &nbsp;·&nbsp; **[Install](#install)** &nbsp;·&nbsp; **[Your Data](#quickstart)** &nbsp;·&nbsp; **[API & Defaults](#api-reference)** &nbsp;·&nbsp; **[Feedback](#community)** &nbsp;·&nbsp; **[Telemetry](#benchmarks)**
 
 </div>
