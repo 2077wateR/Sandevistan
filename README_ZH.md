@@ -95,6 +95,8 @@
 > **如何选择 Triton 版本？**
 > 请使用 PyTorch 在 Linux x86-64 上指定的 Triton 版本。Triton 3.4 和 3.5 上使用实验性排序回退，绕过 Gluon 的基数与双调排序，可能增加显存用量和耗时。
 
+[查看可用的 PyTorch 和 Triton 配对](./docs/compatibility.md)。如果远端只有 NVIDIA 驱动，可用 [RemoteGPU](./docs/remote-grid.md) 把参数网格分给本机和远端各一张卡。
+
 ```bash
 git clone https://github.com/2077wateR/Sandevistan.git
 cd Sandevistan
@@ -270,9 +272,10 @@ cluster_zoo = sdv.cluster_eval_factors(
 | **code_col** | "code" | 标的代码列名；单标的 CSV 缺此列时自动用文件名作为代码 |
 | **column_map** | None | 源列名 → 标准名映射字典，如 {"ts": "date", "vol": "volume"}；为 None 时自动兼容 vol |
 | **freq** | None | 目标降频周期，如 "5m" / "15m" / "60m" / "1d"；None 保留原始频率 |
-| **session** | "calendar" | 降频分箱模式：**calendar**（自然时间分箱）或 **cn_a**（A 股上午/下午交易时段精确分箱） |
+| **session** | "calendar" | 自然时间分箱。cn_a 使用上海本地时间，日内保留 09:25–11:30 和 13:00–15:00，开盘集合竞价归入首桶 |
 | **agg_map** | None | 降频自定义聚合规则，可选 first / max / min / last / sum / mean |
-| **start_date / end_date** | None | 闭区间起止日期字符串（如 "2023-01-01"），支持文件级日期剪枝 |
+| **start_date / end_date** | None | 按记录时间过滤，包含起止日的全部记录 |
+| **date_partitioned** | False | 仅在文件严格按日分区时启用文件名剪枝 |
 | **fwd_horizon** | 1 | 未来收益标签跨度（Bar 数） |
 | **price_mode** | "close_to_close" | 收益口径：**close_to_close**（收盘到收盘）或 **next_open_to_open**（次日开盘到开盘） |
 | **cache_dir** | ".sdv_cache" | mmap 缓存目录（命中时零 polars 秒开）；设为 None 关闭缓存 |
@@ -289,6 +292,8 @@ cluster_zoo = sdv.cluster_eval_factors(
 | **signal** | *(必填)* | 惰性 Expr、CUDA Tensor 或 NumPy 数组，形状 [T, N] |
 | **data** | *(必填)* | sdv.load() 返回的 MarketData |
 | **start / end** | None | 回测起止日期；start 为 None 时自动按 lookback 跳过预热期并从首个有效截面开仓 |
+| **end_mode** | "settled" | 屏蔽截止日后结算的收益。设为 "signal" 保留按信号日归属的标签 |
+| **return_mode** | "daily" | 逐行计收益。多期标签要求 "rebalance" 且 rebalance_every 等于 fwd_horizon |
 | **mode** | "top_k" | 组合构建模式：<br>• **top_k**：等权做多得分最高的前 top_k 只（或前 top_pct 比例）<br>• **quantiles**：等分 quantiles 组并额外输出多空对冲 Q_top − Q_01<br>• **long_short**：按 quantiles 仅输出多空组合 |
 | **top_k** | 30 | top_k 模式下的持股数量（传入 top_pct 时会被替代） |
 | **top_pct** | None | top_k 模式下的头部选股比例，范围 (0, 1]（如 0.1 表示前 10%） |
@@ -322,10 +327,12 @@ cluster_zoo = sdv.cluster_eval_factors(
 | :--- | :--- | :--- |
 | **sdv.compute** | (exprs, *, config=None, use_cuda_graph=None) | 编译并计算单个或多个表达式，返回 float32 CUDA Tensor；use_cuda_graph=True 开启静态形状 Graph 回放 |
 | **sdv.CompileConfig** | compute_dtype="float64", block_n=128, pointwise_block=1024, fuse_epilogues=True, fuse_online_ic="auto", use_cuda_graph=False, locality_first=True, reuse_param_subgraphs=True | 精细控制融合精度、在线 IC 触发策略、局部性显存调度与参数子图复用；大规模探索推荐 float32 |
-| **sdv.grid_search** | (expr, params, forward_returns, *, metrics=("ic",), slices=None, param_chunk_size="auto", config=None, warmup_bars=None, fuse_online_ic=None, portfolio_config=None, tradable_mask=None) | metrics 支持任意组合：ic / rank_ic / portfolio / long_short / top_k；auto 分块根据空闲显存与 SM 数自动决策，纯 Pearson IC 压力下自动启用在线融合避免 OOM |
-| **sdv.eval_factors** | (factors, forward_returns, *, data=None, metrics=("ic", "rank_ic"), slices=None, warmup_bars=None, config=None, portfolio_config=None, tradable_mask=None, reuse_factor_stages="auto", cache_vram_mb=None) | 批量评估命名因子字典；reuse_factor_stages="auto" 自动开启跨因子公共阶段 CSE 与共享收益排序 |
+| **sdv.grid_search** | (expr, params, forward_returns, *, metrics=("ic",), slices=None, param_chunk_size="auto", config=None, warmup_bars=None, fuse_online_ic=None, portfolio_config=None, tradable_mask=None, aligned_params=False, dates=None) | metrics 支持任意组合：ic / rank_ic / portfolio / long_short / top_k；auto 分块根据空闲显存与 SM 数自动决策，纯 Pearson IC 压力下自动启用在线融合避免 OOM |
+| **sdv.eval_factors** | (factors, forward_returns, *, data=None, metrics=("ic", "rank_ic"), slices=None, dates=None, warmup_bars=None, config=None, portfolio_config=None, tradable_mask=None, reuse_factor_stages="auto", cache_vram_mb=None, vram_safety_margin_mb=None) | 批量评估命名因子字典；reuse_factor_stages="auto" 自动开启跨因子公共阶段 CSE 与共享收益排序 |
 | **sdv.cs_ic** | (x, fwd_ret, method="spearman") | 独立计算逐截面 IC；method 可选 **spearman**（默认）或 **pearson** |
-| **sdv.combine_factors** | (factors, fwd_ret=None, *, method="icir", win=60, lag=1, shrinkage=0.1, min_periods=None) | 多因子合成，严格滞后防未来函数；method 支持 **equal**（等权）、**ic**（滚动 IC）、**icir**（默认）、**max_icir**（带收缩协方差最优 ICIR 权重） |
+| **sdv.combine_factors** | (factors, fwd_ret=None, *, method="icir", win=60, lag=None, shrinkage=0.1, min_periods=None) | 多因子合成，严格滞后防未来函数；method 支持 **equal**（等权）、**ic**（滚动 IC）、**icir**（默认）、**max_icir**（带收缩协方差最优 ICIR 权重） |
+
+直接传入 load 返回的 data.fwd_ret 时，IC 权重默认滞后 h 行，次开盘标签滞后 h + 1 行。外部或变换后的张量可能没有标签信息，请显式传入安全的 lag。等权合成不读取标签。
 
 ---
 
@@ -336,6 +343,7 @@ cluster_zoo = sdv.cluster_eval_factors(
 | **data_source** | *(必填)* | CSV / Parquet 文件或目录路径（配合 load_kwargs），或内存面板字典 |
 | **load_kwargs** | None | 透传给 sdv.load 的参数字典（如 {"freq": "1d", "start_date": "2020-01-01"}） |
 | **num_gpus** | 2 | 参与计算的 GPU 数量（Ray 自动为每张卡起独立 Actor 与编译缓存，无需 NVLink） |
+| **remote_gpu** | None | 仅参数网格可用。传入 [RemoteGPU("user@host")](./docs/remote-grid.md) 可使用一张本机卡和一张远端卡，省去两端的 Ray 依赖 |
 | **metrics** | ("ic",) | 与 grid_search 一致（ic / rank_ic / portfolio / long_short / top_k） |
 | **micro_batch_size** | None | 单次派发微批大小；None 时按各卡显存与算力自动决策 |
 | **scheduling** | "guided" | 仅 cluster_grid_search：**guided**（WGSS 动态引导派块，消除快慢卡/异构显存木桶效应）或 **static** |

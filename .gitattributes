@@ -1,0 +1,6 @@
+/tests export-ignore
+/examples export-ignore
+/benchmarks export-ignore
+/data export-ignore
+/cache export-ignore
+/artifacts export-ignore

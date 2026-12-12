@@ -95,6 +95,8 @@ From your local CSV / Parquet market files, through lazy expression compilation 
 > **Which Triton version should I use?**
 > Use the Triton version required by PyTorch on Linux x86-64. On Triton 3.4 and 3.5 an experimental fallback bypasses Gluon radix and bitonic sorting and may cost extra memory and time.
 
+See the [PyTorch and Triton pairings](./docs/compatibility.md). Use [RemoteGPU](./docs/remote-grid.md) to split a grid between a local GPU and an SSH host with an NVIDIA driver.
+
 ```bash
 git clone https://github.com/2077wateR/Sandevistan.git
 cd Sandevistan
@@ -270,9 +272,10 @@ Returns a **MarketData** object exposing data.dates, data.codes, data.close (or 
 | **code_col** | "code" | Asset identifier column; single-asset CSVs missing this column fall back to filename stem |
 | **column_map** | None | Source-to-target rename dict, e.g. {"ts": "date", "vol": "volume"}; auto-maps vol when None |
 | **freq** | None | Target resample frequency such as "5m", "15m", "60m", "1d"; None keeps native bars |
-| **session** | "calendar" | Resampling bucket mode: **calendar** (epoch-aligned bins) or **cn_a** (China A-share morning/afternoon schedule) |
+| **session** | "calendar" | Calendar bins by default. Intraday cn_a uses Shanghai time, keeps 09:25–11:30 and 13:00–15:00, and assigns the opening auction to the first bin |
 | **agg_map** | None | Custom per-field aggregations: first / max / min / last / sum / mean |
-| **start_date / end_date** | None | Inclusive date bounds (e.g. "2023-01-01"), with file-level pruning |
+| **start_date / end_date** | None | Filter by row timestamps, including both dates |
+| **date_partitioned** | False | Skip files by date only for guaranteed daily partitions |
 | **fwd_horizon** | 1 | Forward return label horizon in bars |
 | **price_mode** | "close_to_close" | Label formula: **close_to_close** or **next_open_to_open** |
 | **cache_dir** | ".sdv_cache" | mmap cache directory (cache hits skip Polars entirely); set None to disable caching |
@@ -289,6 +292,8 @@ Returns a **MarketData** object exposing data.dates, data.codes, data.close (or 
 | **signal** | *(required)* | Lazy Expr, CUDA Tensor, or NumPy array of shape [T, N] |
 | **data** | *(required)* | MarketData returned by sdv.load() |
 | **start / end** | None | Backtest date bounds; start=None automatically skips expression lookback to the first finite score row |
+| **end_mode** | "settled" | Mask returns settling after end. Set "signal" to retain labels by signal date |
+| **return_mode** | "daily" | Multi-bar labels require "rebalance" and rebalance_every equal to fwd_horizon |
 | **mode** | "top_k" | Portfolio construction mode:<br>• **top_k**: equal-weight long top top_k (or top top_pct fraction) names<br>• **quantiles**: quantiles long-only buckets plus long-short spread Q_top − Q_01<br>• **long_short**: returns only the top-minus-bottom portfolio |
 | **top_k** | 30 | Fixed holding count in top_k mode (overridden if top_pct is supplied) |
 | **top_pct** | None | Top fraction in (0, 1] for top_k mode (e.g. 0.1 for top 10%) |
@@ -322,10 +327,12 @@ Returns a **MarketData** object exposing data.dates, data.codes, data.close (or 
 | :--- | :--- | :--- |
 | **sdv.compute** | (exprs, *, config=None, use_cuda_graph=None) | Compiles and evaluates one or more expressions into float32 CUDA tensors; set use_cuda_graph=True for static-shape Graph replay |
 | **sdv.CompileConfig** | compute_dtype="float64", block_n=128, pointwise_block=1024, fuse_epilogues=True, fuse_online_ic="auto", use_cuda_graph=False, locality_first=True, reuse_param_subgraphs=True | Controls fusion precision, online IC routing, locality-first VRAM scheduling, and partial-param subgraph reuse; use float32 for large sweeps |
-| **sdv.grid_search** | (expr, params, forward_returns, *, metrics=("ic",), slices=None, param_chunk_size="auto", config=None, warmup_bars=None, fuse_online_ic=None, portfolio_config=None, tradable_mask=None) | metrics accepts any subset of ic / rank_ic / portfolio / long_short / top_k; auto chunking adapts to live VRAM & SM count and enables online IC fusion under memory pressure |
-| **sdv.eval_factors** | (factors, forward_returns, *, data=None, metrics=("ic", "rank_ic"), slices=None, warmup_bars=None, config=None, portfolio_config=None, tradable_mask=None, reuse_factor_stages="auto", cache_vram_mb=None) | Evaluates a named factor dictionary; reuse_factor_stages="auto" enables cross-factor Stage CSE & shared return pre-sorting |
+| **sdv.grid_search** | (expr, params, forward_returns, *, metrics=("ic",), slices=None, param_chunk_size="auto", config=None, warmup_bars=None, fuse_online_ic=None, portfolio_config=None, tradable_mask=None, aligned_params=False, dates=None) | metrics accepts any subset of ic / rank_ic / portfolio / long_short / top_k; auto chunking adapts to live VRAM & SM count and enables online IC fusion under memory pressure |
+| **sdv.eval_factors** | (factors, forward_returns, *, data=None, metrics=("ic", "rank_ic"), slices=None, dates=None, warmup_bars=None, config=None, portfolio_config=None, tradable_mask=None, reuse_factor_stages="auto", cache_vram_mb=None, vram_safety_margin_mb=None) | Evaluates a named factor dictionary; reuse_factor_stages="auto" enables cross-factor Stage CSE & shared return pre-sorting |
 | **sdv.cs_ic** | (x, fwd_ret, method="spearman") | Cross-sectional IC per bar; method is **spearman** (default) or **pearson** |
-| **sdv.combine_factors** | (factors, fwd_ret=None, *, method="icir", win=60, lag=1, shrinkage=0.1, min_periods=None) | Strictly lagged multi-factor combination; method supports **equal**, **ic**, **icir** (default), and **max_icir** (shrunk-covariance optimal ICIR weights) |
+| **sdv.combine_factors** | (factors, fwd_ret=None, *, method="icir", win=60, lag=None, shrinkage=0.1, min_periods=None) | Strictly lagged multi-factor combination; method supports **equal**, **ic**, **icir** (default), and **max_icir** (shrunk-covariance optimal ICIR weights) |
+
+With unmodified data.fwd_ret from load, IC weights lag by h bars for close-to-close or h + 1 for next-open labels. Supply a safe lag for external or transformed tensors. Equal weighting ignores labels.
 
 ---
 
@@ -336,6 +343,7 @@ Returns a **MarketData** object exposing data.dates, data.codes, data.close (or 
 | **data_source** | *(required)* | Path/directory of CSV or Parquet files (paired with load_kwargs), or an in-memory panel dict |
 | **load_kwargs** | None | Dict forwarded to sdv.load (e.g. {"freq": "1d", "start_date": "2020-01-01"}) |
 | **num_gpus** | 2 | Number of GPUs to utilize (Ray spawns one Actor per GPU with isolated Triton caches; no NVLink required) |
+| **remote_gpu** | None | Grid search only. Pass [RemoteGPU("user@host")](./docs/remote-grid.md) to use one local and one remote GPU without Ray |
 | **metrics** | ("ic",) | Same options as grid_search (ic / rank_ic / portfolio / long_short / top_k) |
 | **micro_batch_size** | None | Combos per dispatched chunk; None auto-tunes per GPU |
 | **scheduling** | "guided" | cluster_grid_search only: **guided** (WGSS dynamic chunking to eliminate straggler/heterogeneous bottlenecks) or **static** |

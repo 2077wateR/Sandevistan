@@ -1,11 +1,11 @@
 # Sandevistan 架构图 · Architecture atlas
 
-[English home](../README.md) · [中文首页](../README_ZH.md) · [API](api.md) · [Benchmarks / 实测](benchmarks.md)
+[中文首页](../README_ZH.md) · [English home](../README.md) · [API](api.md) · [Benchmarks / 实测](benchmarks.md)
 
-这些图对应 [v1.9 预览源码](https://github.com/2077wateR/Sandevistan/tree/1b90101b6357afa04da173f46db67461d40d889d)。五张图覆盖数据输入、编译和执行、Ray 双卡部署、参数网格流转及代码依赖。双卡拓扑画的是此次单节点实测环境，多节点运行需要各 Actor 访问同一套面板。
+[本机与远端 CUDA 网格](remote-grid.md)使用独立的 SSH 执行路径。以下五张图覆盖数据输入、编译和执行、Ray 双卡部署、参数网格流转及代码依赖。双卡拓扑画的是此次单节点实测环境，多节点运行需要各 Actor 访问同一套面板。
 
 <a id="architecture-en"></a>
-These diagrams describe the [v1.9 preview source](https://github.com/2077wateR/Sandevistan/tree/1b90101b6357afa04da173f46db67461d40d889d). The five views cover data inputs, compilation and execution, a single-node Ray deployment, the grid-search lifecycle, and module dependencies. A multi-node deployment needs paths accessible to every actor. The overview is available in both languages. The detailed diagrams retain the Chinese labels from the original atlas and have English captions below.
+The [SSH grid](remote-grid.md) uses a separate execution path. The five views cover data inputs, compilation and execution, a single-node Ray deployment, the grid-search lifecycle, and module dependencies. A multi-node deployment needs paths accessible to every actor. The overview is available in both languages. The detailed diagrams retain the Chinese labels from the original atlas and have English captions below.
 
 | 图 / View | 关注点 / Main question |
 | --- | --- |
@@ -41,7 +41,7 @@ These diagrams describe the [v1.9 preview source](https://github.com/2077wateR/S
 
 ![Grid search swimlane with Cartesian parameter axes, driver scheduling, actor micro-batches, and ordered summaries](assets/architecture-grid-search.svg)
 
-Driver 将参数轴映射为任务块，Actor 在本卡用微批计算，摘要按输入参数顺序归并。 / The driver maps parameter axes to chunks, actors evaluate micro-batches on their own GPUs, and the driver assembles summaries in the original axis order. [Scheduling](https://github.com/2077wateR/Sandevistan/blob/1b90101b6357afa04da173f46db67461d40d889d/sandevistan/_cluster_schedule.py) · [Dispatch and results](../sandevistan/cluster.py)
+Driver 将参数轴映射为任务块，Actor 在本卡用微批计算，摘要按输入参数顺序归并。 / The driver maps parameter axes to chunks, actors evaluate micro-batches on their own GPUs, and the driver assembles summaries in the original axis order. [Scheduling](../sandevistan/_cluster_schedule.py) · [Dispatch and results](../sandevistan/cluster.py)
 
 <a id="dependencies"></a>
 ## 模块依赖 · Module dependencies

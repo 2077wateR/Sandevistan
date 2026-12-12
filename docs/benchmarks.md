@@ -1,17 +1,17 @@
 # Sandevistan GPU 实测 · GPU benchmarks
 
-[English home](../README.md) · [中文首页](../README_ZH.md) · [Architecture / 架构](architecture.md)
+[中文首页](../README_ZH.md) · [English home](../README.md) · [Architecture / 架构](architecture.md)
 
 ## 最新双 RTX 3080 结果
 
-2026-12-09，[v1.9 预览源码](https://github.com/2077wateR/Sandevistan/tree/1b90101b6357afa04da173f46db67461d40d889d)的源文件清单 SHA-256 为 `d4acba8d42be72665b40b162cac6c3015a5b8a35c81f9a71ea72376098f4b2f0`。环境为 2 × GeForce RTX 3080 10 GiB（SM 8.6），NVIDIA 驱动 595.84，PyTorch 2.11.0+cu128，Triton 3.6.0，Ray 2.61.0。全量回归 **788 passed**，T2–T5 全尺寸场景 **12/12 PASS**。
+2026-12-09，v1.9 开发快照的源文件清单 SHA-256 为 `d4acba8d42be72665b40b162cac6c3015a5b8a35c81f9a71ea72376098f4b2f0`。环境为 2 × GeForce RTX 3080 10 GiB（SM 8.6），NVIDIA 驱动 595.84，PyTorch 2.11.0+cu128，Triton 3.6.0，Ray 2.61.0。全量回归 **788 passed**，T2–T5 全尺寸场景 **12/12 PASS**。
 
 T1 分别只启用一张卡，在空缓存下运行 `[256, 5,718]` 的排序、Spearman 和参数网格工作负载。两张卡的 rank 与 Spearman 均选择 radix，微校准调用为零，四个工作负载内核首次编译。**200 ms 门槛用于内核选择**。完整冷工作负载的时间见下表。
 
 <a id="benchmarks-en"></a>
 ## Latest dual RTX 3080 measurements
 
-On 2026-12-09, the [v1.9 preview source](https://github.com/2077wateR/Sandevistan/tree/1b90101b6357afa04da173f46db67461d40d889d) identified by the source-manifest SHA-256 above ran on 2 × GeForce RTX 3080 with 10 GiB each (SM 8.6), NVIDIA driver 595.84, PyTorch 2.11.0+cu128, Triton 3.6.0, and Ray 2.61.0. **788 regression tests** and **all 12 full-size T2–T5 cases** passed.
+On 2026-12-09, the v1.9 development snapshot identified by the source-manifest SHA-256 above ran on 2 × GeForce RTX 3080 with 10 GiB each (SM 8.6), NVIDIA driver 595.84, PyTorch 2.11.0+cu128, Triton 3.6.0, and Ray 2.61.0. **788 regression tests** and **all 12 full-size T2–T5 cases** passed.
 
 T1 ran on each card separately with empty caches, using shape `[256, 5,718]` for the rank, Spearman, and grid workloads. Both GPUs chose radix for rank and Spearman, called calibration zero times, and compiled four workload kernels on first use. The **200 ms gate applies to kernel selection**. Full cold-workload times are reported separately.
 
