@@ -12,11 +12,14 @@ import triton
 
 from . import _cuda_graph, cross_triton, ops_triton, rolling_triton
 from . import eval as grid_eval
+from ._grid_report import SingleDeviceGridReport
+from ._slices import _resolve_slices
 from .backtest import BacktestMetrics, BacktestResult, PortfolioConfig, _portfolio_result, _portfolio_series, _portfolio_workspace_bytes
 from .codegen import _get_kernel
 from .epilogue import IDENTITY_EPILOGUE
 from .eval import GridSearchResult, SliceMetrics, _daily_pearson, _daily_spearman, _prepare_return_order, _summarize
 from .ir import Expr, _PREPROCESS_OPS
+from ._device_model import MIB as _MIB, device_profile, memory_fraction, memory_headroom, wave_batch_size
 from ._launch import launch_warps, online_width
 from .lookback import _max_lookback, _read_periods
 from .ops_torch import STANDALONE_OPS
@@ -385,16 +388,7 @@ class _GridReuse:
 
     def _headroom(self, batch):
         margin, peak = self.memory_limits
-        free, total, reserved, allocated = _grid_memory(self.device)
-        effective_free = free + max(0, reserved - allocated)
-        if _a100_grid_profile(torch.cuda.get_device_properties(self.device), total):
-            if margin is None:
-                margin = _A100_VRAM_SAFETY_MARGIN_MB
-            if peak is None and total < 48 * 1024 * _MIB:
-                peak = _A100_VRAM_PEAK_MB
-        available = 55 * effective_free // 100 if margin is None else effective_free - margin * _MIB
-        if peak is not None:
-            available = min(available, peak * _MIB - allocated)
+        available = _device_room(self.device, _grid_memory(self.device), margin, peak)
         return available - self.workspace(batch)
 
     def chunk(self, start, stop):
@@ -598,11 +592,7 @@ def _online_ic_stage(plan, metrics):
     return None
 
 
-_MIB = 1024**2
-_A100_VRAM_SAFETY_MARGIN_MB = 4096
-_A100_VRAM_PEAK_MB = 34000
 _ONLINE_IC_MOMENTS = 6
-_ONLINE_IC_WORKSPACE_BYTES = 192 * _MIB
 
 
 def _run_online_ic(stage, config, prepared, params, start, stop, returns, out):
@@ -639,26 +629,6 @@ def compute_grid(expr, params, *, config=None) -> torch.Tensor:
     workspace = partial(_grid_reuse_workspace, plan, shape)
     reuse = _grid_reuse(plan, config, device, p, vectors, workspace=workspace)
     return _grid_chunk(plan, config, prepared, bindings, 0, p, reuse=reuse)
-
-
-def _validate_slices(slices, t):
-    if slices is None:
-        return {"all": (0, t)}
-    if not isinstance(slices, Mapping):
-        raise TypeError("slices must be a mapping from names to (start, end) pairs or slices")
-    checked = {}
-    for name, bounds in slices.items():
-        if isinstance(bounds, slice):
-            if bounds.step not in (None, 1):
-                raise ValueError(f"Invalid slice {name!r}: expected a unit step")
-            bounds = (0 if bounds.start is None else bounds.start, t if bounds.stop is None else bounds.stop)
-        if not isinstance(name, str) or not isinstance(bounds, (tuple, list)) or len(bounds) != 2:
-            raise ValueError("each slice must have a name and two integer boundaries")
-        start, end = bounds
-        if any(isinstance(v, bool) or not isinstance(v, int) for v in bounds) or not 0 <= start < end <= t:
-            raise ValueError(f"Invalid slice {name!r}: expected 0 <= start < end <= {t}")
-        checked[name] = (start, end)
-    return checked
 
 
 def _batch_stage_scratch(stage, n):
@@ -744,42 +714,41 @@ def _grid_reuse_workspace(plan, shape, batch, *, rank_ic=False, portfolio_config
     return max(portfolio_output_bytes, planes * t * n * 4 + extrema + portfolio_bytes + rank_workspace)
 
 
-def _a100_target(t, *, online, complex_workload):
-    min_b_sm = 128 if t >= 50_000 else 256
-    if online:
-        return 512
-    return max(min_b_sm, 128 if complex_workload else 256)
-
-
-def _sm_chunk(shape, block_n, num_sms):
-    return triton.cdiv(16 * num_sms, triton.cdiv(shape[1], block_n))
-
-
 def resolve_auto_chunk_size(shape, param_count, *, block_n, num_sms, free_cuda,
                             reserved=0, allocated=0, tensor_multiplier=1, fixed_bytes=0,
                             bytes_per_param=None, sm_arch=None, online=False, complex_workload=False,
-                            vram_safety_margin_mb=None, peak_vram_mb=None):
-    """Choose a chunk from a snapshot of memory and the device's SM count."""
+                            vram_safety_margin_mb=None, peak_vram_mb=None, total_cuda=None,
+                            blocks_per_sm=4, process_memory_fraction=1.0):
+    """Choose a chunk from a CUDA memory snapshot and an estimated CTA wave.
+
+    Callers supplying only free memory retain the original conservative
+    heuristic. The runtime supplies total memory for the proportional model.
+    """
     t, n = shape
     effective_free = free_cuda + max(0, reserved - allocated)
-    a100 = sm_arch == (8, 0)
-    if a100 and vram_safety_margin_mb is None:
-        vram_safety_margin_mb = _A100_VRAM_SAFETY_MARGIN_MB
-    # CUDA free memory already excludes resident inputs. Only add unused
-    # allocator blocks that PyTorch can reuse for this job.
-    available = (effective_free - vram_safety_margin_mb * _MIB if vram_safety_margin_mb is not None
-                 else 55 * effective_free // 100)
-    if peak_vram_mb is not None:
-        available = min(available, peak_vram_mb * _MIB - allocated)
+    peak = None if peak_vram_mb is None else int(peak_vram_mb * _MIB)
+    if total_cuda is None:
+        available = (55 * effective_free // 100 if vram_safety_margin_mb is None else
+                     effective_free - vram_safety_margin_mb * _MIB)
+        if peak is not None:
+            available = min(available, peak - allocated)
+    else:
+        available = memory_headroom((free_cuda, total_cuda, reserved, allocated),
+                                    margin_mb=vram_safety_margin_mb, peak_bytes=peak,
+                                    fraction=process_memory_fraction)
     budget = max(0, available - fixed_bytes)
     per_param = max(1, tensor_multiplier) * t * n * 4 if bytes_per_param is None else bytes_per_param
+    if online:
+        # Keep most headroom available beyond this chunk's moment buffers.
+        # A single parameter may need a larger share when the full time axis fits.
+        budget = min(budget, max(per_param, budget // 4))
     memory_chunk = budget // per_param
     if memory_chunk < 1:
         raise MemoryError(f"grid_search needs {per_param:,} bytes for one parameter, but the automatic chunk "
                           f"budget is {budget:,} bytes ({effective_free:,} effective free bytes)")
-    sm_chunk = (_a100_target(t, online=online, complex_workload=complex_workload)
-                if a100 else _sm_chunk(shape, block_n, num_sms))
-    return min(param_count, max(1, min(memory_chunk, sm_chunk)), 65535)
+    waves = 8 if online or complex_workload else 4
+    wave_chunk = wave_batch_size(n, block_n, num_sms, blocks_per_sm, waves)
+    return min(param_count, memory_chunk, wave_chunk, 65535)
 
 
 def _grid_memory(device):
@@ -787,10 +756,35 @@ def _grid_memory(device):
     return free, total, torch.cuda.memory_reserved(device), torch.cuda.memory_allocated(device)
 
 
-def _a100_grid_profile(props, total):
-    # The 40 GiB profile leaves room for its fixed safety margin. Smaller
-    # memory partitions retain the proportional single-device budget.
-    return (props.major, props.minor) == (8, 0) and total >= 32 * 1024 * _MIB
+def _device_room(device, memory, margin=None, peak=None):
+    return memory_headroom(memory, margin_mb=margin, peak_bytes=None if peak is None else int(peak * _MIB),
+                           fraction=memory_fraction(device))
+
+
+def _grid_resident_blocks(profile, plan, config, width, device, online):
+    stage = online or max((stage for stage in plan.stages if isinstance(stage, FusedStage)),
+                          key=lambda stage: stage.state_regs, default=None)
+    if stage is None:
+        return min(4, profile.resident_blocks(4, 48))
+    tile = width if stage.lowered.is_stateful or online is not None else config.pointwise_block
+    warps = launch_warps(device, tile, stage, online=online is not None)
+    lanes = warps * profile.warp_size
+    registers = 24 + (2 if config.compute_dtype == "float64" else 1) * (
+        4 + stage.state_regs * triton.cdiv(tile, lanes)
+    )
+    # Four resident CTAs are enough for this bandwidth target. Additional
+    # theoretical occupancy does not warrant materializing larger panels.
+    occupancy = profile.resident_blocks(warps, registers)
+    if online is not None and config.compute_dtype == "float64":
+        from ._autotune import cached_profile
+
+        launch = cached_profile(device).get("launch")
+        ratio = launch.get("fp64_fp32_ratio") if isinstance(launch, dict) else None
+        if isinstance(ratio, (float, int)) and 0 < ratio < 1 / 16:
+            # On devices with low FP64 issue rates, smaller online chunks
+            # avoid enlarging the FP64 reduction scratch for limited gain.
+            return max(1, min(2, occupancy))
+    return max(1, min(4, occupancy))
 
 
 def _online_bytes(shape, block_n):
@@ -798,21 +792,12 @@ def _online_bytes(shape, block_n):
     return t * triton.cdiv(n, block_n) * _ONLINE_IC_MOMENTS * 8
 
 
-def _cap_online_chunk(chunk, partial_bytes):
-    # Constrain per-launch scratch independently of available memory. Fall
-    # back to a single parameter if its full time axis alone exceeds the cap.
-    return min(chunk, max(1, _ONLINE_IC_WORKSPACE_BYTES // partial_bytes))
-
-
 def _auto_grid_chunk(plan, config, shape, device, p, returns, metrics, *, online, memory,
                      portfolio_config, mask, cluster=False, vram_safety_margin_mb=None, peak_vram_mb=None):
     t, n = shape
     rank_ic = "rank_ic" in metrics
-    props = torch.cuda.get_device_properties(device)
+    profile = device_profile(device)
     free, total, reserved, allocated = memory
-    a100 = _a100_grid_profile(props, total)
-    if a100 and peak_vram_mb is None and total < 48 * 1024 * _MIB:
-        peak_vram_mb = _A100_VRAM_PEAK_MB
     # Budget for storage created after preflight and shared by all chunks.
     fixed_bytes = sum(4 * x.numel() for x in plan.inputs.values()
                       if x.dtype != torch.float32 or not x.is_contiguous())
@@ -825,8 +810,7 @@ def _auto_grid_chunk(plan, config, shape, device, p, returns, metrics, *, online
         fixed_bytes += _portfolio_workspace_bytes(n, portfolio_config, masked=mask is not None)
         # Net returns, turnover, compounded equity, and cumulative PnL.
         output_bytes += 4 * 8 * t
-        if a100 or cluster:
-            portfolio_series_bytes = 2 * 8 * t
+        portfolio_series_bytes = 2 * 8 * t
     if not cluster:
         fixed_bytes += p * output_bytes
     # A standalone stage owns one reused suffix tile rather than one suffix
@@ -840,21 +824,21 @@ def _auto_grid_chunk(plan, config, shape, device, p, returns, metrics, *, online
     if online is None:
         fixed_bytes += _rank_workspace_bytes(plan, n, rank_ic)
         bytes_per_param = 4 * t * n * _grid_tensor_multiplier(plan, n, rank_ic=rank_ic)
-        if a100 or cluster:
-            fixed_bytes += 4 * t * n * _grid_tensor_multiplier(plan, n, rank_ic=False, batched=False)
+        fixed_bytes += 4 * t * n * _grid_tensor_multiplier(plan, n, rank_ic=False, batched=False)
     else:
         bytes_per_param = _online_bytes(shape, width)
     bytes_per_param += portfolio_series_bytes + (output_bytes if cluster else 0)
     complex_workload = portfolio_config is not None or rank_ic or sum(
         isinstance(stage, StandaloneStage) and stage.op == "cs_rank" for stage in plan.stages
     ) > 1
-    chunk = resolve_auto_chunk_size(
-        shape, p, block_n=width, num_sms=props.multi_processor_count, free_cuda=free,
+    return resolve_auto_chunk_size(
+        shape, p, block_n=width, num_sms=profile.sm_count, free_cuda=free, total_cuda=total,
         reserved=reserved, allocated=allocated, fixed_bytes=fixed_bytes, bytes_per_param=bytes_per_param,
-        sm_arch=(8, 0) if a100 else None, online=online is not None, complex_workload=complex_workload,
+        online=online is not None, complex_workload=complex_workload,
         vram_safety_margin_mb=vram_safety_margin_mb, peak_vram_mb=peak_vram_mb,
+        blocks_per_sm=_grid_resident_blocks(profile, plan, config, width, device, online),
+        process_memory_fraction=memory_fraction(device),
     )
-    return _cap_online_chunk(chunk, _online_bytes(shape, width)) if online is not None and not a100 else chunk
 
 
 _PORTFOLIO_METRICS = ("portfolio", "long_short", "top_k")
@@ -910,13 +894,15 @@ def _grid_mask(tradable_mask, shape):
 
 def resolve_cluster_micro_batch(expr, forward_returns, param_count, *, metrics=("ic",), config=None,
                                 fuse_online_ic=None, portfolio_config=None, tradable_mask=None,
-                                vram_safety_margin_mb=_A100_VRAM_SAFETY_MARGIN_MB, peak_vram_mb=None):
+                                vram_safety_margin_mb=None, peak_vram_mb=None):
     """Choose a micro-batch on the device that already holds the market and labels."""
     if isinstance(param_count, bool) or not isinstance(param_count, int) or param_count < 1:
         raise ValueError("param_count must be a positive integer")
-    if (isinstance(vram_safety_margin_mb, bool) or not isinstance(vram_safety_margin_mb, int)
-            or vram_safety_margin_mb < 0):
-        raise ValueError("vram_safety_margin_mb must be a nonnegative integer")
+    if vram_safety_margin_mb is not None and (
+        isinstance(vram_safety_margin_mb, bool) or not isinstance(vram_safety_margin_mb, int)
+        or vram_safety_margin_mb < 0
+    ):
+        raise ValueError("vram_safety_margin_mb must be a nonnegative integer or None")
     if peak_vram_mb is not None and (
         isinstance(peak_vram_mb, bool) or not isinstance(peak_vram_mb, int) or peak_vram_mb <= 0
     ):
@@ -937,11 +923,20 @@ def resolve_cluster_micro_batch(expr, forward_returns, param_count, *, metrics=(
     )
 
 
+def _host_grid_parameter(value):
+    if value.is_quantized:
+        value = value.dequantize()
+    dtype = value.dtype
+    if value.is_floating_point() and dtype not in (torch.float16, torch.float32, torch.float64):
+        dtype = torch.float32
+    return value.to(device="cpu", dtype=dtype, copy=True).resolve_neg().numpy()
+
+
 def grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
                 param_chunk_size: int | Literal["auto"] = "auto", config=None, warmup_bars=None,
                 fuse_online_ic: bool | Literal["auto"] | None = None,
                 portfolio_config: PortfolioConfig | None = None, tradable_mask=None,
-                aligned_params: bool = False) -> GridSearchResult:
+                aligned_params: bool = False, dates: np.ndarray | None = None) -> GridSearchResult:
     """Evaluate bounded chunks and summarize each slice after its hard lookback.
 
     By default the execution plan, available CUDA memory and SM count determine
@@ -950,6 +945,8 @@ def grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
     pressure. Pass ``fuse_online_ic=True`` or ``False`` to override routing.
     Vectors represent one combination per row. ``aligned_params=True`` lets
     distributed callers explicitly declare this existing input convention.
+    Pass ``dates`` to use date string pairs in ``slices``. Calendar day end
+    bounds include all bars on that day.
 
     A portfolio metric stores one strategy per parameter in ``result.portfolio``.
     ``portfolio`` follows the supplied configuration, using the spread for
@@ -960,7 +957,7 @@ def grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
     return _grid_search(
         expr, params, forward_returns, metrics=metrics, slices=slices, param_chunk_size=param_chunk_size,
         config=config, warmup_bars=warmup_bars, fuse_online_ic=fuse_online_ic,
-        portfolio_config=portfolio_config, tradable_mask=tradable_mask, aligned_params=aligned_params,
+        portfolio_config=portfolio_config, tradable_mask=tradable_mask, aligned_params=aligned_params, dates=dates,
     )
 
 
@@ -968,7 +965,7 @@ def grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
 def _grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None, param_chunk_size="auto",
                  config=None, warmup_bars=None, fuse_online_ic=None, portfolio_config=None, tradable_mask=None,
                  aligned_params=False, prefix_cache=None, next_params=None,
-                 vram_safety_margin_mb=None, peak_vram_mb=None):
+                 vram_safety_margin_mb=None, peak_vram_mb=None, dates=None, capture_param_metadata=True):
     auto = isinstance(param_chunk_size, str) and param_chunk_size == "auto"
     if not auto and (isinstance(param_chunk_size, bool) or not isinstance(param_chunk_size, int)
                      or param_chunk_size < 1):
@@ -982,7 +979,7 @@ def _grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
     shape, device, _ = validated
     _validate_forward_returns(forward_returns, shape, device)
     t, _ = shape
-    windows = _validate_slices(slices, t)
+    windows = _resolve_slices(slices, t, dates)
     p, vectors, lookback = _validate_parameter_vectors(plan, params)
     if warmup_bars is not None and (
         isinstance(warmup_bars, bool) or not isinstance(warmup_bars, int) or warmup_bars < 0
@@ -1001,20 +998,15 @@ def _grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
     online = _online_ic_stage(plan, metrics) if mode is not False else None
     memory = _grid_memory(device) if auto or (online is not None and mode == "auto") else None
     if online is not None and mode == "auto":
-        free, total, reserved, allocated = memory
-        effective = free + max(0, reserved - allocated)
+        room = _device_room(device, memory, vram_safety_margin_mb, peak_vram_mb)
         per_combo = t * shape[1] * 4
-        props = torch.cuda.get_device_properties(device)
-        a100 = _a100_grid_profile(props, total)
-        if auto:
-            target = (_a100_target(t, online=False, complex_workload=False) if a100 else
-                      _sm_chunk(shape, config.block_n, props.multi_processor_count))
-        else:
-            target = param_chunk_size
-        pressure_limit = effective - _A100_VRAM_SAFETY_MARGIN_MB * _MIB if a100 else 55 * effective // 100
-        pressured = min(p, target, 65535) * per_combo > pressure_limit
+        profile = device_profile(device)
+        blocks = _grid_resident_blocks(profile, plan, config, config.block_n, device, None)
+        target = (wave_batch_size(shape[1], config.block_n, profile.sm_count, blocks, 4)
+                  if auto else param_chunk_size)
+        pressured = min(p, target, 65535) * per_combo > room
         width = online_width(device, config.block_n, online)
-        if _online_bytes(shape, width) >= per_combo or not (pressured or p * per_combo >= effective):
+        if _online_bytes(shape, width) >= per_combo or not (pressured or p * per_combo >= room):
             online = None
     if auto:
         choose_chunk = partial(_auto_grid_chunk, plan, config, shape, device, p, forward_returns, metrics,
@@ -1080,16 +1072,19 @@ def _grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
     portfolio = None
     if portfolio_config is not None:
         portfolio = _portfolio_result(net, turnover, portfolio_config.annual_periods, {"all": (start_idx, t)} | aligned)
+    # A caller can reuse or mutate its input vectors after evaluation.
+    host_vectors = tuple(_host_grid_parameter(value) for value in vectors.values()) if capture_param_metadata else ()
     return GridSearchResult(
         ic, rank_ic,
         _summarize(ic, aligned) if ic is not None else None,
         _summarize(rank_ic, aligned) if rank_ic is not None else None,
         start_idx, chunk, portfolio,
+        tuple(vectors) if capture_param_metadata else (), host_vectors, tuple(aligned), tuple(metrics),
     )
 
 
 @dataclass(frozen=True)
-class EvalFactorsResult:
+class EvalFactorsResult(SingleDeviceGridReport):
     """Single-GPU factor scores indexed by the caller's factor names."""
 
     names: tuple[str, ...]
@@ -1103,6 +1098,14 @@ class EvalFactorsResult:
     metric_names: tuple[str, ...]
     effective_start_indices: tuple[int, ...]
     cache_stats: dict[str, int | float]
+
+    @property
+    def param_names(self) -> tuple[str, ...]:
+        return ("factor",)
+
+    @property
+    def param_values(self) -> tuple[tuple[str, ...], ...]:
+        return (self.names,)
 
     @property
     def daily_ic(self) -> torch.Tensor | None:
@@ -1185,9 +1188,8 @@ def _execute_factor_plan(plan, config, prepared, stage_keys, cache):
     return _execute_plan(plan, config, execute, prepared=prepared)
 
 
-def _factor_cache_room(device, workspace, margin):
-    free, _, reserved, allocated = _grid_memory(device)
-    return max(0, free + max(0, reserved - allocated) - workspace - margin)
+def _factor_cache_room(device, memory, workspace, margin):
+    return max(0, _device_room(device, memory, margin) - workspace)
 
 
 def _factor_window_groups(starts, device):
@@ -1268,14 +1270,15 @@ def eval_factors(
     *,
     data=None,
     metrics: Sequence[str] = ("ic", "rank_ic"),
-    slices: Mapping[str, slice | tuple[int, int]] | None = None,
+    slices: Mapping[str, slice | tuple[int, int] | tuple[str, str]] | None = None,
+    dates: np.ndarray | None = None,
     warmup_bars: int | None = None,
     config: CompileConfig | None = None,
     portfolio_config: PortfolioConfig | None = None,
     tradable_mask: torch.Tensor | None = None,
     reuse_factor_stages: bool | Literal["auto"] = "auto",
     cache_vram_mb: int | None = None,
-    vram_safety_margin_mb: int = 1024,
+    vram_safety_margin_mb: int | None = None,
 ) -> EvalFactorsResult:
     """Evaluate named factors sequentially on one CUDA device.
 
@@ -1283,6 +1286,7 @@ def eval_factors(
     summaries and portfolio accounting start after each factor's own lookback
     unless `warmup_bars` overrides it. The compact summary axes are factor,
     slice and metric, in caller order. Portfolio summary columns contain Sharpe.
+    Date slices use explicit `dates` or the calendar from `data`.
     Stage reuse is scoped to this call. Keep input tensors unchanged until the
     evaluation's CUDA work has completed.
     """
@@ -1295,7 +1299,7 @@ def eval_factors(
         raise ValueError("reuse_factor_stages must be True, False, or 'auto'")
     for value, name in ((warmup_bars, "warmup_bars"), (cache_vram_mb, "cache_vram_mb"),
                         (vram_safety_margin_mb, "vram_safety_margin_mb")):
-        if value is None and name != "vram_safety_margin_mb":
+        if value is None:
             continue
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise ValueError(f"{name} must be a nonnegative integer")
@@ -1313,7 +1317,10 @@ def eval_factors(
     names = tuple(factors)
     returns = forward_returns.contiguous()
     shape, device = tuple(returns.shape), returns.device
-    windows = _validate_slices(slices, shape[0])
+    def load_dates():
+        return data.get("dates") if isinstance(data, Mapping) else getattr(data, "dates", None)
+
+    windows = _resolve_slices(slices, shape[0], dates, load_dates=load_dates)
     portfolio_config = _configure_grid_portfolio(metrics, portfolio_config, tradable_mask)
     mask = _grid_mask(tradable_mask, shape)
     if mask is not None:
@@ -1338,13 +1345,14 @@ def eval_factors(
     grouped_keys = flat_keys = ()
     memory_retries = 0
     enabled = reuse_factor_stages is not False and cache_vram_mb != 0 and len(names) > 1
-    margin = vram_safety_margin_mb * 1024**2
+    margin = vram_safety_margin_mb
     if enabled:
         workspace = max(_grid_reuse_workspace(plan, shape, 1, rank_ic=rank_ic is not None,
                         portfolio_config=portfolio_config, masked=mask is not None) for plan in plans)
-        # Reserve at most 2.5 GiB automatically on the targeted 8 GiB class.
-        requested = (2560 if cache_vram_mb is None else cache_vram_mb) * 1024**2
-        budget = min(requested, _factor_cache_room(device, workspace, margin))
+        memory = _grid_memory(device)
+        room = _factor_cache_room(device, memory, workspace, margin)
+        budget = (min(45 * room // 100, 35 * memory[1] // 100) if cache_vram_mb is None else
+                  min(cache_vram_mb * _MIB, room))
         if budget:
             tokens = {}
             grouped_keys = tuple(stage_output_keys(plan, config, tokens) for plan in plans)
@@ -1361,7 +1369,7 @@ def eval_factors(
                 raise RuntimeError(f"Inputs for factor {names[index]!r} changed during evaluation")
             keys = grouped_keys[index] if cache is not None else ()
             if cache is not None and position and position % 16 == 0 and not memory_retries:
-                available = _factor_cache_room(device, workspace, margin)
+                available = _factor_cache_room(device, _grid_memory(device), workspace, margin)
                 cache.trim(min(budget, cache.current_bytes + available))
             retry = False
             try:

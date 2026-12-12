@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import csv
 from dataclasses import dataclass
 import math
 from numbers import Integral
+from os import PathLike
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from unicodedata import east_asian_width
 
@@ -100,8 +103,10 @@ class StrategyReport:
         labels = tuple(f"Q{rank:02d}" for rank in range(1, count + 1))
         return (*labels, f"{labels[-1]}-{labels[0]}")
 
-    def show(self, digits: int = 2) -> None:
-        """Print overall performance, slice metrics, and any quantile results."""
+    def show(
+        self, digits: int = 2, csv_path: str | PathLike | None = None, encoding: str = "utf-8-sig",
+    ) -> Path | None:
+        """Print the performance tables and optionally export their unrounded metrics."""
         if not isinstance(digits, Integral) or isinstance(digits, bool) or digits < 0:
             raise ValueError("digits must be a nonnegative integer")
 
@@ -140,6 +145,23 @@ class StrategyReport:
                 [(portfolio, *row) for portfolio, row in zip(quantiles, full_period, strict=True)],
                 include_nav=True,
             )
+
+        if csv_path is None:
+            return None
+        path = Path(csv_path).expanduser().resolve()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        columns = tuple(key for key, _, _, _ in _METRIC_COLUMNS)
+        with path.open("w", encoding=encoding, newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(("slice", "portfolio", *columns, "final_nav"))
+            for name, metrics in self.raw.summary.items():
+                values = [getattr(metrics, key) for key in columns]
+                if name == "all":
+                    values.append(self.raw.equity_curve[..., -1])
+                rows = torch.stack(values, dim=-1).detach().cpu().reshape(-1, len(values)).tolist()
+                for portfolio, row in zip(quantiles or (self.mode,), rows, strict=True):
+                    writer.writerow((name, portfolio, *row, *(("",) if name != "all" else ())))
+        return path
 
     def to_dataframe(self) -> pd.DataFrame:
         """Export unrounded values indexed by date and, for quantiles, portfolio."""

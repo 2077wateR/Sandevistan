@@ -8,9 +8,10 @@ from typing import Literal
 import numpy as np
 import torch
 
+from ._slices import _date_window
 from ._strategy_report import StrategyReport
 from .backtest import backtest
-from .io import AggName, SessionMode, _DAY_NS, _MINUTE_NS, _PANEL_FIELDS, _date_bound, _parse_freq, load_aligned_panels
+from .io import AggName, SessionMode, _DAY_NS, _MINUTE_NS, _PANEL_FIELDS, _parse_freq, load_aligned_panels
 from .ir import Expr
 from .lookback import infer_lookback
 from .partition import CompileConfig
@@ -105,13 +106,6 @@ def load(
         tradable_mask=to_tensor(panels.tradable_mask, torch.bool),
         annual_periods=_infer_annual_periods(panels.dates, freq=freq, session=session),
     )
-
-
-def _date_window(index: np.ndarray, start: str | None, end: str | None) -> tuple[int, int]:
-    left, right = _date_bound(start), _date_bound(end, end=True)
-    first = 0 if left is None else int(index.searchsorted(left, side="left"))
-    stop = len(index) if right is None else int(index.searchsorted(right, side="right"))
-    return first, stop
 
 
 def _first_score_row(scores: torch.Tensor | np.ndarray, first: int, stop: int) -> int:

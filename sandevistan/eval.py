@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from threading import Lock
 
+import numpy as np
 import torch
 import triton
 import triton.language as tl
@@ -10,6 +11,7 @@ from triton.experimental import gluon
 from triton.experimental.gluon import language as gl
 from triton.language.extra.cuda import libdevice
 
+from ._grid_report import SingleDeviceGridReport
 from .backtest import BacktestResult
 from .cross_triton import (
     _RANK_TILE_LIMIT as _ROW_RANK_LIMIT,
@@ -40,7 +42,7 @@ class SliceMetrics:
 
 
 @dataclass(frozen=True)
-class GridSearchResult:
+class GridSearchResult(SingleDeviceGridReport):
     daily_ic: torch.Tensor | None
     daily_rank_ic: torch.Tensor | None
     ic_slices: dict[str, SliceMetrics] | None
@@ -48,6 +50,10 @@ class GridSearchResult:
     effective_start_idx: int = 0
     chunk_size: int = 32
     portfolio: BacktestResult | None = None
+    param_names: tuple[str, ...] = ()
+    param_values: tuple[np.ndarray, ...] = ()
+    slice_names: tuple[str, ...] = ()
+    metric_names: tuple[str, ...] = ()
 
 
 @triton.jit

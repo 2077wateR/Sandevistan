@@ -1,4 +1,4 @@
-"""Parameter sweeps across independent CUDA workers on one Ray node."""
+"""Parameter sweeps across independent CUDA workers in a Ray cluster."""
 
 from __future__ import annotations
 
@@ -7,25 +7,33 @@ import math
 import os
 import socket
 import time
-from contextlib import nullcontext
+from collections import deque
+from contextlib import ExitStack, contextmanager, nullcontext
+from errno import EBADF, ENOLCK, ENOSYS, ENOTSUP
 from dataclasses import dataclass
-from numbers import Integral
+from numbers import Integral, Real
 from pathlib import Path
+from shutil import copyfile
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from typing import Any, Mapping, Sequence
+from threading import Lock
+from typing import Any, Literal, Mapping, Sequence
 
 import numpy as np
 import torch
 
+from ._cluster_schedule import earliest_worker, factor_groups, guided_size, updated_rate
+from ._device_model import MIB, device_profile
+from ._grid_report import FIELD_LABELS, FULL_FIELDS, GridReport, field_tensor, primary_fields
+from ._slices import _resolve_slices
 from .easy import MarketData, _infer_annual_periods
 from .io import _PANEL_FIELDS, load_aligned_panels
 from .ir import Param
 from .lookback import _read_periods, infer_lookback
-from .runtime import _PORTFOLIO_METRICS, _grid_plan, _validate_slices, grid_search
+from .runtime import _PORTFOLIO_METRICS, _grid_plan
 
 
 @dataclass(slots=True)
-class ClusterGridResult:
+class ClusterGridResult(GridReport):
     """Summaries indexed by parameter axes, slice order, and metric order."""
 
     summary: np.ndarray
@@ -37,6 +45,43 @@ class ClusterGridResult:
     worker_stats: list[dict[str, Any]]
     slice_names: tuple[str, ...] = ()
     metric_names: tuple[str, ...] = ()
+    dispatch_elapsed_sec: float = 0.0
+    field_names: tuple[str, ...] = ()
+    field_summary: np.ndarray | None = None
+
+    def field(self, name: str, slice_name: str | None = None) -> np.ndarray:
+        """Return a field view over all slices or one selected slice."""
+        names = self._report_field_names()
+        if name not in names:
+            raise KeyError(f"Field {name!r} is unavailable. Enable it through metrics and summary_fields.")
+        data = self.field_summary if self.field_summary is not None else self.summary
+        column = data[..., names.index(name)]
+        if slice_name is None:
+            return column
+        slices, _ = self._report_slices()
+        if slice_name not in slices:
+            raise KeyError(f"Unknown slice {slice_name!r}. Available: {slices}")
+        return column[..., slices.index(slice_name)]
+
+    def __getattr__(self, name):
+        if name in FIELD_LABELS:
+            return self.field(name)
+        raise AttributeError(name)
+
+    def _report_field_names(self):
+        return self.field_names if self.field_summary is not None else primary_fields(self.metric_names)
+
+    def _report_slices(self):
+        slices = self.slice_names or tuple("all" if self.summary.shape[-2] == 1 else str(i)
+                                          for i in range(self.summary.shape[-2]))
+        return slices, slices
+
+    def _report_params(self):
+        shape = self.summary.shape[:-2]
+        return self.param_names, self.param_values, shape, True
+
+    def _report_field(self, field, name):
+        return self.field(field, name)
 
 
 class LazyParamChunker:
@@ -348,22 +393,44 @@ def _compact_pickle(ray, builders, options) -> bytes:
     return buffer.getvalue()
 
 
+def _select_summary_fields(metrics, requested):
+    legacy = primary_fields(metrics)
+    enabled = tuple(dict.fromkeys(name for metric in metrics
+                                  for name in FULL_FIELDS[metric if metric in ("ic", "rank_ic") else "portfolio"]))
+    if isinstance(requested, str):
+        if requested == "compact":
+            return legacy
+        if requested == "full":
+            return tuple(name for name in FIELD_LABELS if name in enabled)
+    elif isinstance(requested, Sequence) and requested and all(isinstance(name, str) for name in requested):
+        for name in requested:
+            if name not in enabled:
+                raise ValueError(f"Field {name!r} is unavailable for metrics={metrics!r}. Available fields: {enabled}")
+        return tuple(dict.fromkeys(requested))
+    raise ValueError("summary_fields must be 'full', 'compact' or a nonempty sequence of field names")
+
+
+def _extract_field_block(result, fields, windows):
+    def columns(window):
+        for name in fields:
+            value = field_tensor(result, name, window)
+            # This also promotes the other columns so counts survive the stack.
+            yield value.double() if name in ("valid_days", "rank_valid_days") else value
+
+    return torch.stack(
+        [torch.stack(tuple(columns(window)), dim=-1) for window in windows], dim=1,
+    ).detach().cpu().numpy()
+
+
 def _summary(result, metrics, windows):
-    columns = []
-    for metric in metrics:
-        if metric in ("ic", "rank_ic"):
-            stats = result.ic_slices if metric == "ic" else result.rank_ic_slices
-            column = [stats[key].ic_mean for key in windows]
-        else:
-            column = [result.portfolio.summary[key].sharpe for key in windows]
-        columns.append(torch.stack(column, dim=-1))
-    return torch.stack(columns, dim=-1).detach().cpu().numpy()
+    return _extract_field_block(result, primary_fields(metrics), windows)
 
 
-class A100GridActor:
-    """A Ray worker that owns its input data and one visible CUDA device."""
+class GPUGridActor:
+    """A Ray worker that owns its input data and one CUDA device."""
 
-    def __init__(self, manifest, payload, options, maxima, total, requested, margin, *, factor_mode):
+    def __init__(self, manifest, payload, options, maxima, total, requested, margin, *, factor_mode,
+                 memory_fraction=1.0):
         import ray
 
         gpu_ids = ray.get_gpu_ids()
@@ -373,25 +440,39 @@ class A100GridActor:
         self.phys_id = int(pid) if pid.isdecimal() else pid
         self.host = socket.gethostname()
         torch.cuda.set_device(0)
-        properties = torch.cuda.get_device_properties(0)
-        arch = properties.major, properties.minor
-        self.peak_limit = 34000 if arch == (8, 0) and properties.total_memory < 48 * 1024**3 else None
+        self.device = device_profile(0)
+        if self.device.arch < (8, 0):
+            raise RuntimeError(f"Triton 3.6 requires NVIDIA sm_80 or newer; found {self.device.name}")
+        self.peak_limit = self.device.peak_bytes(margin) // MIB
         self.margin = margin
-        self.cache = Path("/tmp/sdv_triton_cache") / f"{self.host}_sm{arch[0]}{arch[1]}_phys{pid}"
+        self.memory_fraction = memory_fraction
+        if memory_fraction < 1:
+            torch.cuda.set_per_process_memory_fraction(memory_fraction, 0)
+        major, minor = self.device.arch
+        self.cache = Path("/tmp/sdv_triton_cache") / f"{self.host}_sm{major}{minor}_phys{pid}"
         self.cache.mkdir(parents=True, exist_ok=True)
         os.environ["TRITON_CACHE_DIR"] = str(self.cache)
-        torch.cuda.reset_peak_memory_stats()
+
         started = time.perf_counter()
-        self.data = _load_device_data(manifest)
-        self.load_sec = time.perf_counter() - started
+        self.metrics, self.windows, self.warmup, self.fields = options
         self.builders, self.gs_kwargs = ray.cloudpickle.loads(payload)
-        self.metrics, self.windows, self.warmup = options
-        self.mask = self.data.tradable_mask if any(key in _PORTFOLIO_METRICS for key in self.metrics) else None
+        self.kernel_spills = {}
+        self.kernels_observed = 0
+        record_kernel_spills = self.gs_kwargs.pop("record_kernel_spills", False)
         self.factor_mode = factor_mode
+        self.data = _load_device_data(manifest)
+        self.mask = self.data.tradable_mask if any(key in _PORTFOLIO_METRICS for key in self.metrics) else None
+        self.load_sec = time.perf_counter() - started
         self.batch_size = 1
         self.batches_done = 0
         self.combos_done = 0
         self.compute_sec = 0.0
+        self.batch_min = 0
+        self.batch_max = 0
+        self.oom_retries = 0
+        self.stage_totals = [0, 0]
+        self.factor_cache_peak_mb = 0.0
+        self.factor_names = tuple(self.builders) if factor_mode else ()
         self.prefix_cache = None
         self.param_order = tuple(maxima)
         self.group_prefixes = False
@@ -407,12 +488,39 @@ class A100GridActor:
                 raise KeyError(f"Missing parameters: {', '.join(sorted(missing))}")
             if self.warmup is None:
                 self.warmup = infer_lookback(self.expr, periods)
-            self.batch_size = self._batch_budget(self.expr, min(total, requested or total))
             if config.reuse_param_subgraphs:
                 from .runtime import _GridPrefixCache
 
                 self.prefix_cache = _GridPrefixCache()
                 self.param_order, self.group_prefixes = _param_axis_order(plan, self.param_order)
+            cap = self.gs_kwargs.pop("param_chunk_size", "auto")
+            if cap != "auto":
+                requested = min(requested or total, _positive_int(cap, "param_chunk_size"))
+
+        torch.cuda.synchronize()
+        if record_kernel_spills:
+            self._observe_launches()
+        torch.cuda.reset_peak_memory_stats()
+        if not factor_mode:
+            self.batch_size = self._batch_budget(self.expr, min(total, requested or total))
+        self.initial_batch_size = self.batch_size
+
+    def _observe_launches(self):
+        from triton.runtime.jit import JITFunction
+
+        original = JITFunction.run
+        seen = set()
+
+        def observe(kernel, *args, **kwargs):
+            binary = original(kernel, *args, **kwargs)
+            if binary is not None and not kwargs.get("warmup", False) and binary.hash not in seen:
+                seen.add(binary.hash)
+                self.kernels_observed += 1
+                if binary.n_spills:
+                    self.kernel_spills[binary.name] = max(binary.n_spills, self.kernel_spills.get(binary.name, 0))
+            return binary
+
+        JITFunction.run = observe
 
     def _batch_budget(self, expr, count):
         from .runtime import resolve_cluster_micro_batch
@@ -426,48 +534,112 @@ class A100GridActor:
         )
 
     def ready(self):
-        return self.batch_size, self.param_order, self.group_prefixes, self.prefix_cache is not None
+        return self.batch_size, self.param_order, self.group_prefixes, self.prefix_cache is not None, {
+            "throughput_weight": self.device.throughput_weight,
+            "gpu_name": self.device.name,
+            "arch": self.device.arch,
+            "total_vram_mb": self.device.total_memory / MIB,
+            "peak_limit_mb": self.peak_limit,
+        }
 
-    def run_chunk(self, offset, params, next_params=None):
-        start = time.perf_counter()
-        if self.factor_mode:
-            expr = self.builders[params](self.data)
-            self._batch_budget(expr, 1)
-            params = {"__sdv_factor__": (0,)}
-        else:
-            expr = self.expr
-            # Ray exposes deserialized NumPy objects as read-only views.
-            params = {name: np.require(axis, requirements="W") for name, axis in params.items()}
-            if next_params is not None:
-                next_params = {name: np.require(axis, requirements="W") for name, axis in next_params.items()}
-        size = len(next(iter(params.values())))
-        options = dict(self.gs_kwargs)
-        options.setdefault("param_chunk_size", min(size, self.batch_size))
-        search = grid_search
-        if self.prefix_cache is not None:
-            from .runtime import _grid_search
+    def describe_factors(self):
+        from ._factor_cse import stage_output_costs, stage_output_keys
 
-            search = _grid_search
-            options.update(prefix_cache=self.prefix_cache, next_params=next_params,
-                           vram_safety_margin_mb=self.margin, peak_vram_mb=self.peak_limit)
-        try:
-            result = search(expr, params, self.data.fwd_ret, aligned_params=True, metrics=self.metrics,
-                            slices=self.windows, warmup_bars=self.warmup, tradable_mask=self.mask, **options)
-        finally:
-            if self.prefix_cache is not None and next_params is None:
-                self.prefix_cache.clear()
-        if self.windows:
-            summary = _summary(result, self.metrics, self.windows)
+        stages = []
+        # Reuse identity tokens only for data tensors kept alive throughout
+        # all calls. Builders may create temporary tensors and views.
+        for builder in self.builders.values():
+            expr = builder(self.data)
+            plan, config, _ = _grid_plan(expr, self.gs_kwargs.get("config"), prepare=False)
+            if plan.param_slots:
+                raise ValueError("cluster_eval_factors requires non-parameterized factors")
+            stages.append({key: cost for keys, costs in zip(stage_output_keys(plan, config),
+                                                             stage_output_costs(plan), strict=True)
+                           for key, cost in zip(keys, costs, strict=True)})
+        return stages
+
+    def run_factors(self, indices):
+        from .runtime import eval_factors
+
+        started = time.perf_counter()
+        names = tuple(self.factor_names[index] for index in indices)
+        options = dict(self.gs_kwargs, vram_safety_margin_mb=self.margin)
+        subset = {name: self.builders[name] for name in names}
+        result = eval_factors(subset, self.data.fwd_ret, data=self.data, metrics=self.metrics, slices=self.windows,
+                              warmup_bars=self.warmup, tradable_mask=self.mask, **options)
+        if self.fields == primary_fields(self.metrics):
+            block = result.summary.cpu().numpy()
+        elif self.windows:
+            block = _extract_field_block(result, self.fields, self.windows)
         else:
-            summary = np.empty((size, 0, len(self.metrics)), dtype=np.float32)
             torch.cuda.synchronize()
-        self.compute_sec += time.perf_counter() - start
+            block = np.empty((len(names), 0, len(self.fields)), dtype=np.float64)
+        self.stage_totals[0] += result.cache_stats["stages_total"]
+        self.stage_totals[1] += result.cache_stats["stages_skipped"]
+        self.factor_cache_peak_mb = max(self.factor_cache_peak_mb, result.cache_stats["peak_cache_mb"])
+        elapsed = self._record_batch(len(indices), started)
+        return tuple(indices), block, elapsed
+
+    def _record_batch(self, size, start):
+        elapsed = time.perf_counter() - start
+        self.compute_sec += elapsed
         self.batches_done += 1
         self.combos_done += size
-        return offset, summary
+        self.batch_min = min(self.batch_min or size, size)
+        self.batch_max = max(self.batch_max, size)
+        return elapsed
+
+    def _run_grid_batch(self, params, following):
+        from .runtime import _grid_search
+
+        size = len(next(iter(params.values())))
+        options = dict(self.gs_kwargs, param_chunk_size=size, prefix_cache=self.prefix_cache,
+                       next_params=following, vram_safety_margin_mb=self.margin, peak_vram_mb=self.peak_limit,
+                       capture_param_metadata=False)
+        result = _grid_search(self.expr, params, self.data.fwd_ret, aligned_params=True, metrics=self.metrics,
+                              slices=self.windows, warmup_bars=self.warmup, tradable_mask=self.mask, **options)
+        if self.windows:
+            return _extract_field_block(result, self.fields, self.windows)
+        torch.cuda.synchronize()
+        return np.empty((size, 0, len(self.fields)), dtype=np.float64)
+
+    def run_chunk(self, offset, params, next_params=None):
+        started = time.perf_counter()
+        # Ray deserializes NumPy arrays as read-only views.
+        params = {name: np.require(axis, requirements="W") for name, axis in params.items()}
+        if next_params is not None:
+            next_params = {name: np.require(axis, requirements="W") for name, axis in next_params.items()}
+        size = len(next(iter(params.values())))
+        chunks, start = [], 0
+        while start < size:
+            stop = min(start + self.batch_size, size)
+            following = ({name: values[stop:stop + self.batch_size] for name, values in params.items()}
+                         if stop < size else next_params)
+            pre = time.perf_counter()
+            try:
+                block = self._run_grid_batch({name: values[start:stop] for name, values in params.items()}, following)
+            except torch.OutOfMemoryError:
+                if self.prefix_cache is not None:
+                    self.prefix_cache.clear()
+                if stop - start == 1:
+                    raise
+                self.batch_size = max(1, (stop - start) // 2)
+                self.oom_retries += 1
+            else:
+                chunks.append(block)
+                self._record_batch(stop - start, pre)
+                start = stop
+                continue
+            # The failed launch traceback has been released before retrying.
+            torch.cuda.empty_cache()
+        if self.prefix_cache is not None and next_params is None:
+            self.prefix_cache.clear()
+        return offset, np.concatenate(chunks, axis=0) if len(chunks) > 1 else chunks[0], (
+            time.perf_counter() - started), self.batch_size
 
     def get_stats(self):
         return {
+            **self.ready()[4],
             "phys_gpu_id": self.phys_id,
             "hostname": self.host,
             "triton_cache_dir": str(self.cache),
@@ -475,14 +647,250 @@ class A100GridActor:
             "combos_done": self.combos_done,
             "load_sec": round(self.load_sec, 4),
             "compute_sec": round(self.compute_sec, 4),
-            "peak_vram_mb": round(torch.cuda.max_memory_allocated() / 1024**2, 2),
+            "peak_vram_mb": round(torch.cuda.max_memory_allocated() / MIB, 2),
             "micro_batch_size": self.batch_size,
+            "initial_micro_batch_size": self.initial_batch_size,
+            "batch_min": self.batch_min,
+            "batch_max": self.batch_max,
+            "memory_fraction": self.memory_fraction,
+            "oom_retries": self.oom_retries,
             "prefix_cache_hits": self.prefix_cache.hits if self.prefix_cache is not None else 0,
+            "measured_combos_per_sec": self.combos_done / self.compute_sec if self.compute_sec else 0.0,
+            "stages_total": self.stage_totals[0],
+            "stages_skipped": self.stage_totals[1],
+            "stage_skip_ratio": self.stage_totals[1] / self.stage_totals[0] if self.stage_totals[0] else 0.0,
+            "factor_cache_peak_mb": self.factor_cache_peak_mb,
+            "kernel_spills": self.kernel_spills,
+            "kernels_observed": self.kernels_observed,
         }
 
 
+A100GridActor = GPUGridActor
+
+
+@dataclass(slots=True)
+class _ClusterOutput:
+    summary: np.ndarray
+    fields: np.ndarray
+    legacy_indices: tuple[int, ...]
+    field_indices: tuple[int, ...]
+    block_shape: tuple[int, int]
+
+    def write(self, rows, block):
+        if self.summary is self.fields:
+            self.summary[rows] = block
+        else:
+            self.summary[rows] = block[..., self.legacy_indices]
+            self.fields[rows] = block[..., self.field_indices]
+
+
+def _allocate_summary(path, shape, cleanup):
+    if path is None:
+        return np.empty(shape, dtype=np.float64), None
+    with NamedTemporaryFile(prefix=".sdv-cluster-", suffix=".npy", dir=path.parent, delete=False) as staging:
+        temporary = Path(staging.name)
+    cleanup.callback(temporary.unlink, missing_ok=True)
+    return np.lib.format.open_memmap(temporary, mode="w+", dtype=np.float64, shape=shape), temporary
+
+
+_OUTPUT_LOCK = Lock()
+
+
+@contextmanager
+def _output_directory_lock(directory):
+    # Directory locks serialize publication without leaving a lock file behind.
+    if os.name == "posix":
+        from fcntl import LOCK_EX, flock
+
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            try:
+                flock(fd, LOCK_EX)
+            except OSError as exc:
+                if exc.errno not in (EBADF, ENOLCK, ENOSYS, ENOTSUP):
+                    raise
+            else:
+                yield
+                return
+        finally:
+            os.close(fd)
+    with _OUTPUT_LOCK:
+        yield
+
+
+def _publish_summaries(staged_primary, primary, staged_fields, fields):
+    with _output_directory_lock(primary.parent), ExitStack() as cleanup:
+        if staged_fields is None:
+            staged_primary.replace(primary)
+            summary = np.load(primary, mmap_mode="r+", allow_pickle=False)
+            return summary, summary
+
+        previous = None
+        if fields.exists() or fields.is_symlink():
+            folder = cleanup.enter_context(TemporaryDirectory(prefix=".sdv-cluster-", dir=primary.parent))
+            previous = Path(folder) / "fields.npy"
+            try:
+                os.link(fields, previous, follow_symlinks=False)
+            except OSError:
+                copyfile(fields, previous, follow_symlinks=False)
+        staged_fields.replace(fields)
+        try:
+            staged_primary.replace(primary)
+        except OSError:
+            if previous is None:
+                fields.unlink()
+            else:
+                previous.replace(fields)
+            raise
+        return (np.load(primary, mmap_mode="r+", allow_pickle=False),
+                np.load(fields, mmap_mode="r+", allow_pickle=False))
+
+
+def _run_grid_workers(ray, workers, ready, total, axes, names, sink, scheduling):
+    capacities = [item[0] for item in ready]
+    internal_order, group_prefixes, reuse = ready[0][1:4]
+    if any(item[1:4] != ready[0][1:4] for item in ready[1:]):
+        raise RuntimeError("Cluster workers compiled inconsistent parameter dependencies")
+    axes_by_name = dict(zip(names, axes, strict=True))
+    internal_axes = tuple(axes_by_name[name] for name in internal_order)
+    fast_axis = len(internal_axes[-1]) if group_prefixes else 1
+    chunker = LazyParamChunker(internal_order, internal_axes, 1)
+    fixed = (_chunk_geometry(min(capacities), fast_axis, total, len(workers))[0]
+             if scheduling == "static" else None)
+    rates = [item[4]["throughput_weight"] for item in ready]
+    weight = min(rates)
+    rates = [rate / weight for rate in rates]
+    measured = [False] * len(workers)
+    boundaries = [0] * len(workers)
+    offsets = [0] * len(workers)
+    finishes = [None] * len(workers)
+    pending = {}
+    cursor = 0
+
+    def submit(index, *, probe=False):
+        nonlocal cursor
+        cap = capacities[index]
+        if offsets[index] < boundaries[index]:
+            offset = offsets[index]
+            size = min(cap, boundaries[index] - offset)
+            offsets[index] += size
+        else:
+            offset = cursor
+            remaining = total - offset
+            if not remaining:
+                return
+            local_prefix = (
+                fast_axis > cap and total // fast_axis >= len(workers)
+                and (scheduling == "static" or remaining > 2 * sum(capacities))
+            )
+            if scheduling == "static":
+                size = min(remaining, cap, fixed)
+            elif probe:
+                size = min(remaining, cap, 8, max(1, total // len(workers)))
+            else:
+                size = guided_size(index, remaining, offset, capacities, rates, fast_axis=fast_axis)
+            if local_prefix:
+                # If a prefix exceeds the worker's cap, reserve its remaining
+                # rows for that worker using bounded dispatches.
+                boundary = min(total, (offset // fast_axis + 1) * fast_axis)
+                size = min(size, boundary - offset)
+                offsets[index], boundaries[index] = offset + size, boundary
+                cursor = boundary
+            else:
+                cursor += size
+        next_offset = offset + size
+        next_end = min(boundaries[index] if next_offset < boundaries[index] else total, next_offset + cap)
+        # A speculative continuation is safe: prefix entries are always
+        # checked against the incoming keys before they can be reused.
+        following = chunker.block(next_offset, next_end - next_offset) if reuse and next_offset < next_end else None
+        task = workers[index].run_chunk.remote(offset, chunker.block(offset, size), following)
+        pending[task] = index, offset, size
+
+    for index in range(len(workers)):
+        submit(index, probe=scheduling == "guided")
+    while pending:
+        completed, _ = ray.wait(list(pending), num_returns=1)
+        task = completed[0]
+        index, offset, size = pending.pop(task)
+        returned, block, elapsed, capacity = ray.get(task)
+        if returned != offset or block.shape != (size, *sink.block_shape):
+            raise RuntimeError("A cluster worker returned a mismatched grid summary")
+        output = (slice(offset, offset + size) if internal_order == names else
+                  chunker.output_indices(names, offset, size))
+        sink.write(output, block)
+        rates[index] = updated_rate(rates[index], size, elapsed) if measured[index] else size / max(elapsed, 1e-6)
+        if not measured[index]:
+            for other, item in enumerate(ready):
+                if other != index and not measured[other]:
+                    rates[other] = rates[index] * item[4]["throughput_weight"] / ready[index][4]["throughput_weight"]
+        measured[index] = True
+        capacities[index] = capacity
+        finishes[index] = time.perf_counter()
+        submit(index)
+    return finishes
+
+
+def _run_factor_workers(ray, workers, ready, total, sink, reuse):
+    if reuse:
+        metadata = ray.get(workers[0].describe_factors.remote())
+        groups = deque(factor_groups(metadata, len(workers)))
+    else:
+        groups = deque((1, (index,)) for index in range(total))
+    count = len(workers)
+    weights = [item[4]["throughput_weight"] for item in ready]
+    rates = [weight / min(weights) for weight in weights]
+    measured = [False] * count
+    queued = [0] * count
+    depth = [0] * count
+    finishes = [None] * count
+    pending = {}
+
+    def dispatch(*, initial=False):
+        while groups:
+            idle = [index for index in range(count) if not depth[index]]
+            if not idle:
+                break
+            cost, indices = groups[0]
+            # Start each device before comparing predicted finish times. Once
+            # sampled, a fast worker may finish a queued job before an idle
+            # slow worker. Bound each queue to one running and one waiting job.
+            choices = (idle if initial or not reuse else
+                       [index for index in range(count) if depth[index] < 2])
+            index = earliest_worker(choices, queued, rates, cost)
+            groups.popleft()
+            queued[index] += cost
+            depth[index] += 1
+            pending[workers[index].run_factors.remote(indices)] = index, cost, indices
+
+    dispatch(initial=True)
+    while pending:
+        completed, _ = ray.wait(list(pending), num_returns=1)
+        # If several workers finished, consider all before assigning the next
+        # factor group to the device predicted to finish it earliest.
+        more, _ = ray.wait([task for task in pending if task != completed[0]],
+                           num_returns=len(pending) - 1, timeout=0) if len(pending) > 1 else ([], [])
+        for task in (*completed, *more):
+            index, cost, indices = pending.pop(task)
+            returned, block, elapsed = ray.get(task)
+            if returned != indices or block.shape != (len(indices), *sink.block_shape):
+                raise RuntimeError("A cluster worker returned a mismatched factor summary")
+            sink.write(list(indices), block)
+            rates[index] = updated_rate(rates[index], cost, elapsed) if measured[index] else cost / max(elapsed, 1e-6)
+            if not measured[index]:
+                for other, weight in enumerate(weights):
+                    if other != index and not measured[other]:
+                        rates[other] = rates[index] * weight / weights[index]
+            measured[index] = True
+            queued[index] -= cost
+            depth[index] -= 1
+            finishes[index] = time.perf_counter()
+        dispatch()
+    return finishes
+
+
 def _run_cluster(builders, axes, names, metadata_values, data_source, *, load_kwargs, metrics, warmup_bars, slices,
-                 micro_batch_size, num_gpus, vram_safety_margin_mb, out_memmap_path, gs_kwargs, factor_mode):
+                 micro_batch_size, num_gpus, vram_safety_margin_mb, out_memmap_path, gs_kwargs, factor_mode,
+                 placement, shared_dir, worker_memory_fractions, scheduling, summary_fields):
     try:
         import ray
         from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
@@ -491,11 +899,26 @@ def _run_cluster(builders, axes, names, metadata_values, data_source, *, load_kw
 
     started = time.perf_counter()
     num_gpus = _positive_int(num_gpus, "num_gpus")
-    margin = _positive_int(vram_safety_margin_mb, "vram_safety_margin_mb", minimum=0)
+    margin = (None if vram_safety_margin_mb is None else
+              _positive_int(vram_safety_margin_mb, "vram_safety_margin_mb", minimum=0))
+    if placement not in ("auto", "local"):
+        raise ValueError("placement must be 'auto' or 'local'")
+    if scheduling not in ("guided", "static"):
+        raise ValueError("scheduling must be 'guided' or 'static'")
+    fractions = (1.0,) * num_gpus if worker_memory_fractions is None else tuple(worker_memory_fractions)
+    if len(fractions) != num_gpus or any(
+        isinstance(value, bool) or not isinstance(value, Real) or not 0 < value <= 1
+        for value in fractions
+    ):
+        raise ValueError("worker_memory_fractions must contain one fraction in (0, 1] per GPU")
     requested = None if micro_batch_size is None else _positive_int(micro_batch_size, "micro_batch_size")
     metrics = tuple(metrics)
     if not metrics or any(metric not in ("ic", "rank_ic", *_PORTFOLIO_METRICS) for metric in metrics):
         raise ValueError("Expected 'ic', 'rank_ic' or a portfolio metric")
+    field_names = _select_summary_fields(metrics, summary_fields)
+    legacy_fields = primary_fields(metrics)
+    compact = isinstance(summary_fields, str) and summary_fields == "compact"
+    transport_fields = legacy_fields if compact else tuple(dict.fromkeys((*legacy_fields, *field_names)))
     if slices is not None and not isinstance(slices, Mapping):
         slices = {str(i): window for i, window in enumerate(slices)}
     override_mask = gs_kwargs.pop("tradable_mask", None)
@@ -509,111 +932,96 @@ def _run_cluster(builders, axes, names, metadata_values, data_source, *, load_kw
     maxima = {} if factor_mode else {name: axis.max().item() for name, axis in zip(names, axes, strict=True)}
     owns_ray = not ray.is_initialized()
     workers = []
-    output_staging = None
-    with TemporaryDirectory(prefix="sdv-cluster-") as folder:
+    with TemporaryDirectory(prefix="sdv-cluster-", dir=shared_dir) as folder, ExitStack() as cleanup:
         manifest = _source_manifest(data_source, load_kwargs, Path(folder), override_mask)
-        windows = _validate_slices(slices, manifest.returns.shape[0])
+        windows = _resolve_slices(
+            slices, manifest.returns.shape[0],
+            load_dates=None if manifest.dates is None else lambda: _open_panel(manifest.dates),
+        )
+        panels = (*manifest.inputs.values(), manifest.returns, manifest.mask, manifest.dates, manifest.codes)
+        result_path = None if out_memmap_path is None else Path(out_memmap_path).expanduser().resolve()
+        fields_path = None
+        if result_path is not None:
+            input_paths = {Path(panel.path) for panel in panels if panel is not None}
+            if not compact:
+                fields_path = result_path.with_name(result_path.stem + ".fields.npy")
+            for output_path in (result_path, fields_path):
+                if output_path is None:
+                    continue
+                destination = output_path.resolve()
+                if destination in input_paths:
+                    raise ValueError("out_memmap_path must be different from input panel paths"
+                                     if output_path == result_path else ".fields.npy must differ from input panel paths")
+                if output_path == fields_path and destination == result_path:
+                    raise ValueError(".fields.npy must differ from out_memmap_path")
+                if output_path.is_dir():
+                    raise IsADirectoryError(output_path)
         try:
             if owns_ray:
                 ray.init(include_dashboard=False)
             node_id = ray.get_runtime_context().get_node_id()
-            node = next(node for node in ray.nodes() if node["NodeID"] == node_id and node["Alive"])
-            if node["Resources"].get("GPU", 0) < num_gpus:
-                raise ValueError(f"Requested {num_gpus} GPU(s), but the local Ray node has {node['Resources'].get('GPU', 0):g}")
-            actor = ray.remote(num_gpus=1, max_restarts=1)(A100GridActor)
-            placement = NodeAffinitySchedulingStrategy(node_id, soft=False)
-            for _ in range(num_gpus):
-                workers.append(actor.options(scheduling_strategy=placement).remote(
-                    manifest, payload, (metrics, windows, warmup_bars), maxima, total, requested, margin,
-                    factor_mode=factor_mode,
+            nodes = [node for node in ray.nodes() if node["Alive"]]
+            local_gpus = next(node["Resources"].get("GPU", 0) for node in nodes if node["NodeID"] == node_id)
+            cluster_gpus = sum(node["Resources"].get("GPU", 0) for node in nodes)
+            local = placement == "local" or local_gpus >= num_gpus
+            available = local_gpus if local else cluster_gpus
+            if available < num_gpus:
+                scope = "local Ray node" if local else "Ray cluster"
+                raise ValueError(f"Requested {num_gpus} GPU(s), but the {scope} has {available:g}")
+            if not local and shared_dir is None and any(
+                panel is not None and Path(panel.path).is_relative_to(folder) for panel in panels
+            ):
+                raise ValueError("Cross-node panels must be shared .npy files or use a shared_dir")
+            actor = ray.remote(num_gpus=1)(GPUGridActor)
+            if local:
+                actor = actor.options(scheduling_strategy=NodeAffinitySchedulingStrategy(node_id, soft=False))
+            for fraction in fractions:
+                workers.append(actor.remote(
+                    manifest, payload, (metrics, windows, warmup_bars, transport_fields), maxima, total, requested, margin,
+                    factor_mode=factor_mode, memory_fraction=float(fraction),
                 ))
             ready = ray.get([worker.ready.remote() for worker in workers])
-            chunk_size = min(info[0] for info in ready)
-            internal_order, group_prefixes, reuse = ready[0][1:]
-            if any(info[1:] != ready[0][1:] for info in ready[1:]):
-                raise RuntimeError("Cluster workers compiled inconsistent parameter dependencies")
+            summary, summary_staging = _allocate_summary(result_path, (*shape, len(windows), len(metrics)), cleanup)
+            share_summary = compact or (result_path is None and legacy_fields == field_names)
+            if share_summary:
+                field_summary, fields_staging = summary, None
+            else:
+                field_summary, fields_staging = _allocate_summary(
+                    fields_path, (*shape, len(windows), len(field_names)), cleanup,
+                )
+            summary_rows = summary.reshape(total, len(windows), len(metrics))
+            field_rows = summary_rows if share_summary else field_summary.reshape(total, len(windows), len(field_names))
+            sink = _ClusterOutput(summary_rows, field_rows,
+                                  tuple(transport_fields.index(name) for name in legacy_fields),
+                                  tuple(transport_fields.index(name) for name in field_names),
+                                  (len(windows), len(transport_fields)))
+            dispatch_start = time.perf_counter()
             if factor_mode:
-                group_size = chunk_size
+                finishes = _run_factor_workers(ray, workers, ready, total, sink,
+                                               gs_kwargs.get("reuse_factor_stages") is not False)
             else:
-                axes_by_name = dict(zip(names, axes, strict=True))
-                internal_axes = tuple(axes_by_name[name] for name in internal_order)
-                if group_prefixes:
-                    chunk_size = min(chunk_size, (total + num_gpus - 1) // num_gpus)
-                fast_axis = len(internal_axes[-1]) if group_prefixes else 1
-                chunk_size, group_size = _chunk_geometry(chunk_size, fast_axis, total, num_gpus)
-                chunker = LazyParamChunker(internal_order, internal_axes, chunk_size)
-            summary_shape = (*shape, len(windows), len(metrics))
-            if out_memmap_path is None:
-                summary = np.empty(summary_shape, dtype=np.float64)
-            else:
-                result_path = Path(out_memmap_path).expanduser().resolve()
-                input_paths = {Path(panel.path) for panel in (*manifest.inputs.values(), manifest.returns,
-                                                                manifest.mask, manifest.dates, manifest.codes)
-                               if panel is not None}
-                if result_path in input_paths:
-                    raise ValueError("out_memmap_path must be different from input panel paths")
-                with NamedTemporaryFile(prefix=".sdv-cluster-", suffix=".npy", dir=result_path.parent,
-                                        delete=False) as staging:
-                    output_staging = Path(staging.name)
-                summary = np.lib.format.open_memmap(output_staging, mode="w+", dtype=np.float64, shape=summary_shape)
-            flat = summary.reshape(total, len(windows), len(metrics))
-            pending = {}
-            groups = iter(range(0, total, group_size))
-            worker_ranges = dict.fromkeys(workers, (0, 0))
-
-            def reserve(worker):
-                offset, end = worker_ranges[worker]
-                if offset == end:
-                    offset = next(groups, None)
-                    if offset is None:
-                        return None
-                    end = min(offset + group_size, total)
-                stop = min(end, offset + chunk_size)
-                worker_ranges[worker] = stop, end
-                return offset, stop - offset
-
-            following = {worker: reserve(worker) for worker in workers}
-
-            def submit(worker):
-                item = following[worker]
-                if item is None:
-                    return
-                offset, length = item
-                following[worker] = next_item = reserve(worker)
-                params = metadata_values[0][offset] if factor_mode else chunker.block(offset, length)
-                next_params = chunker.block(*next_item) if reuse and next_item is not None else None
-                pending[worker.run_chunk.remote(offset, params, next_params)] = worker, offset, length
-
-            for _ in range(2):
-                for worker in workers:
-                    submit(worker)
-            while pending:
-                completed, _ = ray.wait(list(pending), num_returns=1)
-                task = completed[0]
-                worker, offset, length = pending.pop(task)
-                returned_offset, block = ray.get(task)
-                if returned_offset != offset or block.shape != (length, len(windows), len(metrics)):
-                    raise RuntimeError("A cluster worker returned a mismatched summary block")
-                output = (slice(offset, offset + length) if factor_mode or internal_order == names else
-                          chunker.output_indices(names, offset, length))
-                flat[output] = block
-                submit(worker)
+                finishes = _run_grid_workers(ray, workers, ready, total, axes, names, sink, scheduling)
+            dispatch_elapsed = time.perf_counter() - dispatch_start
             stats = ray.get([worker.get_stats.remote() for worker in workers])
-            if output_staging is not None:
+            earliest = min(finish for finish in finishes if finish is not None)
+            for worker, finish in zip(stats, finishes, strict=True):
+                worker["work_share_pct"] = 100 * worker["combos_done"] / total
+                worker["finish_offset_sec"] = None if finish is None else finish - earliest
+            if summary_staging is not None:
                 summary.flush()
-                del flat, summary
-                output_staging.replace(result_path)
-                summary = np.load(result_path, mmap_mode="r+", allow_pickle=False)
+                if fields_staging is not None:
+                    field_summary.flush()
+                # Release every mapping before renaming, including on Windows.
+                del sink, summary_rows, field_rows, summary, field_summary
+                summary, field_summary = _publish_summaries(summary_staging, result_path, fields_staging, fields_path)
         finally:
-            if output_staging is not None:
-                output_staging.unlink(missing_ok=True)
             for worker in workers:
                 ray.kill(worker)
             if owns_ray and ray.is_initialized():
                 ray.shutdown()
     elapsed = time.perf_counter() - started
     return ClusterGridResult(summary, names, metadata_values, elapsed, total, total / elapsed,
-                             stats, tuple(windows), metrics)
+                             stats, tuple(windows), metrics, dispatch_elapsed, field_names, field_summary)
 
 
 def cluster_grid_search(
@@ -624,11 +1032,17 @@ def cluster_grid_search(
     load_kwargs: Mapping[str, Any] | None = None,
     metrics: Sequence[str] = ("ic",),
     warmup_bars: int | None = None,
-    slices: Sequence[tuple[int, int]] | Mapping[str, tuple[int, int]] | None = None,
+    slices: Sequence[slice | tuple[int, int] | tuple[str, str]]
+    | Mapping[str, slice | tuple[int, int] | tuple[str, str]] | None = None,
+    summary_fields: Literal["full", "compact"] | Sequence[str] = "full",
     micro_batch_size: int | None = None,
     num_gpus: int = 2,
-    vram_safety_margin_mb: int = 4096,
+    vram_safety_margin_mb: int | None = None,
+    placement: str = "auto",
+    shared_dir: str | os.PathLike | None = None,
+    worker_memory_fractions: Sequence[float] | None = None,
     out_memmap_path: str | None = None,
+    scheduling: str = "guided",
     **gs_kwargs: Any,
 ) -> ClusterGridResult:
     """Evaluate the Cartesian grid using a callable that builds an Expr from worker data.
@@ -638,10 +1052,18 @@ def cluster_grid_search(
     an `inputs` mapping plus `fwd_ret` and optional `tradable_mask`, `dates`,
     `codes`, and `annual_periods`. Panels may be CPU arrays or .npy paths.
     Signed int32 and int64 inputs retain their dtype for uses such as group labels.
+    Automatic placement can span Ray nodes when the local node lacks GPUs.
+    All workers need access to the same panel paths. Use a shared directory for
+    temporary panels created from host arrays. Worker memory fractions set
+    process-local PyTorch allocator limits. Use static scheduling for comparison.
 
     The summary uses input axis order, then slice order, then metric order.
     IC columns hold mean IC and portfolio columns hold Sharpe. The output
     .npy file, when requested, can be reopened with `np.load(..., mmap_mode="r")`.
+    All scalar fields are returned by default. Use `summary_fields="compact"`
+    for only the original metrics or pass field names to choose the extended
+    columns. Extended disk-backed data is written to a companion `.fields.npy`.
+    Date string pairs in `slices` use the source calendar.
     """
     if not callable(expr):
         raise TypeError("expr must be a callable that builds an Expr from worker data")
@@ -664,7 +1086,9 @@ def cluster_grid_search(
                         data_source, load_kwargs=load_kwargs, metrics=metrics, warmup_bars=warmup_bars,
                         slices=slices, micro_batch_size=micro_batch_size, num_gpus=num_gpus,
                         vram_safety_margin_mb=vram_safety_margin_mb, out_memmap_path=out_memmap_path,
-                        gs_kwargs=gs_kwargs, factor_mode=False)
+                        gs_kwargs=gs_kwargs, factor_mode=False, scheduling=scheduling, placement=placement,
+                        shared_dir=shared_dir, worker_memory_fractions=worker_memory_fractions,
+                        summary_fields=summary_fields)
 
 
 def cluster_eval_factors(
@@ -674,18 +1098,34 @@ def cluster_eval_factors(
     load_kwargs: Mapping[str, Any] | None = None,
     metrics: Sequence[str] = ("ic",),
     warmup_bars: int | None = None,
-    slices: Sequence[tuple[int, int]] | Mapping[str, tuple[int, int]] | None = None,
+    slices: Sequence[slice | tuple[int, int] | tuple[str, str]]
+    | Mapping[str, slice | tuple[int, int] | tuple[str, str]] | None = None,
+    summary_fields: Literal["full", "compact"] | Sequence[str] = "full",
     num_gpus: int = 2,
-    vram_safety_margin_mb: int = 4096,
+    vram_safety_margin_mb: int | None = None,
+    placement: str = "auto",
+    shared_dir: str | os.PathLike | None = None,
+    worker_memory_fractions: Sequence[float] | None = None,
     out_memmap_path: str | None = None,
+    reuse_factor_stages: bool | str = True,
     **gs_kwargs: Any,
 ) -> ClusterGridResult:
-    """Evaluate named factor builders using the same data sources as `cluster_grid_search`."""
+    """Evaluate named factor builders using the same data sources as `cluster_grid_search`.
+
+    Related factors are grouped by shared stages and evaluated together.
+    Disable reuse to dispatch each factor independently as a comparison.
+    Summary rows always follow the caller's factor order. Date slices and
+    `summary_fields` use the same rules as `cluster_grid_search`.
+    """
     if not isinstance(factors, Mapping) or not factors or any(
         not isinstance(name, str) or not name or not callable(builder) for name, builder in factors.items()
     ):
         raise ValueError("factors must map nonempty names to callables that build an Expr from worker data")
+    if not isinstance(reuse_factor_stages, bool) and reuse_factor_stages != "auto":
+        raise ValueError("reuse_factor_stages must be True, False, or 'auto'")
     return _run_cluster(dict(factors), (), ("factor",), (tuple(factors),), data_source,
                         load_kwargs=load_kwargs, metrics=metrics, warmup_bars=warmup_bars, slices=slices,
                         micro_batch_size=None, num_gpus=num_gpus, vram_safety_margin_mb=vram_safety_margin_mb,
-                        out_memmap_path=out_memmap_path, gs_kwargs=gs_kwargs, factor_mode=True)
+                        out_memmap_path=out_memmap_path, gs_kwargs=dict(gs_kwargs, reuse_factor_stages=reuse_factor_stages),
+                        factor_mode=True, scheduling="guided", placement=placement, shared_dir=shared_dir,
+                        worker_memory_fractions=worker_memory_fractions, summary_fields=summary_fields)
