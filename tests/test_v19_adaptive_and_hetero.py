@@ -152,6 +152,11 @@ def test_calibration_profile_reloads_and_can_be_disabled(tmp_path, monkeypatch):
 
     monkeypatch.setenv("SANDEVISTAN_AUTOTUNE", "1")
     measured = tuning.calibrate_device(torch.device("cuda:0"), rank=False)
+    if torch.cuda.get_device_capability(0) < (8, 0):
+        # The experimental pre-Ampere path deliberately bypasses calibration.
+        assert measured == {} and not list(tmp_path.glob("*.json"))
+        assert not tuning.prefer_radix(torch.device("cuda:0"), 8192, 256, spearman=True)
+        return
     assert len(list(tmp_path.glob("*.json"))) == 1
     assert measured["launch"]["fp64_fp32_ratio"] > 0
     assert all(record["spills"] == 0 for record in measured["launch"]["selected"].values())

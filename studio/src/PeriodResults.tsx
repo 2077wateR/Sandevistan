@@ -1,0 +1,255 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  colorOf,
+  dateWindows,
+  idLabel,
+  metric,
+  metricLabels,
+  paramsText,
+  rangeLabel,
+  rangeText,
+  type DateWindow,
+  type Field,
+  type Run,
+  type Row,
+} from './model.ts'
+import { SegmentedSwitch } from './prism/shared/SegmentedSwitch'
+import {
+  Table,
+  TableBody,
+  TableCaption,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from './prism/shared/dashboardcn/primitives/table'
+import { Pages, SelectField } from './ui.tsx'
+import { Sparkline } from './Chart.tsx'
+
+const fields: Field[] = ['total', 'annual_return', 'sharpe', 'max_drawdown', 'win_rate', 'ic_mean', 'icir']
+const pageSize = 10
+
+function PeriodDates({ start, end }: DateWindow) {
+  return (
+    <span className="period-dates">
+      <span>{start}</span> 至 <span>{end}</span>
+    </span>
+  )
+}
+
+type Props = {
+  report: Run
+  row: Row
+  index: number
+  change: (index: number) => void
+  select: (id: number) => void
+}
+
+export function PeriodResults({ report, row, index, change, select }: Props) {
+  const [view, setView] = useState<'one' | 'all'>('one')
+  const [field, setField] = useState<Field>('total')
+  const [page, setPage] = useState(0)
+  const table = useRef<HTMLDivElement>(null)
+  // A combination can also be selected in the chart while the matrix is open.
+  useEffect(() => setPage(Math.floor(row.id / pageSize)), [row.id, view])
+  useEffect(() => {
+    const container = table.current
+    if (!container || view !== 'one' || container.scrollHeight <= container.clientHeight) return
+    const active = container.querySelector('tr[data-selected="true"]')?.getBoundingClientRect()
+    const header = container.querySelector('thead th')?.getBoundingClientRect()
+    if (!active || !header) return
+    // Follow a period selected in the chart without moving the page away from the chart.
+    const bottom = container.getBoundingClientRect().top + container.clientHeight
+    if (active.bottom > bottom) container.scrollTop += active.bottom - bottom
+    else if (active.top < header.bottom) container.scrollTop -= header.bottom - active.top
+  }, [index, view])
+  const ranges = dateWindows(report.config)
+  const results = [report, ...(report.extraResults ?? [])]
+  const axes = report.config.axes
+  const all = view === 'all'
+  const caption = all ? '各组合分时段的' + metricLabels[field] : '组合 #' + idLabel(row.id) + ' 各时段表现'
+  return (
+    <>
+      <div className="filters period-toolbar">
+        {report.rows.length > 1 && (
+          <SegmentedSwitch
+            label="时段对比方式"
+            className="period-segments"
+            options={[
+              { value: 'one', label: '当前组合' },
+              { value: 'all', label: '全部组合' },
+            ]}
+            value={view}
+            onChange={setView}
+          />
+        )}
+        {all ? (
+          <SelectField
+            className="inline-select"
+            label="对比指标"
+            value={field}
+            onValueChange={(v) => setField(v as Field)}
+            options={Object.entries(metricLabels).map(([value, label]) => ({ value, label }))}
+          />
+        ) : (
+          <SelectField
+            className="inline-select"
+            label="参数组合"
+            value={String(row.id)}
+            onValueChange={(v) => select(+v)}
+            options={report.rows.map((r) => ({
+              value: String(r.id),
+              label: '#' + idLabel(r.id) + '　' + paramsText(r.params),
+            }))}
+          />
+        )}
+        <span className="subtle end">
+          {all ? '点击数值查看该组合与时段的曲线' : '切换时段时，参数组合保持不变'}
+        </span>
+      </div>
+      <div
+        key={view}
+        ref={table}
+        className="table-scroll period-table"
+        data-long={!all && ranges.length > pageSize ? true : undefined}
+        role="region"
+        tabIndex={0}
+        aria-label={caption}
+      >
+        <Table>
+          <TableCaption className="sr-only">{caption}</TableCaption>
+          <TableHeader>
+            <TableRow>
+              <TableHead scope="col">{all ? '组合' : '回测时段'}</TableHead>
+              {all ? (
+                <>
+                  {ranges.map((r, i) => (
+                    <TableHead scope="col" key={i}>
+                      {rangeLabel(i)}
+                      <small>
+                        <PeriodDates {...r} />
+                      </small>
+                    </TableHead>
+                  ))}
+                  {axes.map((axis) => (
+                    <TableHead scope="col" key={axis.name}>
+                      {axis.name}
+                    </TableHead>
+                  ))}
+                </>
+              ) : (
+                <>
+                  <TableHead scope="col">设置区间</TableHead>
+                  {fields.map((k) => (
+                    <TableHead scope="col" key={k}>
+                      {metricLabels[k]}
+                    </TableHead>
+                  ))}
+                  <TableHead scope="col">结算日数</TableHead>
+                  <TableHead scope="col">收益走势</TableHead>
+                </>
+              )}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {all
+              ? report.rows.slice(page * pageSize, (page + 1) * pageSize).map((r) => (
+                  <TableRow
+                    key={r.id}
+                    className="selectable"
+                    data-selected={r.id === row.id}
+                    onClick={() => select(r.id)}
+                  >
+                    <TableHead scope="row">
+                      <button
+                        type="button"
+                        className="choose"
+                        title={paramsText(r.params)}
+                        aria-pressed={r.id === row.id}
+                      >
+                        <span className="radio-dot" />#{idLabel(r.id)}
+                      </button>
+                    </TableHead>
+                    {results.map((part, i) => {
+                      const v = part.rows[r.id].metrics[field]
+                      const value = metric(field, v)
+                      return (
+                        <TableCell key={i} className={colorOf(field, v)}>
+                          <button
+                            type="button"
+                            className="period-cell"
+                            aria-pressed={index === i && r.id === row.id}
+                            aria-label={
+                              '组合 #' +
+                              idLabel(r.id) +
+                              '，' +
+                              rangeLabel(i) +
+                              '，' +
+                              metricLabels[field] +
+                              ' ' +
+                              value
+                            }
+                            onClick={() => change(i)}
+                          >
+                            {value}
+                          </button>
+                        </TableCell>
+                      )
+                    })}
+                    {axes.map((axis) => (
+                      <TableCell key={axis.name}>{r.params[axis.name]}</TableCell>
+                    ))}
+                  </TableRow>
+                ))
+              : results.map((part, i) => {
+                  const r = part.rows[row.id]
+                  const actual = part.baseDate + ' 至 ' + part.dates.at(-1)
+                  return (
+                    <TableRow
+                      key={i}
+                      className="selectable"
+                      data-selected={index === i}
+                      onClick={() => change(i)}
+                    >
+                      <TableHead scope="row">
+                        <button
+                          className="choose"
+                          type="button"
+                          aria-pressed={index === i}
+                          aria-label={'查看' + rangeLabel(i)}
+                        >
+                          <span className="radio-dot" />
+                          {rangeLabel(i)}
+                        </button>
+                      </TableHead>
+                      <TableCell>
+                        <PeriodDates {...ranges[i]} />
+                        {actual !== rangeText(ranges[i]) && (
+                          <small>
+                            实际 <PeriodDates start={part.baseDate} end={part.dates.at(-1)!} />
+                          </small>
+                        )}
+                      </TableCell>
+                      {fields.map((k) => (
+                        <TableCell key={k} className={colorOf(k, r.metrics[k])}>
+                          {metric(k, r.metrics[k])}
+                        </TableCell>
+                      ))}
+                      <TableCell>{part.dates.length}</TableCell>
+                      <TableCell>
+                        <Sparkline values={r.curves.gain} />
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
+          </TableBody>
+        </Table>
+      </div>
+      {all && <Pages count={report.rows.length} index={page} change={setPage} size={pageSize} label="组" />}
+      <p className="table-note">
+        各时段独立建仓和结算。导出 CSV 包含全部 {report.rows.length} 组参数 × {ranges.length}{' '}
+        个时段的完整指标。
+      </p>
+    </>
+  )
+}

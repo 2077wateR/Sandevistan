@@ -1,0 +1,230 @@
+import { Button } from './prism/shared/arc/free/button/button'
+import { Input } from './prism/shared/dashboardcn/primitives/input'
+import { useId, useRef, useState, type FormEvent } from 'react'
+import { LockKeyhole, Server } from 'lucide-react'
+import { api, autoPrepare, message, needsPassword, type NodeConfig } from './model.ts'
+import { Modal, Actions } from './ui.tsx'
+import { SegmentedSwitch } from './prism/shared/SegmentedSwitch'
+import { Checkbox } from './prism/shared/arc/free/checkbox/checkbox'
+import { PasswordField } from './prism/shared/arc/free/password-field/password-field'
+import './prism/shared/arc/free/foundation.css'
+
+const authOptions = [
+  { value: 'key', label: 'SSH 密钥' },
+  { value: 'password', label: '密码登录' },
+] as const
+const runtimeOptions = [
+  { value: 'auto', label: '自动准备' },
+  { value: 'project', label: '已有项目' },
+] as const
+
+export default function NodeForm({
+  node,
+  close,
+  saved,
+}: {
+  node?: NodeConfig
+  close: () => void
+  saved: (nodes: NodeConfig[], changedId?: string) => void
+}) {
+  const hintId = useId()
+  const [auth, setAuth] = useState<NodeConfig['auth']>(node?.auth ?? 'key')
+  const [remember, setRemember] = useState(node?.rememberPassword ?? true)
+  const [runtime, setRuntime] = useState<'auto' | 'project'>(!node || autoPrepare(node) ? 'auto' : 'project')
+  const [root, setRoot] = useState(node?.root ?? '')
+  const auto = runtime === 'auto'
+  const existing = node && autoPrepare(node) ? node.root : ''
+  const [host, setHost] = useState(node?.host ?? '')
+  const [port, setPort] = useState(String(node?.port ?? 22))
+  const sameAddress = node?.host === host && node.port === Number(port)
+  const retain = sameAddress && node.hasPassword
+  const alert = useRef<HTMLDivElement>(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault()
+    if (busy) return
+    const values = new FormData(e.currentTarget)
+    const password = auth === 'password' ? values.get('password') || undefined : undefined
+    setError('')
+    setBusy(true)
+    try {
+      const nodes = await api<NodeConfig[]>('nodes', {
+        id: node?.id,
+        name: values.get('name'),
+        host,
+        port: Number(port),
+        root: auto ? existing : root.trim(),
+        autoPrepare: auto,
+        auth,
+        rememberPassword: auth === 'password' ? remember : undefined,
+        password,
+      })
+      saved(nodes, password ? node?.id : undefined)
+    } catch (error) {
+      setError(message(error))
+      requestAnimationFrame(() => alert.current?.focus())
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Modal title={node ? '编辑远程节点' : '添加远程 GPU'} icon={Server} close={close} style="node-editor">
+      <form
+        method="post"
+        action="/api/nodes"
+        aria-label="远程节点配置"
+        onSubmit={submit}
+        onInput={() => setError('')}
+      >
+        <div className="modal-body">
+          <label className="field">
+            节点名称
+            <Input
+              data-focus={!node || !needsPassword(node) ? '' : undefined}
+              required
+              maxLength={40}
+              placeholder="例如，研究服务器"
+              name="name"
+              defaultValue={node?.name}
+            />
+          </label>
+          <div className="fields host">
+            <label className="field">
+              SSH 主机
+              <Input
+                required
+                autoComplete="section-ssh username"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                name="host"
+                value={host}
+                onChange={(e) => setHost(e.target.value)}
+                placeholder="user@host 或 SSH 别名"
+              />
+            </label>
+            <label className="field">
+              端口
+              <Input
+                required
+                type="number"
+                min={1}
+                max={65535}
+                name="port"
+                value={port}
+                onChange={(e) => setPort(e.target.value)}
+              />
+            </label>
+          </div>
+          <div className="field node-auth">
+            <span aria-hidden="true">认证方式</span>
+            <SegmentedSwitch
+              label="认证方式"
+              options={authOptions}
+              value={auth}
+              onChange={setAuth}
+              className="auth-switch"
+            />
+          </div>
+          {auth === 'password' && (
+            <div className="arc-ui node-password">
+              <PasswordField
+                key={host + ':' + port}
+                name="password"
+                label="SSH 密码"
+                data-focus={node && needsPassword(node) ? '' : undefined}
+                autoComplete="section-ssh current-password"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                className="ssh-input"
+                aria-describedby={hintId}
+                required={!retain}
+                placeholder={retain ? '留空沿用当前密码' : '请输入远程账号的登录密码'}
+                messages={{ showPassword: '显示密码', hidePassword: '隐藏密码' }}
+              />
+              <p className="subtle" id={hintId}>
+                {retain
+                  ? '留空沿用当前密码，填写后替换。'
+                  : node?.hasPassword
+                    ? '账号、主机或端口已更改，请重新填写密码。'
+                    : node?.rememberPassword
+                      ? '无法读取已保存的密码，请解锁本机凭据库后刷新，或重新填写。'
+                      : '请填写远程账号的登录密码。'}
+              </p>
+              <Checkbox
+                label="在本机记住密码"
+                checked={remember}
+                onCheckedChange={(value) => setRemember(value === true)}
+                description={
+                  remember
+                    ? '由操作系统保护，重启工作台后仍可使用。'
+                    : node?.rememberPassword
+                      ? '保存后移除已记住的密码，仅本次使用。'
+                      : '仅本次使用，重启工作台后需重新填写。'
+                }
+              />
+            </div>
+          )}
+          <div className="field node-auth">
+            <span aria-hidden="true">回测环境</span>
+            <SegmentedSwitch
+              label="回测环境"
+              options={runtimeOptions}
+              value={runtime}
+              onChange={setRuntime}
+              className="auth-switch"
+            />
+          </div>
+          {auto ? (
+            <p className="subtle">
+              {existing ? <>优先使用 {existing}，缺少环境时启用轻量运行包。</> : 'Linux 节点无需预装项目。'}
+              确认回测后，工作台会按需在远端用户目录创建或复用运行包，并用本机 GPU 准备行情。
+            </p>
+          ) : (
+            <>
+              <label className="field">
+                远端项目目录
+                <Input
+                  required
+                  name="root"
+                  maxLength={256}
+                  value={root}
+                  onChange={(e) => setRoot(e.target.value)}
+                  placeholder="例如 /home/user/Sandevistan 或 D:\Sandevistan"
+                />
+              </label>
+              <p className="subtle">节点需有同版 Studio、.venv 和同名行情数据。此模式不会创建运行包。</p>
+            </>
+          )}
+          <div className="notice">
+            <LockKeyhole size={17} />
+            <div>
+              {auth === 'key' &&
+                (node?.hasPassword || node?.rememberPassword) &&
+                '保存后将清除此节点的密码。'}
+              保存不会自动连接。检测显卡只读，连接时校验 SSH 主机指纹。
+            </div>
+          </div>
+          {error && (
+            <div className="error-text" role="alert" ref={alert} tabIndex={-1}>
+              {error}
+            </div>
+          )}
+        </div>
+        <Actions close={close}>
+          <Button
+            variant="primary"
+            className="arc-ui studio-control button primary"
+            disabled={busy}
+            loading={busy}
+            type="submit"
+          >
+            保存节点
+          </Button>
+        </Actions>
+      </form>
+    </Modal>
+  )
+}

@@ -16,7 +16,26 @@ RAY_USAGE_STATS_ENABLED=0 python -m pytest tests -q -rs
 python -m benchmarks.stress.fuzz_ast --seed 261212 --cases 500
 ```
 
-The suite runs local GPU jobs, including Ray. Two tests require two physical CUDA devices. The worker tests in [test_remote_grid.py](test_remote_grid.py) substitute a local shell for SSH, compile the worker locally and execute CUDA code in a separate process on the same GPU. They require no login, listening port or market files. Check [the remote grid guide](../docs/remote-grid.md) before using another host.
+The suite runs local GPU jobs, including Ray. Four tests require at least two physical CUDA devices. The worker tests in [test_remote_grid.py](test_remote_grid.py) substitute a local shell for SSH, compile the worker locally and execute CUDA code in a separate process on the same GPU. They require no login, listening port or market files. Check [the remote grid guide](../docs/remote-grid.md) before using another host.
+
+## 原生 Windows x64 · Native Windows preview
+
+在 Windows PowerShell 中克隆同一验证分支，在项目根目录执行下列命令。请先按 [Windows 安装指南](../docs/windows.md) 准备 64 位 Python 3.12 和显卡驱动。仅装了核心 wheel 时还需要检出源码才能运行测试。
+
+```powershell
+git clone --branch codex/remote-grid-validation --single-branch https://github.com/2077wateR/Sandevistan.git
+cd Sandevistan
+.\install-windows.cmd
+.\.venv\Scripts\python.exe -m pip install ".[test,linux-workers]" TA-Lib
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe -m pytest -q -rs tests
+.\.venv\Scripts\python.exe -m pytest -q -rs studio\tests
+.\.venv\Scripts\python.exe tools\validate_nodes.py --devices 0
+```
+
+单卡机器会跳过需要多张实体卡的用例。可选依赖、操作系统与 GPU 架构也会影响跳过项。获取同机双卡后，先执行 `.\.venv\Scripts\python.exe -m sandevistan.check --devices 0 1`，再使用 `tools\validate_nodes.py --devices 0 1` 核对两个设备的任务数和数值结果。另见 [Studio 测试说明](../studio/README.md#验证)。
+
+The Windows suite uses local synthetic inputs and a local worker process. Single-GPU checks do not establish same-host multi-GPU behavior or cross-host SSH performance. See the [Windows guide](../docs/windows.md#english) for the verification commands and remaining hardware checks.
 
 ## 版本间数值对照 · Fixed-input comparisons
 

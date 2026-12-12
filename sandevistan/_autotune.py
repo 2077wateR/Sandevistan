@@ -1,5 +1,6 @@
 """Measure zero-spill launch candidates and persist results per CUDA device."""
 
+from contextlib import contextmanager
 from functools import lru_cache, partial
 import json
 import os
@@ -89,15 +90,27 @@ def prefer_radix(device, width, rows, *, spearman):
     return (width >= 4096 and rows >= rows_for_medium_width) or (width >= 5718 and rows >= 64)
 
 
-def _publish(path, sections):
-    # flock protects the read-modify-write across Ray processes. Atomic rename
-    # lets launch sites read without locking or seeing a partially written file.
+@contextmanager
+def _profile_lock(path):
+    if os.name == "nt":
+        from filelock import FileLock
+
+        with FileLock(str(path), timeout=60):
+            yield
+        return
     import fcntl
 
+    with path.open("a") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        yield
+
+
+def _publish(path, sections):
+    # Serialize the read-modify-write across actors. Atomic replacement lets
+    # launch sites read without locking or seeing a partially written file.
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.with_suffix(".lock").open("a") as lock_file:
-            fcntl.flock(lock_file, fcntl.LOCK_EX)
+        with _profile_lock(path.with_suffix(".lock")):
             try:
                 revision = path.stat()
                 previous = _read_profile(path, (revision.st_ino, revision.st_mtime_ns))

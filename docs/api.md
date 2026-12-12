@@ -34,11 +34,15 @@ This reference groups the names exported by `import sandevistan as sdv`. The lin
 - `cluster_grid_search(builder, params, data_source, num_gpus=2)` 以主机侧参数轴展开笛卡尔积。构造函数在 Actor 内从 `data.close` 等本地输入建立表达式。数据源可以是文件，或 `{"inputs": {"close": close_on_host}, "fwd_ret": returns_on_host}`。跨节点使用每个 Actor 都能读取的路径。 / Ray expands the host parameter axes as a Cartesian product. Build expressions with worker-local data. Pass file sources or host arrays in the shown mapping, with worker-readable paths across nodes.
 - 多卡返回的 `summary` 按 `param_names`、`slice_names`、`metric_names` 排列。IC 列为平均 IC。 / Multi-GPU `summary` axes follow `param_names`, `slice_names`, and `metric_names`. IC columns contain mean IC. For factor evaluation the first axis follows the caller's factor order.
 
-### 本机和远端各一张卡 · Two hosts
+### 本机与多台远端 · Direct GPU grids
 
-`cluster_grid_search(..., remote_gpu=sdv.RemoteGPU("user@host"))` 通过 SSH 运行参数网格。行情在本机读取，远端只需 NVIDIA 驱动和基本系统工具。详见[远端网格示例和限制](remote-grid.md)。省略此参数时仍使用 Ray。可查阅[兼容版本表](compatibility.md)选择本机环境。
+`cluster_grid_search(..., local_devices=[0, 1])` 在 Linux 或[原生 Windows](windows.md) 上直连两张本机 GPU。编号以 PyTorch 可见顺序为准。每张卡单独加载输入，构造函数应始终生成同一表达式。输出顺序与原笛卡尔积一致。
 
-With `remote_gpu`, the controller builds native kernels and sends the required data to one trusted SSH host. See the [example and deployment requirements](remote-grid.md). Omitting this argument retains the Ray path. See the [version matrix](compatibility.md) for the controller.
+Pass `local_devices=[0, 1]` for two visible local GPUs without Ray. Each device holds its own data and builds the same expression. To mix local and SSH devices, set both `local_devices` and `remote_gpu`.
+
+`cluster_grid_search(..., remote_gpu=sdv.RemoteGPU("user@host"))` 通过 SSH 运行参数网格。向 `remote_gpu` 传入两个目标组成的列表，即可让本机与两个远端各使用一张卡。可按目标指定 `platform="linux"`（默认）、`"wsl"` 或 `"windows"`。同时省略 `local_devices` 和 `remote_gpu` 时使用 Ray。详见[三机示例和限制](remote-grid.md)和[本机版本表](compatibility.md)。
+
+Pass one `RemoteGPU` or a nonempty sequence to `remote_gpu`. The controller compiles kernels and sends required data to each trusted target. The GPU count is the selected local count (one by default) plus the target count. See the [three-host example and requirements](remote-grid.md) and [version matrix](compatibility.md). Omitting both arguments retains the Ray path.
 
 ### 时间与收益口径 · Timing and returns
 

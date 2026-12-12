@@ -134,6 +134,16 @@ def test_wide_rank_and_spearman_spills_and_bounded_workspace(monkeypatch):
                 assert torch.cuda.max_memory_allocated() - before <= 32 * 1024**2
                 np.testing.assert_allclose(actual.cpu(), _reference_ic(x, y), atol=1e-6, rtol=0, equal_nan=True)
                 continue
+            if torch.cuda.get_device_capability(device) < (8, 0):
+                # Turing always uses bitonic, including when radix is requested.
+                # Verify the kernels that actually ran and the smaller SM75 limit.
+                assert device not in cross_triton._RANK_RADIX_WORKSPACES
+                for kernel in (cross_triton._cs_rank_kernel, grid_eval._wide_spearman_kernel):
+                    compiled = tuple(kernel.device_caches[index][0].values())
+                    assert compiled and all(b.n_spills == 0 and b.metadata.shared <= 64 * 1024 for b in compiled)
+                np.testing.assert_allclose(bitonic.cpu(), _reference_ic(values, returns),
+                                           atol=1e-6, rtol=0, equal_nan=True)
+                continue
             for kernel in (cross_triton._cs_rank_radix_kernel, grid_eval._wide_spearman_radix_kernel):
                 compiled = tuple(kernel.device_caches[index][0].values())
                 assert compiled and all(binary.n_spills == 0 for binary in compiled)

@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-from dataclasses import dataclass
-from functools import lru_cache
 import os
-from pathlib import Path
 import platform
 import re
 import select
 import shlex
 import struct
 import subprocess
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
+from typing import Literal
+from uuid import UUID
 
 import numpy as np
 
@@ -24,6 +26,8 @@ class RemoteGPU:
 
     Use an SSH alias for custom credentials, proxies or IPv6. The default port
     comes from OpenSSH configuration. The timeout bounds idle I/O in seconds.
+    For Windows x64 OpenSSH with cmd.exe, choose platform="wsl" to use the
+    account's default WSL 2 distribution or "windows" for a native worker.
     Constructing this object never starts a connection.
     """
 
@@ -31,12 +35,15 @@ class RemoteGPU:
     port: int | None = None
     device: int = 0
     timeout: int = 120
+    platform: Literal["linux", "wsl", "windows"] = "linux"
 
     def __post_init__(self):
         if not isinstance(self.host, str) or not re.fullmatch(
             r"(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?[A-Za-z0-9_][A-Za-z0-9_.-]*", self.host
         ):
             raise ValueError("host must be an SSH hostname or [user@]alias")
+        if self.platform not in ("linux", "wsl", "windows"):
+            raise ValueError("platform must be 'linux', 'wsl' or 'windows'")
         for name, value, lower, upper in (("device", self.device, 0, 65535),
                                           ("port", 22 if self.port is None else self.port, 1, 65535),
                                           ("timeout", self.timeout, 1, 86400)):
@@ -44,19 +51,30 @@ class RemoteGPU:
                 raise ValueError(f"{name} must be an integer between {lower} and {upper}")
 
 
-@lru_cache(maxsize=1)
-def _worker_image() -> bytes:
+@lru_cache(maxsize=2)
+def _worker_image(system="linux") -> bytes:
     import triton
 
-    if platform.system() != "Linux" or platform.machine() != "x86_64":
-        raise RuntimeError("RemoteGPU currently requires Linux x86-64 on both machines")
+    controller = platform.system()
+    if controller not in ("Linux", "Windows") or platform.machine().lower() not in ("amd64", "x86_64"):
+        raise RuntimeError("RemoteGPU requires a Linux or Windows x86-64 controller")
     include = Path(triton.__file__).parent / "backends/nvidia/include"
+    source = Path(__file__).with_name("_cuda_worker.c")
     with TemporaryDirectory(prefix="sdv-cc-") as directory:
+        if controller == "Windows":
+            from ._remote_windows import linux_worker, native_worker
+
+            build = native_worker if system == "windows" else linux_worker
+            return build(source, include, Path(directory))
+        if system == "windows":
+            from ._remote_windows import build_worker
+
+            return build_worker(source, include, Path(directory))
         image = Path(directory) / "worker"
         try:
             subprocess.run([
                 "cc", "-std=c11", "-O2", "-Wall", "-Wextra", f"-I{include}",
-                str(Path(__file__).with_name("_cuda_worker.c")), "-Wl,-l:libcuda.so.1",
+                str(source), "-Wl,-l:libcuda.so.1",
                 "-o", str(image),
             ], check=True, capture_output=True, text=True)
         except (OSError, subprocess.CalledProcessError) as exc:
@@ -67,7 +85,11 @@ def _worker_image() -> bytes:
         return image.read_bytes()
 
 
-def _bootstrap(size):
+def _bootstrap(size, system="linux"):
+    if system == "windows":
+        from ._remote_windows import bootstrap
+
+        return bootstrap(size)
     # Only the length of our own executable is interpolated into shell text.
     script = (
         'set -eu; umask 077; d=$(mktemp -d); '
@@ -75,6 +97,8 @@ def _bootstrap(size):
         f'head -c {size} >"$d/worker"; chmod 700 "$d/worker"; '
         'printf SDVBOOT1; "$d/worker"'
     )
+    if system == "wsl":
+        return subprocess.list2cmdline(["wsl.exe", "--exec", "sh", "-c", script])
     return "exec sh -c " + shlex.quote(script)
 
 
@@ -84,7 +108,7 @@ def _ssh_command(target, size):
         "-o", "ClearAllForwardings=yes", "-o", f"ConnectTimeout={target.timeout}",
         "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
         *([] if target.port is None else ["-p", str(target.port)]),
-        "--", target.host, _bootstrap(size),
+        "--", target.host, _bootstrap(size, target.platform),
     ]
 
 
@@ -101,15 +125,24 @@ class Buffer:
 
 
 class _Channel:
-    def __init__(self, process, target, image):
+    def __init__(self, process, target, image, pipes=None, *, cached=False):
+        self._pipes = pipes
         self._input = process.stdout.fileno()
         self._output = process.stdin.fileno()
         self._timeout = target.timeout
         self.sent = self.received = self.allocated = 0
         self._buffers = self._kernels = 0
-        for fd in (self._input, self._output):
-            os.set_blocking(fd, False)
-        self._write(image)
+        if pipes is None:
+            for fd in (self._input, self._output):
+                os.set_blocking(fd, False)
+        self.reused = False
+        if cached:
+            status = self._read(8)
+            if status not in (b"SDVREUSE", b"SDVWRITE"):
+                raise RuntimeError("Unexpected CUDA worker cache response")
+            self.reused = status == b"SDVREUSE"
+        if not self.reused:
+            self._write(image)
         if self._read(8) != b"SDVBOOT1":
             raise RuntimeError("Unexpected worker startup output. Check non-interactive SSH shell output.")
         self._write(struct.pack("<I", target.device))
@@ -118,11 +151,18 @@ class _Channel:
         if magic != b"SDVCUDA1" or ordinal != target.device or not 0 < self.free <= self.total:
             raise RuntimeError("Invalid CUDA worker handshake")
         self.name = name.split(b"\0", 1)[0].decode("utf-8", "replace")
-        if self.sm < 80 or self.sm >= 200:
-            raise RuntimeError(f"Unsupported remote GPU SM {self.sm}. Expected NVIDIA sm_80 or newer.")
+        if self.sm < 75 or self.sm >= 200:
+            raise RuntimeError(f"Unsupported remote GPU SM {self.sm}. Expected NVIDIA sm_75 or newer.")
 
     def _transfer(self, data, *, write):
         view = memoryview(data).cast("B")
+        if self._pipes is not None:
+            self._pipes.transfer(view, write)
+            if write:
+                self.sent += len(view)
+            else:
+                self.received += len(view)
+            return
         fd = self._output if write else self._input
         poll = select.poll()
         poll.register(fd, select.POLLOUT if write else select.POLLIN)
@@ -149,6 +189,18 @@ class _Channel:
         data = bytearray(length)
         self._transfer(data, write=False)
         return data
+
+    def device_uuid(self):
+        self._write(_FRAME.pack(ord("U"), 0, 0))
+        return str(UUID(bytes=bytes(self._read(16))))
+
+    def reset(self):
+        """Release a completed program before reusing this SSH connection."""
+        self._write(_FRAME.pack(ord("D"), 0, 0))
+        self.free, = struct.unpack("<Q", self._read(8))
+        if not 0 < self.free <= self.total:
+            raise RuntimeError("Invalid CUDA worker memory response")
+        self._buffers = self._kernels = self.allocated = 0
 
     def allocate(self, elements, dtype=np.float32):
         dtype = np.dtype(dtype)
@@ -215,17 +267,24 @@ class _Channel:
 
 
 @contextmanager
-def connect(target):
-    """Upload one ephemeral worker. Fail closed on short reads and nonzero exits."""
-    image = _worker_image()
+def connect(target, *, cached_command=None):
+    """Use the ephemeral transport unless a caller supplies a cache-aware launcher."""
+    image = _worker_image("windows") if target.platform == "windows" else _worker_image()
+    command = _ssh_command(target, len(image)) if cached_command is None else cached_command(image)
     with TemporaryFile() as errors, subprocess.Popen(
-        _ssh_command(target, len(image)), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=errors, bufsize=0,
     ) as process:
         try:
-            worker = _Channel(process, target, image)
-            yield worker
-            worker.finish()
+            pipes = nullcontext()
+            if os.name == "nt":
+                from ._remote_windows import WindowsPipes
+
+                pipes = WindowsPipes(process, target.timeout)
+            with pipes as transport:
+                worker = _Channel(process, target, image, transport, cached=cached_command is not None)
+                yield worker
+                worker.finish()
             process.stdin.close()
             if process.wait(timeout=target.timeout):
                 raise EOFError("CUDA worker exited without completing the grid")
@@ -237,7 +296,8 @@ def connect(target):
                 process.kill()
             errors.seek(max(0, errors.seek(0, os.SEEK_END) - 2048))
             message = errors.read(2048).decode("utf-8", "replace").strip()
-            raise RuntimeError(f"CUDA worker failed on {target.host}: {message or exc}") from exc
+            port = f":{target.port}" if target.port is not None else ""
+            raise RuntimeError(f"CUDA worker failed on {target.host}{port}: {message or exc}") from exc
         finally:
             process.stdin.close()
             if process.poll() is None:

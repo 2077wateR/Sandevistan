@@ -1,0 +1,131 @@
+import { useEffect, useRef } from 'react'
+import { EditorState } from '@codemirror/state'
+import {
+  EditorView,
+  keymap,
+  lineNumbers,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  drawSelection,
+  tooltips,
+} from '@codemirror/view'
+import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
+import {
+  autocompletion,
+  completionKeymap,
+  closeBrackets,
+  closeBracketsKeymap,
+  type CompletionContext,
+} from '@codemirror/autocomplete'
+import { bracketMatching, syntaxHighlighting, HighlightStyle } from '@codemirror/language'
+import { tags as t } from '@lezer/highlight'
+import { python } from '@codemirror/lang-python'
+import type { Bootstrap, Config } from './model.ts'
+
+const syntax = HighlightStyle.define([
+  { tag: t.comment, color: 'var(--comment)' },
+  { tag: [t.keyword, t.operator, t.definitionOperator], color: 'var(--code-op)' },
+  { tag: [t.name, t.variableName], color: 'var(--code-name)' },
+  {
+    tag: [t.function(t.variableName), t.standard(t.variableName)],
+    color: 'var(--code-fn)',
+    fontWeight: '550',
+  },
+  { tag: [t.string, t.number], color: 'var(--code-val)' },
+  { tag: [t.paren, t.squareBracket], color: 'var(--muted)' },
+])
+
+export type EditorMethods = { insert: (text: string) => void; focus: () => void }
+type Props = {
+  config: Config
+  info: Bootstrap
+  onEdit: (text: string) => void
+  handle: React.RefObject<EditorMethods | null>
+  full?: boolean
+  wrap?: boolean
+}
+export default function Editor(props: Props) {
+  const root = useRef<HTMLDivElement>(null)
+  const view = useRef<EditorView | null>(null)
+  const current = useRef(props)
+  current.current = props
+  useEffect(() => {
+    function suggest(ctx: CompletionContext) {
+      const token = ctx.matchBefore(/\w*/)
+      if (!token || (token.from === token.to && !ctx.explicit)) return null
+      const { config, info } = current.current
+      return {
+        from: token.from,
+        options: [
+          ...config.axes.map((a) => ({ label: a.name, type: 'variable', detail: '网格参数' })),
+          ...info.fields.map((f) => ({ label: f, type: 'property', detail: '行情字段' })),
+          ...Object.entries(info.functions).map(([label, [, description]]) => ({
+            label,
+            type: 'function',
+            detail: description,
+            apply: (v: EditorView, _: unknown, from: number, to: number) =>
+              v.dispatch({
+                changes: { from, to, insert: label + '()' },
+                selection: { anchor: from + label.length + 1 },
+              }),
+          })),
+        ],
+      }
+    }
+    const v = new EditorView({
+      parent: root.current!,
+      state: EditorState.create({
+        doc: current.current.config.code,
+        extensions: [
+          lineNumbers(),
+          current.current.wrap ? EditorView.lineWrapping : [],
+          history(),
+          drawSelection(),
+          highlightActiveLine(),
+          highlightActiveLineGutter(),
+          // Keep the editable surface as the keyboard target when the code pane scrolls horizontally.
+          EditorView.contentAttributes.of({
+            'aria-label': '因子策略代码',
+            spellcheck: 'false',
+            tabindex: '0',
+          }),
+          python(),
+          bracketMatching(),
+          closeBrackets(),
+          syntaxHighlighting(syntax),
+          // Escape the clipped workbench card, but keep popups inside native dialogs.
+          tooltips({ parent: root.current!.closest('dialog') ? undefined : document.body }),
+          autocompletion({ override: [suggest], icons: false, activateOnTypingDelay: 150 }),
+          keymap.of([...closeBracketsKeymap, ...completionKeymap, ...defaultKeymap, ...historyKeymap]),
+          EditorView.updateListener.of((u) => {
+            if (u.docChanged) {
+              const text = u.state.doc.toString()
+              if (current.current.config.code !== text) current.current.onEdit(text)
+            }
+          }),
+        ],
+      }),
+    })
+    view.current = v
+    const handle = current.current.handle
+    handle.current = {
+      focus: () => v.focus(),
+      insert: (text) => {
+        v.dispatch(v.state.replaceSelection(text))
+        v.focus()
+      },
+    }
+    if (current.current.full) v.focus()
+    return () => {
+      v.destroy()
+      view.current = null
+      handle.current = null
+    }
+  }, [])
+  useEffect(() => {
+    const v = view.current
+    if (v && v.state.doc.toString() !== props.config.code)
+      v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: props.config.code } })
+  }, [props.config.code])
+  return <div ref={root} className={'editor' + (props.full ? ' full' : '')} />
+}

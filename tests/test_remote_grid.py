@@ -1,9 +1,11 @@
 """Real CUDA execution with only the SSH process replaced by a local shell."""
 
 import builtins
+from contextlib import contextmanager
 import os
 import platform
 import sys
+from threading import Event
 from types import SimpleNamespace
 
 import numpy as np
@@ -16,10 +18,12 @@ from sandevistan._grid_report import field_tensor
 
 
 CUDA = pytest.mark.skipif(
-    not torch.cuda.is_available() or sys.platform != "linux" or platform.machine() != "x86_64",
-    reason="native worker tests require Linux x86-64 and CUDA",
+    not torch.cuda.is_available() or sys.platform not in ("linux", "win32")
+    or platform.machine().lower() not in ("amd64", "x86_64"),
+    reason="native worker tests require Linux/Windows x86-64 and CUDA",
 )
-TARGET = sdv.RemoteGPU("test@worker.invalid", port=2222)
+TARGET = sdv.RemoteGPU("test@worker.invalid", port=2222, platform="windows" if os.name == "nt" else "linux")
+FAILED_COMMAND = [sys.executable, "-c", "import sys; sys.exit('unavailable')"]
 
 
 @pytest.fixture
@@ -27,14 +31,21 @@ def local_worker(monkeypatch, tmp_path):
     # Preserve driver ordinals on hosts with masked devices. No Python
     # environment or project files are passed to the worker.
     def shell(target, size):
+        if os.name == "nt":
+            assert target.platform == "windows"
+            return transport._bootstrap(size, "windows")
         variables = [f"TMPDIR={tmp_path}", "PATH=/usr/bin:/bin"]
         if "CUDA_VISIBLE_DEVICES" in os.environ:
             variables.append(f"CUDA_VISIBLE_DEVICES={os.environ['CUDA_VISIBLE_DEVICES']}")
         return ["env", "-i", *variables, "sh", "-c", transport._bootstrap(size)]
 
+    if os.name == "nt":
+        monkeypatch.setenv("TMP", str(tmp_path))
+        monkeypatch.setenv("TEMP", str(tmp_path))
     monkeypatch.setattr(transport, "_ssh_command", shell)
     yield TARGET
     assert not list(tmp_path.glob("tmp.*"))
+    assert not list(tmp_path.glob("sdv-*.exe"))
 
 
 def market(t=81, n=77, *, mask=False):
@@ -61,10 +72,16 @@ def ema(data):
 
 def compare(builder, axes, data, target, *, metrics=("ic",), **kwargs):
     grid = sdv.cluster_grid_search(builder, axes, data, remote_gpu=target, metrics=metrics, **kwargs)
-    assert [worker["role"] for worker in grid.worker_stats] == ["local", "remote"]
+    targets = (target,) if isinstance(target, sdv.RemoteGPU) else target or ()
+    devices = kwargs.get("local_devices", [torch.cuda.current_device()])
+    assert [worker["role"] for worker in grid.worker_stats] == ["local"] * len(devices) + ["remote"] * len(targets)
+    assert [w["phys_id"] for w in grid.worker_stats[:len(devices)]] == devices
     assert all(w["combos_done"] for w in grid.worker_stats)
     assert sum(w["combos_done"] for w in grid.worker_stats) == grid.total_combos
-    assert grid.worker_stats[1]["bytes_received"] > 168
+    for worker, endpoint in zip(grid.worker_stats[len(devices):], targets, strict=True):
+        assert worker["bytes_received"] > 168
+        assert (worker["host"], worker["port"], worker["platform"]) == (
+            endpoint.host, endpoint.port, endpoint.platform)
     tensor_data = SimpleNamespace(close=torch.as_tensor(data["inputs"]["close"], device="cuda"))
     paired = dict(zip(axes, [v.ravel() for v in np.meshgrid(*axes.values(), indexing="ij")], strict=True))
     options = {k: kwargs[k] for k in ("slices", "config", "warmup_bars", "fuse_online_ic", "portfolio_config")
@@ -81,6 +98,145 @@ def compare(builder, axes, data, target, *, metrics=("ic",), **kwargs):
             np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12, equal_nan=True,
                                        err_msg=f"{name} ({window})")
     return grid
+
+
+@pytest.mark.parametrize("devices", [[], [0, 0], [-1], [True], [1.5], "0", 0, [0, 2]])
+def test_invalid_explicit_devices_fail_before_opening_data(monkeypatch, devices):
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    with pytest.raises((ValueError, TypeError), match="local_devices"):
+        sdv.cluster_grid_search(ema, {"period": [3, 4]}, {}, local_devices=devices)
+
+
+@CUDA
+@pytest.mark.parametrize("scheduling", ["guided", "static"])
+def test_direct_grid_does_not_require_ray_or_ssh(monkeypatch, tmp_path, scheduling):
+    original = builtins.__import__
+
+    def no_ray(name, *args, **kwargs):
+        if name == "ray" or name.startswith("ray."):
+            pytest.fail("direct mode imported Ray")
+        return original(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_ray)
+    monkeypatch.setattr(transport, "_ssh_command", lambda *_: pytest.fail("local grid attempted SSH"))
+    current = torch.cuda.current_device()
+    with torch.cuda.stream(torch.cuda.Stream()):
+        grid = compare(macd, {"slow": [11, 12], "fast": [2, 3, 5]}, market(mask=True), None,
+                       local_devices=[current], scheduling=scheduling, micro_batch_size=2,
+                       metrics=("ic", "rank_ic", "long_short"), out_memmap_path=tmp_path / "出力.npy")
+    assert grid.worker_stats[0]["batches_done"] >= 3
+    assert torch.cuda.current_device() == current
+
+
+@CUDA
+def test_direct_grid_combines_local_and_ssh_worker(local_worker):
+    compare(ema, {"period": [1, 4, 7, 8]}, market(), local_worker, local_devices=[torch.cuda.current_device()])
+
+
+@CUDA
+@pytest.mark.parametrize("scheduling", ["guided", "static"])
+def test_concurrent_local_dispatch_on_single_gpu(monkeypatch, scheduling):
+    # Exercise both threads on one physical card. The public API rejects duplicates.
+    import sandevistan.cluster as cluster
+
+    index = torch.cuda.current_device()
+    monkeypatch.setattr(cluster, "_local_ordinals", lambda devices: tuple(devices))
+    compare(ema, {"period": list(range(1, 28))}, market(), None, local_devices=[index, index],
+            scheduling=scheduling, micro_batch_size=3, metrics=("ic", "rank_ic"))
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two CUDA devices")
+def test_direct_grid_uses_both_selected_devices():
+    current = torch.cuda.current_device()
+    grid = compare(ema, {"period": [1, 2, 3, 4, 6]}, market(), None, local_devices=[1, 0], scheduling="static")
+    assert [w["combos_done"] for w in grid.worker_stats] == [3, 2]
+    assert torch.cuda.current_device() == current
+
+
+@CUDA
+@pytest.mark.parametrize("scheduling", ["guided", "static"])
+def test_multiple_workers_share_one_grid(local_worker, scheduling, tmp_path):
+    targets = [local_worker, sdv.RemoteGPU(local_worker.host, port=2233, platform=local_worker.platform)]
+    grid = compare(macd, {"slow": [10, 13], "fast": [4, 3, 6, 2]}, market(n=153), targets,
+                   metrics=("ic", "rank_ic", "long_short"), micro_batch_size=2, scheduling=scheduling,
+                   out_memmap_path=tmp_path / "grid.npy")
+    if scheduling == "static":
+        assert [w["combos_done"] for w in grid.worker_stats] == [3, 3, 2]
+    np.testing.assert_array_equal(np.load(tmp_path / "grid.fields.npy"), grid.field_summary)
+    tiny = compare(ema, {"period": [3, 1, 2]}, market(), tuple(targets), scheduling=scheduling, num_gpus=3)
+    assert [w["combos_done"] for w in tiny.worker_stats] == [1, 1, 1]
+
+
+def test_check_multi_gpu_targets_before_accessing_data():
+    other = sdv.RemoteGPU(TARGET.host, port=2233, platform="wsl")
+    for targets, count, reason in [
+        ([], None, "nonempty"),
+        ([TARGET, "bad"], None, "RemoteGPU"),
+        ([TARGET, sdv.RemoteGPU(TARGET.host, port=2222, timeout=5)], None, "Duplicate"),
+        ([TARGET, other], 2, "num_gpus"),
+        ([TARGET, other], None, "at least 3"),
+        (TARGET, 3, "num_gpus"),
+    ]:
+        with pytest.raises(ValueError, match=reason):
+            sdv.cluster_grid_search(ema, {"period": [2, 3]}, {}, remote_gpu=targets, num_gpus=count)
+
+
+@pytest.mark.parametrize("scheduling", ["static", "guided"])
+def test_slow_start_cannot_starve_a_remote_worker(scheduling):
+    from sandevistan._remote_grid import _dispatch
+    from sandevistan.cluster import LazyParamChunker
+
+    chunker = LazyParamChunker(("x",), (np.arange(37),), 16)
+    seen = []
+    local_done = Event()
+
+    class Sink:
+        block_shape = ()
+
+        @staticmethod
+        def write(indices, block):
+            np.testing.assert_array_equal(block, np.arange(indices.start, indices.stop))
+            seen.extend(block.tolist())
+
+    @contextmanager
+    def device(index, limit):
+        if index:
+            assert local_done.wait(timeout=5)
+
+        def job(params, count):
+            assert 1 <= count <= limit
+            return params["x"]
+
+        yield job, limit, {}
+        if index == 0:
+            local_done.set()
+
+    workers = [device(i, limit) for i, limit in enumerate((16, 1, 3))]
+    stats, finishes, _ = _dispatch(chunker, scheduling, workers, Sink())
+    assert sorted(seen) == list(range(37))
+    assert all(s["combos_done"] > 0 for s in stats)
+    assert finishes[0] < min(finishes[1:])
+    if scheduling == "static":
+        assert [s["combos_done"] for s in stats] == [13, 12, 12]
+
+
+@CUDA
+def test_second_worker_startup_failure_preserves_output(monkeypatch, local_worker, tmp_path):
+    first_command = transport._ssh_command
+    targets = [local_worker, sdv.RemoteGPU(local_worker.host, port=2233, platform=local_worker.platform)]
+
+    def command(target, size):
+        if target == targets[1]:
+            return FAILED_COMMAND
+        return first_command(target, size)
+
+    monkeypatch.setattr(transport, "_ssh_command", command)
+    path = tmp_path / "prior.npy"
+    np.save(path, [42])
+    with pytest.raises(RuntimeError, match=":2233.*unavailable"):
+        sdv.cluster_grid_search(ema, {"period": [1, 2, 3]}, market(), remote_gpu=targets, out_memmap_path=path)
+    np.testing.assert_array_equal(np.load(path), [42])
+    assert not list(tmp_path.glob(".sdv-cluster-*"))
 
 
 @CUDA
@@ -166,12 +322,26 @@ def test_ssh_defaults_require_verified_host_and_no_password_prompt():
     assert "StrictHostKeyChecking=yes" in cmd and "BatchMode=yes" in cmd
     assert cmd[-5:-1] == ["-p", "2222", "--", TARGET.host]
     assert TARGET.host not in cmd[-1]
-    for key, value in (("device", -1), ("port", 0), ("timeout", True)):
+    for key, value in (("device", -1), ("port", 0), ("timeout", True), ("platform", "windows;cmd")):
         with pytest.raises(ValueError, match=key):
             sdv.RemoteGPU("worker", **{key: value})
 
 
-def test_compile_pearson_and_online_ic_for_sm90_without_connecting():
+@pytest.mark.parametrize("system,command", [
+    ("linux", "exec sh -c "), ("windows", "powershell.exe "), ("wsl", "wsl.exe --exec sh -c "),
+])
+def test_bootstrap_platform_is_explicit_and_keeps_host_checking(system, command):
+    target = sdv.RemoteGPU("test@worker.invalid", port=2233, platform=system)
+    args = transport._ssh_command(target, 7654)
+    assert args[-1].startswith(command)
+    assert "7654" in args[-1] and "SDVBOOT1" in args[-1]
+    assert args[-5:-1] == ["-p", "2233", "--", target.host]
+    assert "StrictHostKeyChecking=yes" in args and "BatchMode=yes" in args
+    assert target.host not in args[-1]
+
+
+@pytest.mark.parametrize("arch", [75, 90])
+def test_compile_pearson_and_online_ic_without_connecting(arch):
     # Regression for FP64 correlation clipping on Triton 3.9. The SM target
     # can differ from that of the controller, even on a single-GPU test host.
     from sandevistan import eval as evaluation
@@ -183,9 +353,9 @@ def test_compile_pearson_and_online_ic_for_sm90_without_connecting():
         (evaluation._pearson_kernel, (panel, panel, panel, 64, 257, 64 * 257, 0), 8),
         (evaluation._online_ic_finish_kernel, (partials, panel, 64, 64, 0, 3), 1),
     ):
-        binary, _ = _compile(fn, args, {}, 90, warps, False)
+        binary, _ = _compile(fn, args, {}, arch, warps, False)
         assert binary.asm["cubin"].startswith(b"\x7fELF")
-        assert ".target sm_90" in binary.asm["ptx"]
+        assert f".target sm_{arch}" in binary.asm["ptx"]
 
 
 @CUDA
@@ -211,7 +381,7 @@ def test_interrupted_upload_preserves_previous_outputs(monkeypatch, tmp_path):
     path, side = tmp_path / "result.npy", tmp_path / "result.fields.npy"
     np.save(path, [42])
     np.save(side, [14])
-    monkeypatch.setattr(transport, "_ssh_command", lambda *_: ["sh", "-c", "echo unavailable >&2; exit 1"])
+    monkeypatch.setattr(transport, "_ssh_command", lambda *_: FAILED_COMMAND)
     with pytest.raises(RuntimeError, match="unavailable"):
         sdv.cluster_grid_search(ema, {"period": [2, 3]}, market(), remote_gpu=TARGET, out_memmap_path=path)
     np.testing.assert_array_equal(np.load(path), [42])

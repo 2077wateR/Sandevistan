@@ -16,7 +16,7 @@ Use the public `sandevistan` API exposed by the installed version. In a source c
 | Screen one parameter grid | `grid_search(expr, params, forward_returns, metrics=("ic",))` takes equal-length parameter vectors, one combination per position. Read mean IC and ICIR from `result.ic_slices["all"]` with the default slice, or daily IC from `result.daily_ic`. |
 | Evaluate named factors | `eval_factors(factors, forward_returns, data=data)` accepts named expressions or builders. Read the axes through `names`, `slice_names`, and `metric_names`. |
 | Distribute across GPUs | `cluster_grid_search(builder, axes, data_source, num_gpus=2)` expands independent host parameter axes as a Cartesian product. `cluster_eval_factors(builders, data_source)` accepts named builders. Install the `cluster` extra. |
-| Use one local GPU and one SSH GPU | Pass `remote_gpu=sdv.RemoteGPU("user@host")` to `cluster_grid_search` with an explicitly authorized trusted host. Read [deployment requirements](../../../docs/remote-grid.md) before sending data. Ray is optional for this path. |
+| Use the local GPU and SSH GPUs | Pass one `sdv.RemoteGPU("user@host")` or a list to `cluster_grid_search(..., remote_gpu=...)`. Use only explicitly authorized trusted targets. Read [deployment requirements](../../../docs/remote-grid.md) before sending data. Ray is optional for this path. |
 | Backtest a portfolio | `quick_backtest(score, data, ...)` yields a `StrategyReport`. Use `.show(csv_path=...)` for summary tables and CSV, or `.to_dataframe()` with pandas for the time series. Use `backtest()` and `PortfolioConfig` for the lower-level tensor API. |
 
 ## Keep data and execution aligned

@@ -8,6 +8,7 @@ import os
 import stat
 import tempfile
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from threading import Lock
 
@@ -521,7 +522,17 @@ _KERNEL_CACHE: dict[str, CompiledKernel] = {}
 _CACHE_LOCK = Lock()
 
 
+@lru_cache(maxsize=1)
+def _windows_source_cache():
+    # Keep a fresh directory alive for the lifetime of our JIT functions.
+    # NTFS has no POSIX uid/mode check. Never import from a predictable shared
+    # directory or replace a module that a different worker may be importing.
+    return tempfile.TemporaryDirectory(prefix="sdv-jit-")
+
+
 def _cache_directory() -> Path:
+    if os.name == "nt":
+        return Path(_windows_source_cache().name)
     directory = Path(tempfile.gettempdir()) / "sandevistan_cache"
     directory.mkdir(mode=0o700, exist_ok=True)
     info = directory.lstat()
@@ -533,7 +544,10 @@ def _cache_directory() -> Path:
 def _load_kernel(source: str, name: str):
     directory = _cache_directory()
     source_hash = hashlib.sha256(source.encode("utf-8")).hexdigest()
-    path = directory / f"{name}_{source_hash}.py"
+    # A generated name may include a long parameter map. The digest alone
+    # identifies the source and keeps Windows paths below legacy path limits.
+    filename = f"sdv_{source_hash}.py" if os.name == "nt" else f"{name}_{source_hash}.py"
+    path = directory / filename
     with tempfile.NamedTemporaryFile(
         mode="w", encoding="utf-8", dir=directory, suffix=".tmp", delete=False
     ) as temp_file:

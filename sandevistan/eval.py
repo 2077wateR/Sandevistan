@@ -384,7 +384,7 @@ def _rank_pair_moments(x_rank, y_rank, valid, count):
     do_not_specialize_on_alignment=("factors", "returns", "out"),
 )
 def _wide_spearman_kernel(factors, returns, out, T: gl.int64, N: gl.int64,
-                          factor_stride: gl.int64, LOG: gl.constexpr):
+                          factor_stride: gl.int64, LOG: gl.constexpr, KEEP_RANKS: gl.constexpr = False):
     BLOCK: gl.constexpr = 2**LOG
     layout: gl.constexpr = gl.BlockedLayout([4], [32], [gl.num_warps()], [0])
     row = gl.program_id(0).to(gl.int64)
@@ -401,16 +401,23 @@ def _wide_spearman_kernel(factors, returns, out, T: gl.int64, N: gl.int64,
     # Restore factor ranks to original column order entirely within the CTA.
     # Twice an average rank is an exact integer in [2, 2 * BLOCK].
     inverse = _rank_bitonic_sort((x_cols.to(gl.uint32) << 15) | x_rank.to(gl.uint32), cols, LOG)
-    x_ranks = gl.allocate_shared_memory(
-        gl.int16, (BLOCK,), gl.SwizzledSharedLayout(1, 1, 1, [0]), (inverse & 0x7fff).to(gl.int16),
-    )
+    # At 8192 columns the return sort needs 64 KiB of scratch, the entire
+    # per-block budget on Turing. Keep the 16-bit ranks live in registers
+    # there instead of reserving a further 16 KiB across the second sort.
+    restored = (inverse & 0x7fff).to(gl.int16)
+    if not KEEP_RANKS:
+        x_ranks = gl.allocate_shared_memory(
+            gl.int16, (BLOCK,), gl.SwizzledSharedLayout(1, 1, 1, [0]), restored,
+        )
 
     # Reload the cached return row after sorting the factor row to avoid
     # keeping both vectors resident in registers throughout the first sort.
     y = gl.load(return_row + cols, cols < N, other=float("nan"), volatile=True)
     y_keys, y_cols = _sort_rank_row(y, valid, cols, LOG)
     y_rank = _average_rank_twice(y_keys, cols, BLOCK)
-    x_rank = gl.gather(x_ranks.load(layout), y_cols, axis=0).to(gl.int32)
+    if not KEEP_RANKS:
+        restored = x_ranks.load(layout)
+    x_rank = gl.gather(restored, y_cols, axis=0).to(gl.int32)
     cov, vx, vy = _rank_pair_moments(x_rank, y_rank, cols < count, count)
     value = _correlation(cov.to(gl.float64), vx.to(gl.float64), vy.to(gl.float64), count)
     gl.store(out + row, value)
@@ -476,6 +483,13 @@ def _wide_spearman_radix_kernel(
         _cta_barrier()
 
 
+def _compact_spearman(device):
+    """A wide bitonic sort plus a separate 16-bit rank row uses 80 KiB."""
+    props = torch.cuda.get_device_properties(device)
+    limit = getattr(props, "shared_memory_per_block_optin", None)
+    return props.major < 8 if limit is None else limit < 80 * 1024
+
+
 def _daily_spearman(factors: torch.Tensor, returns: torch.Tensor, out: torch.Tensor, *, return_order=None) -> None:
     batch, t, n = factors.shape
     if _HAS_GLUON_RANK and _PAIR_RANK_TILE_LIMIT < n <= _RANK_TILE_LIMIT:
@@ -488,6 +502,7 @@ def _daily_spearman(factors: torch.Tensor, returns: torch.Tensor, out: torch.Ten
         with _RANK_LOCK, torch.cuda.device(factors.device):
             _wide_spearman_kernel[(batch * t,)](
                 factors, returns, out, t, n, factors.stride(0),
+                KEEP_RANKS=_compact_spearman(factors.device),
                 LOG=(n - 1).bit_length(), num_warps=16, enable_fp_fusion=False,
             )
         return

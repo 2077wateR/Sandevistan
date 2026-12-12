@@ -1,4 +1,4 @@
-"""Parameter sweeps across independent CUDA workers via Ray or an explicit SSH host."""
+"""Parameter sweeps across local devices, explicit SSH hosts or Ray actors."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from numbers import Integral, Real
 from pathlib import Path
 from shutil import copyfile
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory, gettempdir
 from threading import Lock
 from typing import Any, Literal, Mapping, Sequence
 
@@ -188,10 +188,14 @@ def _positive_int(value, name, *, minimum=1):
     return int(value)
 
 
-def _open_panel(panel: _Panel) -> np.memmap:
+def _open_panel(panel: _Panel) -> np.ndarray:
     array = np.load(panel.path, mmap_mode="r", allow_pickle=False)
     if not isinstance(array, np.memmap) or array.shape != panel.shape or array.dtype.str != panel.dtype:
         raise ValueError(f"Panel changed after its manifest was prepared: {panel.path}")
+    if os.name == "nt" and array.ndim == 1:
+        # The small calendar and instrument axes may outlive the scratch
+        # directory in a worker or exception traceback. Don't pin its files.
+        return np.array(array)
     return array
 
 
@@ -310,7 +314,9 @@ class _UploadBuffers:
             torch.empty(_UPLOAD_BUFFER_BYTES // 4, dtype=torch.float32, device="cpu", pin_memory=True)
             for _ in range(2)
         )
-        self.stream = torch.cuda.Stream(device="cuda:0")
+        # Ray masks each actor to cuda:0. An SSH controller may be using a
+        # different current device on a workstation with several GPUs.
+        self.stream = torch.cuda.Stream(device=torch.cuda.current_device())
         self.events = (torch.cuda.Event(), torch.cuda.Event())
         self.armed = [False, False]
         self.slot = 0
@@ -346,7 +352,12 @@ class _UploadBuffers:
 
 def _upload(panel: _Panel, dtype: torch.dtype, buffers: _UploadBuffers | None = None) -> torch.Tensor:
     source = _open_panel(panel)
-    with (_UploadBuffers() if buffers is None else nullcontext(buffers)) as transfer:
+    with ExitStack() as cleanup:
+        if os.name == "nt":
+            # Only CPU copies read this mapping. The CUDA stream reads pinned
+            # staging buffers, so it is safe to release even on an upload error.
+            cleanup.callback(source._mmap.close)
+        transfer = cleanup.enter_context(_UploadBuffers() if buffers is None else nullcontext(buffers))
         output = torch.empty(source.shape, device=transfer.stream.device, dtype=dtype)
         # The CUDA allocator can reuse storage previously used on the allocation stream.
         transfer.stream.wait_stream(torch.cuda.current_stream(output.device))
@@ -460,9 +471,14 @@ class GPUGridActor:
         if memory_fraction < 1:
             torch.cuda.set_per_process_memory_fraction(memory_fraction, 0)
         major, minor = self.device.arch
-        self.cache = Path("/tmp/sdv_triton_cache") / f"{self.host}_sm{major}{minor}_phys{pid}"
+        temp = Path(gettempdir()) if os.name == "nt" else Path("/tmp")
+        self.cache = temp / "sdv_triton_cache" / f"{self.host}_sm{major}{minor}_phys{pid}"
         self.cache.mkdir(parents=True, exist_ok=True)
         os.environ["TRITON_CACHE_DIR"] = str(self.cache)
+        if os.name == "nt":
+            from triton import knobs
+
+            knobs.cache.dir = str(self.cache)
 
         started = time.perf_counter()
         self.metrics, self.windows, self.warmup, self.fields = options
@@ -703,7 +719,12 @@ def _allocate_summary(path, shape, cleanup):
     with NamedTemporaryFile(prefix=".sdv-cluster-", suffix=".npy", dir=path.parent, delete=False) as staging:
         temporary = Path(staging.name)
     cleanup.callback(temporary.unlink, missing_ok=True)
-    return np.lib.format.open_memmap(temporary, mode="w+", dtype=np.float64, shape=shape), temporary
+    array = np.lib.format.open_memmap(temporary, mode="w+", dtype=np.float64, shape=shape)
+    if os.name == "nt":
+        # Close before unlink even if a failed dispatch retains the output
+        # views in a traceback. mmap.close() is idempotent.
+        cleanup.callback(array._mmap.close)
+    return array, temporary
 
 
 _OUTPUT_LOCK = Lock()
@@ -712,6 +733,12 @@ _OUTPUT_LOCK = Lock()
 @contextmanager
 def _output_directory_lock(directory):
     # Directory locks serialize publication without leaving a lock file behind.
+    if os.name == "nt":
+        from filelock import FileLock
+
+        with FileLock(str(directory / ".sdv-publish.lock"), timeout=60):
+            yield
+        return
     if os.name == "posix":
         from fcntl import LOCK_EX, flock
 
@@ -754,7 +781,7 @@ def _publish_summaries(staged_primary, primary, staged_fields, fields):
             previous = Path(folder) / "fields.npy"
             try:
                 os.link(fields, previous, follow_symlinks=False)
-            except OSError:
+            except (OSError, NotImplementedError):
                 copyfile(fields, previous, follow_symlinks=False)
         staged_fields.replace(fields)
         try:
@@ -953,14 +980,51 @@ def _ray_workers(cleanup, manifest, panels, private_folder, placement, fractions
     return ray, workers, ready
 
 
+def _remote_targets(value):
+    if isinstance(value, RemoteGPU):
+        return (value,)
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
+        raise TypeError("remote_gpu must be a RemoteGPU or a sequence of RemoteGPU objects")
+    targets = tuple(value)
+    if not targets or not all(isinstance(target, RemoteGPU) for target in targets):
+        raise ValueError("remote_gpu requires a nonempty sequence of RemoteGPU objects")
+    endpoints = {(t.host.rsplit("@", 1)[-1].lower(), t.port or 22, t.device) for t in targets}
+    if len(endpoints) != len(targets):
+        raise ValueError("Duplicate remote GPU host, port and device")
+    return targets
+
+
+def _local_ordinals(value):
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
+        raise TypeError("local_devices must be a sequence of CUDA ordinals")
+    devices = tuple(value)
+    if not devices or any(type(index) is not int or index < 0 for index in devices):
+        raise ValueError("local_devices requires a nonempty sequence of nonnegative CUDA ordinals")
+    if len(set(devices)) != len(devices):
+        raise ValueError("Duplicate CUDA ordinal in local_devices")
+    count = torch.cuda.device_count()
+    if max(devices) >= count:
+        raise ValueError(f"local_devices contains an unavailable CUDA ordinal. Visible CUDA devices: {count}")
+    return devices
+
+
 def _run_cluster(builders, axes, names, metadata_values, data_source, *, load_kwargs, metrics, warmup_bars, slices,
                  micro_batch_size, num_gpus, vram_safety_margin_mb, out_memmap_path, gs_kwargs, factor_mode,
-                 placement, shared_dir, worker_memory_fractions, scheduling, summary_fields, remote_gpu=None):
-    if remote_gpu is not None:
-        if not isinstance(remote_gpu, RemoteGPU):
-            raise TypeError("remote_gpu must be a RemoteGPU")
-        if factor_mode or num_gpus != 2 or placement != "auto" or worker_memory_fractions is not None:
-            raise ValueError("RemoteGPU uses one local and one remote GPU without Ray placement or allocator fractions")
+                 placement, shared_dir, worker_memory_fractions, scheduling, summary_fields, remote_gpu=None,
+                 local_devices=None):
+    direct = remote_gpu is not None or local_devices is not None
+    if direct:
+        targets = () if remote_gpu is None else _remote_targets(remote_gpu)
+        devices = () if local_devices is None else _local_ordinals(local_devices)
+        if factor_mode or placement != "auto" or worker_memory_fractions is not None:
+            raise ValueError("Direct GPU grids do not use Ray placement or allocator fractions")
+        expected = (len(devices) or 1) + len(targets)
+        if num_gpus is None:
+            num_gpus = expected
+        elif num_gpus != expected:
+            raise ValueError(f"num_gpus must be {expected} for the selected local and remote GPUs")
+    elif num_gpus is None and not factor_mode:
+        num_gpus = 2
 
     started = time.perf_counter()
     num_gpus = _positive_int(num_gpus, "num_gpus")
@@ -993,6 +1057,9 @@ def _run_cluster(builders, axes, names, metadata_values, data_source, *, load_kw
     total = math.prod(shape)
     if total > np.iinfo(np.int64).max:
         raise OverflowError("The parameter grid exceeds the int64 indexing limit")
+    if direct and total < num_gpus:
+        minimum = "two" if num_gpus == 2 else str(num_gpus)
+        raise ValueError(f"Direct grids require at least {minimum} parameter combinations, one per GPU")
     with TemporaryDirectory(prefix="sdv-cluster-", dir=shared_dir) as folder, ExitStack() as cleanup:
         manifest = _source_manifest(data_source, load_kwargs, Path(folder), override_mask)
         windows = _resolve_slices(
@@ -1033,13 +1100,14 @@ def _run_cluster(builders, axes, names, metadata_values, data_source, *, load_kw
                               tuple(transport_fields.index(name) for name in legacy_fields),
                               tuple(transport_fields.index(name) for name in field_names),
                               (len(windows), len(transport_fields)))
-        if remote_gpu is not None:
+        if direct:
             from ._remote_grid import run_grid
 
-            stats, finishes, dispatch_elapsed = run_grid(
-                remote_gpu, builders, axes, names, manifest, metrics, windows, transport_fields, warmup_bars,
-                requested, margin, scheduling, gs_kwargs, sink,
-            )
+            with torch.cuda.device(devices[0]) if devices else nullcontext():
+                stats, finishes, dispatch_elapsed = run_grid(
+                    targets, builders, axes, names, manifest, metrics, windows, transport_fields, warmup_bars,
+                    requested, margin, scheduling, gs_kwargs, sink, extra_devices=devices[1:],
+                )
         else:
             maxima = {} if factor_mode else {name: axis.max().item() for name, axis in zip(names, axes, strict=True)}
             ray, workers, ready = _ray_workers(
@@ -1064,6 +1132,10 @@ def _run_cluster(builders, axes, names, metadata_values, data_source, *, load_kw
             if fields_staging is not None:
                 field_summary.flush()
             # Release every mapping before renaming, including on Windows.
+            if os.name == "nt":
+                summary._mmap.close()
+                if fields_staging is not None:
+                    field_summary._mmap.close()
             del sink, summary_rows, field_rows, summary, field_summary
             summary, field_summary = _publish_summaries(summary_staging, result_path, fields_staging, fields_path)
     elapsed = time.perf_counter() - started
@@ -1083,8 +1155,9 @@ def cluster_grid_search(
     | Mapping[str, slice | tuple[int, int] | tuple[str, str]] | None = None,
     summary_fields: Literal["full", "compact"] | Sequence[str] = "full",
     micro_batch_size: int | None = None,
-    num_gpus: int = 2,
-    remote_gpu: RemoteGPU | None = None,
+    num_gpus: int | None = None,
+    local_devices: Sequence[int] | None = None,
+    remote_gpu: RemoteGPU | Sequence[RemoteGPU] | None = None,
     vram_safety_margin_mb: int | None = None,
     placement: str = "auto",
     shared_dir: str | os.PathLike | None = None,
@@ -1105,13 +1178,16 @@ def cluster_grid_search(
     temporary panels created from host arrays. Worker memory fractions set
     process-local PyTorch allocator limits. Use static scheduling for comparison.
 
-    Pass remote_gpu=RemoteGPU("user@host") to split the grid over the
-    controller GPU and a trusted Linux host with an NVIDIA driver. This mode
-    uses OpenSSH and an ephemeral native CUDA worker. No remote Python, Ray or
-    shared filesystem is required. The controller uploads compiled kernels,
+    Pass local_devices=[0, 1] to use visible CUDA ordinals without Ray. The
+    builder runs once per selected GPU and must build the same expression.
+    Optionally add remote_gpu=RemoteGPU("user@host") or a sequence of trusted
+    targets. The first local device (by default, the current device) compiles
+    kernels for the SSH workers. num_gpus defaults to the total selected
+    device count in direct mode and two in Ray mode. No remote
+    Python, Ray or shared filesystem is required. The controller uploads compiled kernels,
     input panels and labels, and receives IC summaries or series of per-bar
-    metrics for short histories and portfolios. Requires at least
-    two parameter combinations. Unsupported stages raise before connecting.
+    metrics for short histories and portfolios. Provide at least one parameter
+    combination per GPU. Unsupported stages raise before connecting.
 
     The summary uses input axis order, then slice order, then metric order.
     IC columns hold mean IC and portfolio columns hold Sharpe. The output
@@ -1144,7 +1220,7 @@ def cluster_grid_search(
                         vram_safety_margin_mb=vram_safety_margin_mb, out_memmap_path=out_memmap_path,
                         gs_kwargs=gs_kwargs, factor_mode=False, scheduling=scheduling, placement=placement,
                         shared_dir=shared_dir, worker_memory_fractions=worker_memory_fractions,
-                        summary_fields=summary_fields, remote_gpu=remote_gpu)
+                        summary_fields=summary_fields, remote_gpu=remote_gpu, local_devices=local_devices)
 
 
 def cluster_eval_factors(

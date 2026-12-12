@@ -1,0 +1,24 @@
+import { useEffect, useState } from 'react'
+import { api, message, type Check, type Config } from './model.ts'
+
+export function useStrategyCheck(config: Config) {
+  const [check, setCheck] = useState<{ config: Config; result: Check | null; error: string } | null>(null)
+  useEffect(() => {
+    const controller = new AbortController()
+    const id = setTimeout(() => {
+      api<Check>('validate', config, controller.signal)
+        .then((result) => {
+          if (!controller.signal.aborted) setCheck({ config, result, error: '' })
+        })
+        .catch((e) => {
+          if (!controller.signal.aborted) setCheck({ config, result: null, error: message(e) })
+        })
+    }, 320)
+    return () => {
+      clearTimeout(id)
+      controller.abort()
+    }
+  }, [config])
+  // A new draft must not inherit the previous draft's "ready" state, even for one render.
+  return check?.config === config ? check : null
+}
