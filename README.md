@@ -90,14 +90,25 @@ From your local CSV / Parquet market files, through lazy expression compilation 
 ## <img src="https://api.iconify.design/lucide/terminal.svg?color=%23ff003c&width=22&height=22" width="22" height="22" align="absmiddle" /> 03 · Requirements & Installation
 
 - **Hardware**: CUDA-capable NVIDIA GPU (verified on RTX 4060 Laptop 8 GB, RTX 3090 24 GB, and A100-SXM4-40GB)
-- **OS**: Linux + CUDA (CUDA 12.8 recommended)
-- **Core Dependencies**: Python ≥ 3.10 · NumPy ≥ 1.24 · `torch>=2.8,<2.16` · `triton>=3.4,<3.10`
+- **Linux x86-64** · Python ≥ 3.10 · NumPy ≥ 1.24 · `torch>=2.8,<2.16` · `triton>=3.4,<3.10`
+- **[Native Windows x64 preview](./docs/windows.md#english)** · Python 3.12, PyTorch 2.11.0+cu128 and `triton-windows==3.6.0.post26` are recommended. WSL is optional. An RTX 2080 Ti on Windows 10 passed the installer checks and Studio backtests and ran as both controller and worker with a Linux GPU. SM 7.5 support is experimental. Two GPUs in the same Windows machine still need testing.
+
+In PowerShell, run the installer from the repository root. It checks GPU 0. The second command starts [Studio](./studio/README.md) at [localhost](http://127.0.0.1:8796/). A source checkout needs Node.js 24 and npm for the first Studio build. If you built the offline kit, run `.\install-offline.cmd` for the first step.
+
+```powershell
+.\install-windows.cmd
+.\studio\start.cmd
+```
+
+On a machine with two visible GPUs, use `.\.venv\Scripts\python.exe -m sandevistan.check --devices 0 1` to check both cards.
+
+The following instructions apply to Linux.
 
 > [!NOTE]
 > **Which Triton version should I use?**
 > Use the Triton version required by PyTorch on Linux x86-64. On Triton 3.4 and 3.5 an experimental fallback bypasses Gluon radix and bitonic sorting and may cost extra memory and time.
 
-See the [PyTorch and Triton pairings](./docs/compatibility.md). Use [RemoteGPU](./docs/remote-grid.md) to split a grid between a local GPU and an SSH host with an NVIDIA driver.
+See the [PyTorch and Triton pairings](./docs/compatibility.md). Use [RemoteGPU](./docs/remote-grid.md) to split a grid across the local GPU and one or more trusted SSH hosts with NVIDIA drivers.
 
 ```bash
 git clone https://github.com/2077wateR/Sandevistan.git
@@ -344,8 +355,9 @@ With unmodified data.fwd_ret from load, IC weights lag by h bars for close-to-cl
 | :--- | :--- | :--- |
 | **data_source** | *(required)* | Path/directory of CSV or Parquet files (paired with load_kwargs), or an in-memory panel dict |
 | **load_kwargs** | None | Dict forwarded to sdv.load (e.g. {"freq": "1d", "start_date": "2020-01-01"}) |
-| **num_gpus** | 2 | Number of GPUs to utilize (Ray spawns one Actor per GPU with isolated Triton caches; no NVLink required) |
-| **remote_gpu** | None | Grid search only. Pass [RemoteGPU("user@host")](./docs/remote-grid.md) to use one local and one remote GPU without Ray |
+| **num_gpus** | 2 for Ray, inferred for direct grids | If specified, match the selected local device count plus the number of SSH targets. |
+| **local_devices** | None | Grid search only. Pass `[0, 1]` for two local GPUs without Ray. Can be combined with `remote_gpu`. |
+| **remote_gpu** | None | Grid search only. Pass one [RemoteGPU](./docs/remote-grid.md) or a list of targets to use Linux, WSL 2 or Windows workers without Ray. |
 | **metrics** | ("ic",) | Same options as grid_search (ic / rank_ic / portfolio / long_short / top_k) |
 | **micro_batch_size** | None | Combos per dispatched chunk; None auto-tunes per GPU |
 | **scheduling** | "guided" | cluster_grid_search only: **guided** (WGSS dynamic chunking to eliminate straggler/heterogeneous bottlenecks) or **static** |

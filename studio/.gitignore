@@ -1,0 +1,9 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.playwright/
+playwright-report/
+test-results/
+.local/
+assistant-api.json
+.assistant-api.*

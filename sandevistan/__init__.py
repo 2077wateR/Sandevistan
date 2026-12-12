@@ -1,5 +1,7 @@
 """NumPy-style lazy factor expressions backed by PyTorch and Triton."""
 
+import sys as _sys
+
 from . import io
 from ._cuda_graph import clear as clear_cuda_graph_cache
 from ._remote_cuda import RemoteGPU
@@ -24,6 +26,11 @@ from .host import compute_to_host
 from .timeframe import TimeframeIndex, align_to_base, build_timeframe_index, resample_ohlcv, resample_series
 
 from .alpha101 import ALPHA101
+
+if _sys.platform == "win32":
+    from ._remote_windows import configure_triton as _configure_triton
+
+    _configure_triton()
 
 __all__ = [
     "ALPHA101", "AlignedPanels", "BacktestMetrics", "BacktestResult", "PortfolioConfig", "backtest", "io", "load_aligned_panels",

@@ -1,0 +1,401 @@
+/* Share Studio's two palettes with the scoped Arc controls, including portals. */
+:root .arc-ui.studio-control {
+  --background: var(--bg);
+  --foreground: var(--text);
+  --surface: inherit;
+  --surface-muted: var(--subtle);
+  --surface-raised: var(--raised);
+  --text-secondary: var(--body);
+  --text-muted: var(--hint);
+  --border: var(--input-border);
+  --border-subtle: var(--rule);
+  --border-strong: var(--online);
+  --primary: inherit;
+  --accent: inherit;
+  --accent-strong: var(--online);
+  --accent-foreground: var(--ink);
+  --accent-subtle: var(--weak);
+  --control-on: var(--current);
+  --control-thumb-on: var(--ink);
+  --success: var(--up);
+  --warning: var(--alert);
+  --danger: inherit;
+  --focus-outline: var(--online);
+  --focus-outline-offset: 1px;
+  --font-body: inherit;
+  --radius-control: 4px;
+  --radius-panel: 5px;
+  --text-sm: 0.93rem;
+  --text-xs: 0.84rem;
+  --text-base: 1rem;
+  --text-field: 0.95rem;
+  --control-height-md: 38px;
+  --control-height-sm: 30px;
+  --shadow-resting: none;
+  --shadow-floating: 0 6px 22px #0003;
+}
+:root[data-theme='light'] .arc-ui.studio-control {
+  --accent-foreground: white;
+  --control-thumb-on: white;
+}
+
+.compose-input .button.studio-control {
+  min-height: 32px;
+}
+.studio-control button,
+.studio-control input {
+  font-family: inherit;
+}
+.studio-control.icon-btn {
+  padding: 0;
+  min-width: 0;
+  min-height: 0;
+  flex-shrink: 0;
+  border-radius: 4px;
+}
+.studio-control.icon-btn:not(:hover) {
+  color: var(--muted);
+  background: transparent;
+}
+.studio-control.icon-btn.danger-text {
+  color: var(--danger);
+}
+.studio-control .chip {
+  padding-inline: 10px;
+  min-height: 28px;
+  height: auto;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: var(--subtle);
+  font-size: 0.87rem;
+  color: var(--body);
+}
+.studio-control .chip:hover {
+  color: var(--accent);
+  background: var(--weak);
+}
+
+.studio-select,
+.studio-number,
+.search.studio-control {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+.studio-select > div,
+.studio-number > div,
+.search.studio-control > div {
+  grid-template-columns: minmax(0, 1fr);
+}
+.studio-select > div > label,
+.studio-number > div label {
+  color: var(--body);
+  font-size: 0.92rem;
+  font-weight: 530;
+}
+.source-row .studio-select,
+.api-model .studio-select {
+  flex: 1;
+}
+.studio-select [role='combobox'] {
+  min-inline-size: 0;
+  gap: 6px;
+  padding-inline: 10px;
+}
+.label-hidden.studio-select > div > label,
+.search.studio-control label {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.studio-select.inline-select > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.studio-select.inline-select label {
+  white-space: nowrap;
+}
+:root .studio-select:is(.inline-select, .choose-row, .model-picker, .period-select > *) {
+  --control-height-md: 32px;
+  --text-sm: 0.9rem;
+}
+.studio-select.inline-select [role='combobox'] {
+  width: auto;
+  max-width: 23rem;
+  flex: 1 1 auto;
+}
+.heat-controls .studio-select.inline-select [role='combobox'] {
+  max-width: 14rem;
+}
+.studio-select.choose-row [role='combobox'],
+.studio-select.model-picker [role='combobox'] {
+  padding-inline: 7px;
+  background: var(--subtle);
+  border-color: var(--rule);
+  font-weight: 550;
+  color: var(--body);
+}
+.studio-select.model-picker {
+  max-width: min(60%, 24rem);
+}
+.studio-select.choose-row [role='combobox'] {
+  font-size: 0.84rem;
+  min-height: 28px;
+}
+.studio-menu[role='listbox'] {
+  min-width: min(max(12rem, var(--radix-select-trigger-width)), calc(100vw - 32px));
+  width: max-content;
+  max-width: min(32rem, calc(100vw - 32px));
+  overflow-wrap: anywhere;
+  z-index: 1000;
+}
+.studio-menu [role='option'] {
+  padding-block: 6px;
+}
+.studio-menu [role='option'][data-highlighted] {
+  color: var(--accent);
+  background: var(--weak);
+}
+.studio-menu [role='option'][data-state='checked'] {
+  font-weight: 620;
+}
+.studio-number {
+  --number-field-width: 100%;
+}
+.studio-number input[role='spinbutton'] {
+  min-height: 0;
+}
+.studio-number > div > div:has(input):focus-within,
+.api-secret > div > div:focus-within,
+.search.studio-control > div > div:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--weak);
+}
+.studio-number > div > div:has(input[aria-invalid='true']),
+.api-secret > div > div:has(input[aria-invalid='true']) {
+  border-color: var(--danger);
+}
+.studio-number > div > div:has(input[aria-invalid='true']):focus-within,
+.api-secret > div > div:has(input[aria-invalid='true']):focus-within {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--danger) 16%, transparent);
+}
+.studio-number .error-text {
+  font-size: 0.86rem;
+}
+:root .search.studio-control,
+:root .api-secret.studio-control {
+  --border-strong: var(--input-border);
+}
+.search.studio-control input[type='search'],
+.api-secret.studio-control input {
+  min-width: 0;
+  color: var(--text);
+  font-size: 0.95rem;
+}
+.studio-control.report-checks {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.report-checks > div,
+.history-name .studio-control > div {
+  align-items: center;
+  vertical-align: middle;
+}
+.history-name > label[for] {
+  cursor: pointer;
+}
+.history-name > div {
+  flex: none;
+}
+.history-name:has([aria-checked='true']) strong {
+  color: var(--accent);
+}
+.studio-control.studio-alert {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+:root .studio-control.studio-alert {
+  --surface: var(--subtle);
+  --border: var(--rule);
+}
+.compare .studio-alert {
+  margin: 12px 18px;
+}
+
+.segmented.prism-segmented-switch {
+  max-width: 100%;
+  --segment-inset: 3px;
+  --segment-gap: 2px;
+}
+.segmented.prism-segmented-switch label {
+  min-width: 0;
+}
+.segmented.prism-segmented-switch span {
+  font-size: 0.85rem;
+  font-weight: 550;
+  line-height: 1.45;
+}
+.segmented.prism-segmented-switch::before {
+  box-shadow: 0 0 0 1px var(--accent-line);
+}
+.report-tabs {
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+}
+.report-tabs > div {
+  background: transparent;
+  border: 0;
+}
+.report-tabs .tabs {
+  display: inline-flex;
+  width: max-content;
+  max-width: none;
+  gap: 3px;
+  height: auto;
+  padding: 4px 2px;
+  overflow: visible;
+}
+.report-tabs .tabs button {
+  display: inline-grid;
+  height: auto;
+  min-height: 34px;
+  min-width: max-content;
+  padding-inline: 11px;
+  background: none;
+  color: var(--muted);
+  font-weight: 530;
+  font-size: 0.94rem;
+}
+.report-tabs .tabs button[aria-selected='true'] {
+  color: var(--accent);
+  font-weight: 620;
+}
+.report-tabs .tabs button > span[aria-hidden='true'] {
+  background: var(--weak);
+  border-color: var(--accent-line);
+}
+.report-tabs .tabs button > span:last-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.report-body[role='tabpanel'] {
+  margin: 0;
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+}
+.pages {
+  flex-wrap: wrap;
+}
+:root .studio-pager.arc-ui {
+  --surface: var(--weak);
+  --border: var(--accent-line);
+  --foreground: var(--accent);
+  --control-height-sm: min(30px, (100vw - 84px) / 7);
+}
+.studio-pager nav {
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+.help-tip:is(:hover, :focus-visible) {
+  color: var(--accent);
+}
+.studio-control.metric-tip {
+  font-size: 0.9rem;
+}
+.empty.studio-control {
+  padding: 32px 20px;
+  gap: 0;
+  min-height: 170px;
+  justify-content: center;
+}
+.empty.studio-control h3 {
+  margin-top: 13px;
+}
+.empty.studio-control p {
+  max-width: 34rem;
+  margin-top: 6px;
+}
+.empty.studio-control p:empty {
+  display: none;
+}
+:root .toast-region {
+  --surface: var(--raised);
+  --border: var(--rule);
+}
+:root .toast-region[data-error] {
+  --success: var(--danger);
+}
+.toast-region [role='status'] {
+  max-width: min(32rem, 94vw);
+  width: max-content;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 800px) {
+  .report-tabs {
+    width: 100%;
+  }
+  .report-tabs .tabs button {
+    padding-inline: 8px;
+    font-size: 0.9rem;
+  }
+  .studio-pager {
+    margin-inline-start: auto;
+  }
+}
+@media (max-width: 640px) {
+  .period-toolbar .studio-select.inline-select {
+    width: 100%;
+  }
+  .studio-select.inline-select label {
+    width: auto;
+  }
+  .heat-controls .studio-select.inline-select [role='combobox'] {
+    max-width: 10rem;
+  }
+  .studio-select.inline-select [role='combobox'] {
+    min-width: 0;
+  }
+  .studio-number input,
+  .search.studio-control input[type='search'],
+  .api-secret.studio-control input {
+    font-size: 16px;
+  }
+}
+@media (pointer: coarse) {
+  :root .studio-select.arc-ui,
+  :root .studio-number.arc-ui,
+  .studio-menu [role='option'] {
+    --control-height-md: 44px;
+    --text-field: 16px;
+  }
+  .studio-select [role='combobox'],
+  .studio-menu [role='option'],
+  .report-tabs .tabs button,
+  .period-loading,
+  .studio-control.icon-btn,
+  .studio-pager nav > :is(button, span) {
+    min-height: 44px;
+  }
+  :root .studio-pager.arc-ui {
+    --control-height-sm: min(44px, (100vw - 84px) / 7);
+  }
+  .period-editor .studio-control .chip {
+    min-height: 44px;
+  }
+  .period-tools.studio-control .button {
+    min-height: 44px;
+  }
+  .period-editor .studio-control button::after {
+    inset: 0;
+  }
+}

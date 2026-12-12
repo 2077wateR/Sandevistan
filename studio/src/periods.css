@@ -1,0 +1,397 @@
+/* The date editor and report controls share Studio's theme in both modes. */
+.period-entry,
+.period-tools,
+.period-summary,
+.period-switch,
+.period-readout,
+.period-select {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.period-entry {
+  padding: 8px clamp(12px, 4%, 20px);
+  border-block-start: 1px solid var(--soft);
+  font-size: 0.92rem;
+  color: var(--text);
+}
+.period-entry > svg {
+  color: var(--accent);
+}
+.period-entry .subtle {
+  font-variant-numeric: tabular-nums;
+}
+.period-editor {
+  container: editor / inline-size;
+  min-inline-size: 0;
+}
+.period-editor legend,
+.period-editor h2 {
+  font-size: 1rem;
+  color: var(--text);
+  font-weight: 600;
+  padding: 0;
+}
+.period-editor legend {
+  margin-block-end: 8px;
+}
+.period-editor .quick-dates {
+  margin-block-start: 9px;
+}
+.extra-periods {
+  border-block: 1px solid var(--rule);
+  padding-block: 12px;
+  margin-block-start: 14px;
+}
+.period-tools {
+  gap: 7px;
+}
+.period-tools h2 {
+  margin-inline-end: auto;
+}
+.period-tools button {
+  min-block-size: 30px;
+}
+.period-tools + p {
+  margin-block-start: 6px;
+}
+.period-summary {
+  color: var(--accent);
+  font-size: 0.87rem;
+  justify-content: space-between;
+  margin-block-start: 10px;
+}
+.period-main,
+.period-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+.period-main .period-picker,
+.period-main .period-picker > button {
+  width: 100% !important;
+}
+.period-main .period-picker > button > :last-child {
+  margin-inline-start: auto;
+}
+.period-loading {
+  display: grid;
+  align-items: center;
+  min-height: 36px;
+  color: var(--muted);
+}
+.period-row {
+  grid-template-columns: 62px minmax(0, 1fr) auto;
+  border-block-start: 1px solid var(--soft);
+  margin-block-start: 10px;
+  padding-block-start: 10px;
+}
+.period-name {
+  font-size: 0.9rem;
+  color: var(--body);
+  font-weight: 520;
+}
+.period-actions {
+  gap: 3px;
+}
+.period-value {
+  min-inline-size: 0;
+}
+.period-fields {
+  gap: 12px;
+}
+.period-row .period-fields {
+  gap: 8px;
+}
+.period-row .period-fields input {
+  padding-inline: 6px;
+}
+.period-editor .period-calendar.arc-ui {
+  --font-body: inherit;
+  --control-height-md: 36px;
+  --control-height-sm: 32px;
+  --radius-control: 4px;
+  --surface-raised: var(--raised);
+  --surface-muted: var(--subtle);
+  --foreground: var(--text);
+  --text-secondary: var(--body);
+  --text-muted: var(--hint);
+  --text-sm: 0.91rem;
+  --text-xs: 0.84rem;
+  --border: var(--input-border);
+  --border-subtle: var(--rule);
+  --border-strong: var(--online);
+  --accent: var(--up);
+  --accent-strong: var(--up);
+  --accent-foreground: var(--ink);
+  --accent-subtle: var(--weak);
+  --focus-outline: var(--up);
+  --focus-outline-offset: -2px;
+  --shadow-floating: 0 6px 22px #0003;
+}
+[data-theme='light'] .period-editor .period-calendar.arc-ui {
+  --accent-foreground: white;
+}
+/* Leave whole years visible at rest, with the remaining presets available on scroll. */
+.period-picker [data-compact] [role='group'] {
+  scroll-snap-type: x proximity;
+  scroll-padding-inline: 8px;
+}
+.period-picker [data-compact] [data-preset] {
+  flex: 0 0 calc((100% - 8px) / 5);
+  justify-content: center;
+  padding-inline: 2px;
+  scroll-snap-align: start;
+}
+@container editor (max-width: 300px) {
+  .period-picker [data-compact] [data-preset] {
+    flex-basis: calc((100% - 6px) / 4);
+  }
+}
+.period-picker [data-edge] > span {
+  background: var(--accent);
+}
+.period-picker:not([data-open]) > div {
+  border-radius: 5px !important;
+  max-inline-size: 100%;
+  max-block-size: 100%;
+  pointer-events: none;
+}
+/* Keep Prism's surface out of the form flow, including while it animates. */
+.period-picker[data-open] > div {
+  top: var(--picker-top, 0);
+  left: var(--picker-left, 0);
+  border-radius: 6px !important;
+}
+.period-picker [role='dialog'] {
+  text-align: start;
+  max-block-size: var(--picker-height);
+  display: flex;
+  flex-direction: column;
+}
+.period-picker [role='dialog'] > div:first-child {
+  min-block-size: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.period-picker [role='dialog'] > div:last-of-type {
+  flex: none;
+}
+.period-picker [role='dialog'] p {
+  line-height: 32px;
+}
+.period-picker [role='dialog'] [aria-live] {
+  line-height: inherit;
+}
+.period-picker button:focus-visible {
+  outline-offset: -2px;
+}
+
+.period-switch {
+  padding: 11px 20px 0;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.86rem;
+}
+.period-select,
+.period-toolbar label {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  white-space: nowrap;
+}
+.period-select {
+  flex-wrap: nowrap;
+}
+.period-readout {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.period-readout span {
+  color: var(--body);
+}
+.period-segments.prism-segmented-switch {
+  --segment-radius: 3px;
+  --border: var(--rule);
+  --background: var(--weak);
+  --foreground: var(--accent);
+  --ring: var(--accent);
+  --muted-foreground: var(--body);
+  --muted: var(--subtle);
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  border-radius: 4px;
+}
+.period-segments.prism-segmented-switch input {
+  inline-size: 100%;
+  block-size: 100%;
+}
+.period-segments.prism-segmented-switch span {
+  font-size: 0.86rem;
+  padding: 4px 11px;
+}
+.period-segments.prism-segmented-switch label {
+  display: grid;
+  place-items: center;
+}
+.period-segments.prism-segmented-switch input:focus-visible + span {
+  outline-offset: -1px;
+}
+.period-toolbar {
+  gap: 12px;
+}
+.period-toolbar .subtle {
+  font-size: 0.86rem;
+}
+.period-table {
+  scroll-padding: 64px 0 0 110px;
+}
+.period-table[data-long] {
+  max-block-size: min(65dvh, 560px);
+}
+.period-table td,
+.period-table th {
+  block-size: 54px;
+}
+.period-table small {
+  display: block;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.period-table tr > :first-child {
+  min-inline-size: 100px;
+}
+.period-cell {
+  min-height: 32px;
+  min-width: 5rem;
+  padding-inline: 8px;
+  border-radius: 3px;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.period-cell:hover {
+  background: var(--weak);
+}
+.period-cell[aria-pressed='true'] {
+  outline: 1px solid var(--current);
+  background: var(--weak);
+}
+.period-cell:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.period-table ~ .table-note {
+  white-space: normal;
+}
+@container editor (max-width: 454px) {
+  .period-editor .quick-dates {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.16fr);
+    gap: 5px;
+  }
+  .period-editor .quick-dates .chip {
+    padding-inline: 2px;
+  }
+
+  .period-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 5px;
+  }
+  .period-main:has(.period-fields) {
+    grid-template-columns: 1fr;
+  }
+  .period-main:has(.period-fields) .period-actions {
+    justify-self: end;
+  }
+  .period-row .period-value {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .period-tools h2 {
+    flex-basis: 100%;
+  }
+  .period-tools .button {
+    margin-inline-start: auto;
+  }
+  .period-picker > button {
+    padding-inline: 9px;
+    gap: 6px;
+    font-size: 0.86rem;
+  }
+}
+@container (max-width: 460px) {
+  .period-switch {
+    padding-inline: 12px;
+  }
+  .period-switch .period-segments span {
+    font-size: 0.82rem;
+    padding-inline: 5px;
+  }
+}
+@media (max-width: 640px) {
+  .period-toolbar label {
+    width: 100%;
+  }
+  .period-toolbar .subtle {
+    margin-inline-start: 0;
+  }
+  .period-summary {
+    gap: 4px;
+  }
+  .period-table tr > :first-child {
+    min-inline-size: 82px;
+    padding-inline: 10px;
+  }
+  .period-table th,
+  .period-table td {
+    padding-inline: 7px;
+    block-size: 65px;
+  }
+  .period-table .period-dates {
+    white-space: normal;
+    display: block;
+    inline-size: 6.4rem;
+    font-size: 0.82rem;
+  }
+  .period-table .period-dates > span {
+    display: inline-block;
+    white-space: nowrap;
+  }
+  .period-table td:has(small) {
+    padding-block: 5px;
+  }
+  .period-table .choose {
+    gap: 6px;
+  }
+  .period-entry {
+    padding-inline: 13px;
+  }
+}
+@media (pointer: coarse) {
+  .period-switch .period-segments label,
+  .period-toolbar .period-segments label,
+  .period-actions button,
+  .period-entry button,
+  .period-tools button,
+  .period-editor .chip,
+  .period-picker > button,
+  .period-summary button,
+  .period-cell {
+    min-block-size: 44px;
+    min-inline-size: 44px;
+  }
+  .period-editor .period-calendar.arc-ui {
+    --control-height-md: 44px;
+    --control-height-sm: 44px;
+  }
+}
+@media (forced-colors: active) {
+  .period-segments input:checked + span,
+  .period-cell[aria-pressed='true'],
+  .period-picker button[data-edge] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

@@ -7,6 +7,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 #if __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
 #error "The CUDA grid worker requires a little-endian host"
@@ -125,6 +129,11 @@ static void launch(Frame frame) {
 }
 
 int main(void) {
+#ifdef _WIN32
+    /* The Windows CRT otherwise translates newlines and treats 0x1a as EOF. */
+    if (_setmode(_fileno(stdin), _O_BINARY) == -1 || _setmode(_fileno(stdout), _O_BINARY) == -1)
+        fail("cannot select binary SSH pipes");
+#endif
     Hello hello = {.magic = {'S','D','V','C','U','D','A','1'}};
     read_exact(&hello.ordinal, sizeof(hello.ordinal));
     CUdevice device;
@@ -150,6 +159,27 @@ int main(void) {
         Frame frame;
         read_exact(&frame, sizeof(frame));
         switch (frame.op) {
+        case 'U': {
+            /* Studio checks the selected device before sending any panels. */
+            CUuuid identity;
+            CUDA(cuDeviceGetUuid_v2(&identity, device));
+            write_exact(identity.bytes, sizeof(identity.bytes));
+            flush();
+            break;
+        }
+        case 'D':
+            /* One SSH session can serve several independent GPU programs. */
+            CUDA(cuCtxSynchronize());
+            for (size_t i = 0; i < MAX_BUFFERS; ++i)
+                if (buffers[i].ptr) CUDA(cuMemFree(buffers[i].ptr));
+            for (size_t i = 0; i < MAX_KERNELS; ++i)
+                if (kernels[i].module) CUDA(cuModuleUnload(kernels[i].module));
+            memset(buffers, 0, sizeof(buffers));
+            memset(kernels, 0, sizeof(kernels));
+            CUDA(cuMemGetInfo(&hello.free_bytes, &hello.total_bytes));
+            write_exact(&hello.free_bytes, sizeof(hello.free_bytes));
+            flush();
+            break;
         case 'A':
             if (frame.id >= MAX_BUFFERS || buffers[frame.id].ptr || !frame.size ||
                 frame.size > hello.total_bytes) fail("invalid allocation");

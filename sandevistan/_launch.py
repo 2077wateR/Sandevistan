@@ -38,12 +38,17 @@ def online_width(device, width, stage):
     return preferred if width == 128 and stage.state_regs < 32 else width
 
 
-def launch_warps(device, width, stage, *, online=False):
+def launch_warps(device, width, stage, *, online=False, target_sm=None):
     preferred, normal, online64, online32 = _profile(device)
     if not online:
-        if width >= 1024 and not stage.lowered.is_stateful and stage.lowered.compute_dtype == "float64":
-            # Wide FP64 pointwise kernels need fewer elements per thread.
-            return max(normal, 8)
+        if width >= 512 and not stage.lowered.is_stateful and stage.lowered.compute_dtype == "float64":
+            # Turing spills temporaries when a thread holds four independent
+            # FP64 pow operations. Limit each thread to two elements at the default block size.
+            turing = device_profile(device).arch == (7, 5) if target_sm is None else target_sm == 75
+            if turing and any(op in ("power", "signedpower") for op, _, _ in stage.lowered.nodes):
+                return max(normal, min(32, width // 64))
+            if width >= 1024:
+                return max(normal, 8)
         return normal
     requested = online64 if stage.lowered.compute_dtype == "float64" else online32
     minimum = 2 if stage.state_regs >= 32 and width >= 128 else 1

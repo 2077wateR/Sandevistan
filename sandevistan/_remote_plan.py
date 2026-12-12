@@ -19,6 +19,10 @@ from .partition import FusedStage, ParamSlot, RollingMeanStdStage
 from .runtime import _execute_stage
 
 
+class UnsupportedRemoteStage(ValueError):
+    """A factor stage has no native implementation on the remote worker."""
+
+
 def _batch(count):
     return count
 
@@ -34,7 +38,7 @@ def _rank_width(n):
     return block, min(16, max(4, block // 256))
 
 
-def split_plan(plan, prepared, config, metrics, portfolio):
+def split_plan(plan, prepared, config, metrics, portfolio, *, single=False):
     """Compute parameter-independent stages once. Send only required operands."""
     (t, n), device, inputs, _ = prepared
     if "rank_ic" in metrics or portfolio is not None:
@@ -50,16 +54,20 @@ def split_plan(plan, prepared, config, metrics, portfolio):
         if not isinstance(stage, (FusedStage, RollingMeanStdStage)):
             op = getattr(stage, "op", type(stage).__name__)
             if op not in ("shift", "rolling_mean", "rolling_std", "cs_rank", "cs_demean", "cs_zscore"):
-                raise ValueError(f"RemoteGPU does not support parameter-dependent {op}")
+                raise UnsupportedRemoteStage(f"RemoteGPU does not support parameter-dependent {op}")
             if op == "cs_rank":
                 _rank_width(n)
         if getattr(stage, "scalar_input", None) is not None:
-            raise ValueError("RemoteGPU requires panel inputs for standalone stages")
+            raise UnsupportedRemoteStage("RemoteGPU requires panel inputs for standalone stages")
         if getattr(stage, "attrs", {}).get("lag", 0) > t:
-            raise ValueError("RemoteGPU rolling lag exceeds the panel length")
+            raise UnsupportedRemoteStage("RemoteGPU rolling lag exceeds the panel length")
         dynamic.append(stage)
         needed.update(gid for gid in stage.input_gids if gid in static)
     if not dynamic or plan.root_gids[0] not in plan.batched_gids:
+        if single and plan.root_gids[0] in static:
+            # A single fixed expression still needs GPU IC and portfolio kernels.
+            root = plan.root_gids[0]
+            return [], {root: static[root]}
         raise ValueError("RemoteGPU requires a parameter-dependent expression")
     return dynamic, {gid: static[gid] for gid in sorted(needed)}
 
@@ -83,7 +91,7 @@ def _fused(program, stage, inputs, outputs, bindings, config, shape, device, onl
         width = config.pointwise_block
         grid_x, dims, block = triton.cdiv(t * n, width), (t * n, BATCH), {"BLOCK_SIZE": width}
     program.add(fn, (grid_x, _batch), *inputs, *outputs, *dims, *bound, *clocks,
-                warps=launch_warps(device, width, stage, online=online),
+                warps=launch_warps(device, width, stage, online=online, target_sm=program.worker.sm),
                 fp_fusion=config.compute_dtype == "float32", **block)
 
 
@@ -144,7 +152,8 @@ def _portfolio(program, factor, returns, mask, shape, start, config):
     return {"gross": gross, "turnover": traded}
 
 
-def build_program(worker, plan, prepared, split, config, data, metrics, start, portfolio, online, aligned):
+def build_program(worker, plan, prepared, split, config, data, metrics, start, portfolio, online, aligned,
+                  *, daily=False):
     program = Program(worker)
     shape, device, _, _ = prepared
     t, n = shape
@@ -191,7 +200,7 @@ def build_program(worker, plan, prepared, split, config, data, metrics, start, p
             mask = None if data.tradable_mask is None else program.panel(data.tradable_mask)
             results.update(_portfolio(program, factor, returns, mask, shape, start, portfolio))
     # Send per-window statistics whenever this is smaller than daily IC.
-    if 10 * len(aligned) < t and ("ic" in results or "rank_ic" in results):
+    if not daily and 10 * len(aligned) < t and ("ic" in results or "rank_ic" in results):
         bounds = program.panel(torch.tensor(list(aligned.values()), dtype=torch.int64, device="cpu"))
         for name in ("ic", "rank_ic"):
             if name in results:

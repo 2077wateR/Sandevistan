@@ -1,0 +1,125 @@
+"""Run a confirmed Studio job through one authenticated native CUDA worker."""
+
+import hashlib
+import shlex
+from contextlib import contextmanager
+from types import SimpleNamespace
+
+from . import devices
+
+
+def bootstrap(image):
+    """Only the length and digest of our own binary enter the remote shell."""
+    digest = hashlib.sha256(image).hexdigest()
+    # Never use a configured project path for writes. Read the binary only
+    # after a cache miss and publish it atomically, even across concurrent jobs.
+    script = f"""set -eu
+umask 077
+unset CDPATH
+case "$HOME" in /*) ;; *) exit 1 ;; esac
+[ "$(uname -sm)" = "Linux x86_64" ]
+cd "$HOME"
+for dir in .cache sandevistan studio; do
+    [ ! -L "$dir" ]
+    mkdir -p "$dir"
+    [ -O "$dir" ]
+    cd "./$dir"
+done
+hash={digest}
+file="./worker-$hash"
+valid() {{
+    [ -f "$1" ] && [ ! -L "$1" ] && [ -O "$1" ] &&
+        [ "$(sha256sum <"$1")" = "$hash  -" ]
+}}
+if [ -x "$file" ] && valid "$file"; then
+    printf SDVREUSE
+else
+    tmp=$(mktemp .upload.XXXXXXXX)
+    trap 'rm -f "$tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
+    printf SDVWRITE
+    head -c {len(image)} >"$tmp"
+    valid "$tmp" || exit 1
+    chmod 700 "$tmp"
+    mv -fT "$tmp" "$file"
+    trap - EXIT HUP INT TERM
+fi
+printf SDVBOOT1
+exec "$file"
+"""
+    return "exec sh -c " + shlex.quote(script)
+
+
+@contextmanager
+def session(package):
+    from sandevistan._remote_cuda import RemoteGPU, connect
+
+    node = devices.check_profile(package["node"])
+    if not devices.auto_prepare(node):
+        raise ValueError("该节点仅使用已有项目，请重新检测")
+    target = RemoteGPU(node["host"], port=node["port"], device=package["ordinal"])
+
+    def launch(image):
+        return devices.ssh_command(node, bootstrap(image))
+
+    try:
+        with connect(target, cached_command=launch) as worker:
+            if worker.device_uuid() != package["uuid"].lower():
+                raise ValueError("远端显卡顺序已变化，请重新检测并选择显卡")
+            if worker.sm < 80:
+                raise ValueError("远端 Linux 显卡需要计算能力 8.0 及以上")
+            yield worker
+    except (OSError, RuntimeError) as exc:
+        # Never reflect arbitrary SSH stderr or authentication prompts to the UI.
+        reason = str(exc)
+        if "Cannot build" in reason or "cross-compile" in reason:
+            raise ValueError("本机编译运行包失败，请检查编译器和 Sandevistan 安装") from None
+        if "Permission denied (" in reason or "Host key verification failed" in reason:
+            raise ValueError("SSH 认证失败，请检查账号、登录方式和主机指纹") from None
+        if "out of memory" in reason.lower() or "CUDA_ERROR_OUT_OF_MEMORY" in reason:
+            raise ValueError("显存不足，请缩短回测时间或释放显存后重试") from None
+        raise ValueError(
+            "远端运行包启动或执行失败，请检查 SSH、Linux 用户缓存目录的写入与执行权限和 NVIDIA 驱动"
+        ) from None
+
+
+def run_batch(worker, expr, vectors, indices, fwd, mask, start, portfolio):
+    """Return daily curves as well as summaries, including single fixed formulas."""
+    from sandevistan._remote_grid import _summaries
+    from sandevistan._remote_plan import (
+        UnsupportedRemoteStage,
+        build_program,
+        split_plan,
+    )
+    from sandevistan.runtime import _grid_plan, compute_grid
+
+    plan, config, prepared = _grid_plan(expr, None)
+    metrics = ("ic", "rank_ic", portfolio.mode)
+    data = SimpleNamespace(fwd_ret=fwd.contiguous(), tradable_mask=mask.contiguous())
+    aligned = {"all": (start, len(fwd))}
+
+    def programs():
+        try:
+            split = split_plan(plan, prepared, config, metrics, portfolio, single=len(indices) == 1)
+        except UnsupportedRemoteStage:
+            # Materialize unsupported factors one at a time on the controller GPU.
+            # Portfolio simulation and both daily IC series still run on the worker.
+            for pos, index in enumerate(indices):
+                params = {key: [values[pos]] for key, values in vectors.items()}
+                factor = compute_grid(expr, params)[0]
+                yield ([], {plan.root_gids[0]: factor}), [index], params
+        else:
+            yield split, indices, vectors
+
+    for split, group, params in programs():
+        program, bindings, outputs = build_program(
+            worker, plan, prepared, split, config, data, metrics, start, portfolio,
+            False, aligned, daily=True,
+        )
+        program.prepare(len(group), None)
+        for first in range(0, len(group), program.capacity):
+            part = group[first : first + program.capacity]
+            values = {buf: params[slot.name][first : first + len(part)] for slot, buf in bindings.items()}
+            result = program.run(len(part), values, outputs)
+            yield part, _summaries(result, fwd.device, portfolio, start, aligned)
+        worker.reset()

@@ -1,0 +1,227 @@
+"""Restricted factor expressions. No Python eval, imports, attributes or code generation."""
+
+import ast
+import itertools
+import keyword
+import math
+import operator
+import re
+from dataclasses import dataclass
+
+FIELDS = ("open", "high", "low", "close", "volume", "amount", "returns", "vwap")
+# Each signature accepts panels (x), panel/scalar values (v) or fixed periods (p).
+FUNCTIONS = {
+    "cs_rank": ("x", "截面百分位排名，按列顺序处理相同值"),
+    "cs_zscore": ("x", "截面标准化"),
+    "cs_demean": ("x", "减去截面均值"),
+    "delay": ("xp", "向后滞后 p 期"),
+    "diff": ("xp", "与 p 期前的差值"),
+    "pct_change": ("xp", "过去 p 期的涨跌幅"),
+    "rolling_mean": ("xp", "过去 p 期的均值"),
+    "rolling_sum": ("xp", "过去 p 期的总和"),
+    "rolling_std": ("xp", "过去 p 期的样本标准差"),
+    "rolling_max": ("xp", "过去 p 期最大值"),
+    "rolling_min": ("xp", "过去 p 期最小值"),
+    "rolling_corr": ("xxp", "两个序列在窗口内的相关系数"),
+    "ema": ("xp", "指数移动平均"),
+    "macd": ("xppp", "MACD 柱值，依次为价格、快线、慢线和信号周期"),
+    "rsi": ("xp", "相对强弱指标"),
+    "where": ("xvv", "按条件选择第二或第三个值"),
+    "abs": ("x", "绝对值"),
+    "sign": ("x", "符号"),
+    "log": ("x", "自然对数"),
+    "sqrt": ("x", "平方根"),
+    "minimum": ("vv", "逐元素取较小值"),
+    "maximum": ("vv", "逐元素取较大值"),
+}
+BINARY = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.Gt: operator.gt,
+    ast.GtE: operator.ge,
+    ast.Lt: operator.lt,
+    ast.LtE: operator.le,
+}
+NAME = re.compile(r"[a-zA-Z][a-zA-Z0-9_]{0,31}")
+MAX_GRID = 256
+
+
+def number(value, low=-1e12, high=1e12):
+    return type(value) in (float, int) and low <= value <= high and math.isfinite(value)
+
+
+def check_axes(axes):
+    if not isinstance(axes, list) or len(axes) > 8:
+        raise ValueError("最多支持 8 个参数轴")
+    params = {}
+    for item in axes:
+        if not isinstance(item, dict):
+            raise TypeError("参数轴格式无效")
+        name, values = item.get("name"), item.get("values")
+        if not isinstance(name, str) or not NAME.fullmatch(name) or keyword.iskeyword(name):
+            raise ValueError("参数名应以英文字母开头，只含字母、数字或下划线，最长 32 位")
+        if name in (*FIELDS, *FUNCTIONS, "score", "factor") or name in params:
+            raise ValueError(f"参数名 {name} 重复或与已有字段冲突")
+        if not isinstance(values, list) or not values or any(not number(v) for v in values):
+            raise ValueError(f"{name} 需要有限数值，绝对值不超过 10¹²")
+        if len(set(values)) != len(values):
+            raise ValueError(f"{name} 包含重复值")
+        params[name] = values
+    if math.prod(map(len, params.values())) > MAX_GRID:
+        raise ValueError(f"单次最多支持 {MAX_GRID} 组，请缩小参数范围")
+    return params
+
+
+@dataclass(frozen=True)
+class Info:
+    panel: bool
+    warmup: int = 0
+    names: frozenset = frozenset()
+    depth: int = 0
+    size: int = 1
+
+
+class Formula:
+    """Validate a restricted expression and lower its AST to a Sandevistan GPU graph."""
+
+    def __init__(self, code, axes):
+        self.params = check_axes(axes)
+        if not isinstance(code, str) or len(code) > 4096:
+            raise ValueError("策略需要 1 至 4096 个字符")
+        try:
+            root = ast.parse(code)
+        except (SyntaxError, ValueError, RecursionError) as exc:
+            raise ValueError(f"第 {getattr(exc, 'lineno', 1)} 行语法错误，请检查括号和运算符") from None
+        if not root.body or len(root.body) > 32 or len(list(ast.walk(root))) > 384:
+            raise ValueError("请写入有效因子，最多 32 条语句、384 个语法节点")
+        self.static = set()
+        self.steps = []
+        env = {key: Info(True, names=frozenset({key})) for key in FIELDS}
+        env.update({key: Info(False, names=frozenset({key})) for key in self.params})
+        for index, stmt in enumerate(root.body):
+            final = index == len(root.body) - 1
+            if (
+                isinstance(stmt, ast.Assign)
+                and len(stmt.targets) == 1
+                and isinstance(stmt.targets[0], ast.Name)
+            ):
+                name = stmt.targets[0].id
+                if not NAME.fullmatch(name) or name in (*FIELDS, *FUNCTIONS, *self.params):
+                    self.fail(stmt, f"变量名 {name} 无效或已被占用")
+                if final and name not in ("score", "factor"):
+                    self.fail(stmt, "请用 score = ... 输出因子，或以单个表达式结尾")
+            elif final and isinstance(stmt, ast.Expr):
+                name = "score"
+            else:
+                self.fail(stmt, "仅支持变量赋值及最终的因子表达式")
+            info = self._inspect(stmt.value, env)
+            if not info.panel:
+                self.fail(stmt, "赋值或输出必须包含行情序列，参数请在网格中设置")
+            env[name] = info
+            self.steps.append((name, stmt.value))
+        for key in self.params:
+            if key not in info.names:
+                raise ValueError(f"参数 {key} 未用于输出，请在公式中使用或移除该参数")
+        self.fields = [
+            key
+            for key in FIELDS
+            if any(isinstance(node, ast.Name) and node.id == key for node in ast.walk(root))
+        ]
+        self.warmup = info.warmup
+        self.combos = [dict(zip(self.params, row)) for row in itertools.product(*self.params.values())]
+
+    @staticmethod
+    def fail(node, message):
+        raise ValueError(f"第 {node.lineno} 行 · {message}")
+
+    def _periods(self, arg):
+        if isinstance(arg, ast.Constant):
+            values = [arg.value]
+        elif isinstance(arg, ast.Name) and arg.id in self.params:
+            self.static.add(arg.id)
+            values = self.params[arg.id]
+        elif isinstance(arg, ast.Name):
+            self.fail(arg, f"未定义 {arg.id} 周期，请在参数网格中添加同名参数或填写正整数")
+        else:
+            self.fail(arg, "周期需要填写正整数或网格参数名")
+        if any(not number(v, 1, 504) or int(v) != v for v in values):
+            self.fail(arg, "周期必须是 1 到 504 之间的整数")
+        return [int(v) for v in values]
+
+    def _inspect(self, n, env):
+        delta = 0
+        if isinstance(n, ast.Name):
+            if n.id not in env:
+                self.fail(n, f"未定义 {n.id}，请先赋值或在参数网格中添加")
+            return env[n.id]
+        if isinstance(n, ast.Constant) and number(n.value):
+            return Info(False)
+        if isinstance(n, ast.BinOp) and type(n.op) in BINARY:
+            args = [n.left, n.right]
+        elif isinstance(n, ast.Compare) and len(n.ops) == 1 and type(n.ops[0]) in BINARY:
+            args = [n.left, n.comparators[0]]
+        elif isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.USub):
+            args = [n.operand]
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in FUNCTIONS:
+            fn = n.func.id
+            sig = FUNCTIONS[fn][0]
+            if n.keywords or len(n.args) != len(sig):
+                self.fail(n, f"{fn} 需要 {len(sig)} 个位置参数")
+            args = n.args
+            periods = [self._periods(arg) for arg, role in zip(args, sig) if role == "p"]
+            if periods:
+                delta = max(periods[0])
+                if fn == "macd":
+                    if max(periods[0]) > min(periods[1]) and ast.dump(args[1]) != ast.dump(args[2]):
+                        self.fail(n, "MACD 每个组合都应满足快线周期 ≤ 慢线周期")
+                    delta = max(periods[1]) + max(periods[2]) - 2
+                elif fn.startswith("rolling_") or fn == "ema":
+                    if fn in ("rolling_std", "rolling_corr") and min(periods[0]) < 2:
+                        self.fail(n, f"{fn} 的周期至少为 2")
+                    delta -= 1
+        else:
+            self.fail(n, "仅支持行情字段、数字、网格参数、算术、比较和算子库中的函数")
+        children = [self._inspect(a, env) for a in args]
+        if isinstance(n, ast.Call) and (
+            not any(c.panel for c in children)
+            or any(role == "x" and not c.panel for c, role in zip(children, sig))
+        ):
+            self.fail(n, f"{fn} 需要行情序列作为输入")
+        depth = max(c.depth for c in children) + 1
+        size = sum(c.size for c in children) + 1
+        if depth > 32 or size > 1024:
+            self.fail(n, "表达式过于复杂，请简化嵌套")
+        return Info(
+            any(c.panel for c in children),
+            max(c.warmup for c in children) + delta,
+            frozenset.union(*(c.names for c in children)),
+            depth,
+            size,
+        )
+
+    def build(self, inputs, params, call):
+        env = {**inputs, **params}
+
+        def visit(n):
+            if isinstance(n, ast.Name):
+                return env[n.id]
+            if isinstance(n, ast.Constant):
+                return n.value
+            if isinstance(n, ast.UnaryOp):
+                return -visit(n.operand)
+            if isinstance(n, ast.BinOp):
+                return BINARY[type(n.op)](visit(n.left), visit(n.right))
+            if isinstance(n, ast.Compare):
+                return BINARY[type(n.ops[0])](visit(n.left), visit(n.comparators[0]))
+            fn = n.func.id
+            args = [int(visit(a)) if kind == "p" else visit(a) for a, kind in zip(n.args, FUNCTIONS[fn][0])]
+            return call(fn, *args)
+
+        for key, node in self.steps:
+            try:
+                env[key] = visit(node)
+            except (TypeError, ValueError, ArithmeticError) as exc:
+                self.fail(node, str(exc))
+        return env[self.steps[-1][0]]

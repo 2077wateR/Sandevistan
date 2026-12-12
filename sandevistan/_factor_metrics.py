@@ -17,12 +17,8 @@ from .cross_triton import (
 )
 from .eval import (
     _PAIR_RANK_TILE_LIMIT, _RANK_TILE_LIMIT, _RANK_LOCK, _average_ranks,
-    _correlation, _daily_pearson, _rank_pair_moments, _spearman_radix_ranks,
+    _compact_spearman, _correlation, _daily_pearson, _rank_pair_moments, _spearman_radix_ranks,
 )
-
-
-# Group the 16 elements per lane together on the newer Gluon backends.
-_ORDERED_GROUP = gl.constexpr(16 if _NEW_RANK_LAYOUT else 4)
 
 
 @dataclass(frozen=True)
@@ -88,9 +84,10 @@ def _ordered_spearman_radix(factor, returns, sorted_returns, return_indices, out
     do_not_specialize=("N",),
     do_not_specialize_on_alignment=("factor", "returns", "sorted_returns", "return_indices", "out"),
 )
-def _ordered_spearman_bitonic(factor, returns, sorted_returns, return_indices, out, N: gl.int32, LOG: gl.constexpr):
+def _ordered_spearman_bitonic(factor, returns, sorted_returns, return_indices, out, N: gl.int32,
+                              LOG: gl.constexpr, GROUP: gl.constexpr):
     BLOCK: gl.constexpr = 2**LOG
-    layout: gl.constexpr = gl.BlockedLayout([_ORDERED_GROUP], [32], [gl.num_warps()], [0])
+    layout: gl.constexpr = gl.BlockedLayout([GROUP], [32], [gl.num_warps()], [0])
     day = gl.program_id(0).to(gl.int64)
     cols = gl.arange(0, BLOCK, layout=layout)
     offset = day * N
@@ -147,5 +144,10 @@ def daily_wide_factor_spearman(factor, returns, out, order):
                            returns, order.values, order.indices, out, t, n, spearman=True, num_warps=8)
     else:
         with _RANK_LOCK, torch.cuda.device(factor.device):
-            _ordered_spearman_bitonic[(t,)](factor, returns, order.values, order.indices, out, n,
-                                            LOG=(n - 1).bit_length(), num_warps=16, enable_fp_fusion=False)
+            # Group the 16 elements per lane to avoid register spills on
+            # Turing and on the newer Gluon backends.
+            group = 16 if _NEW_RANK_LAYOUT or _compact_spearman(factor.device) else 4
+            _ordered_spearman_bitonic[(t,)](
+                factor, returns, order.values, order.indices, out, n,
+                LOG=(n - 1).bit_length(), GROUP=group, num_warps=16, enable_fp_fusion=False,
+            )

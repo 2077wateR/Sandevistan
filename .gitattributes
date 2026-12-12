@@ -4,3 +4,6 @@
 /data export-ignore
 /cache export-ignore
 /artifacts export-ignore
+/studio/tests export-ignore
+*.sh text eol=lf
+*.cmd text eol=crlf

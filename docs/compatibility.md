@@ -2,6 +2,12 @@
 
 [中文首页](../README_ZH.md) · [English home](../README.md) · [GPU grids](remote-grid.md)
 
+## 原生 Windows x64 预览版 · Native Windows x64 preview
+
+[安装与自检](windows.md)使用 64 位 Python 3.12、CUDA 版 PyTorch 2.11.0 和 `triton-windows==3.6.0.post26`。Windows 依赖限定为 `torch>=2.10,<2.12`、`triton-windows>=3.6.0.post26,<3.7`。两个平台导入的模块都叫 `triton`，分别使用独立环境。下表适用于 Linux。
+
+Follow the [Windows setup](windows.md#english) to install CUDA PyTorch before installing the project. The [Windows Triton port](https://github.com/triton-lang/triton-windows) provides the `triton` module on this platform. The wider version matrix below is specific to Linux.
+
 ## 如何选择版本
 
 无需安装最新版 PyTorch。已有可用的 CUDA 版 PyTorch 时，优先保留它指定的 Triton。新环境建议从 PyTorch 2.10 或 2.11 开始。Linux x86-64 的安装依赖限定为 `torch>=2.8,<2.16` 和 `triton>=3.4,<3.10`。这两个范围覆盖多组配套版本，不能据此任意混搭。

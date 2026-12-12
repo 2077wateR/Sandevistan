@@ -1,6 +1,7 @@
-"""Schedule a Cartesian grid between this CUDA device and one SSH worker."""
+"""Schedule a Cartesian grid across selected local GPUs and native SSH workers."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 import math
 import socket
 from threading import Event, Lock
@@ -81,77 +82,89 @@ def _summaries(outputs, device, portfolio, start, aligned):
     )
 
 
-def _dispatch(chunker, scheduling, capacities, jobs, sink, stats):
-    """Reserve one first block per GPU, then distribute disjoint ranges."""
-    total = chunker.total
-    middle = (total + 1) // 2
-    cursors = [0, middle]
-    stops = (middle, total)
-    rates = [1.0, 1.0]
+def _dispatch(chunker, scheduling, workers, sink):
+    """Start work as each GPU becomes ready, reserving a probe for every device."""
+    total, size = chunker.total, len(workers)
+    share, spare = divmod(total, size)
+    boundaries = [i * share + min(i, spare) for i in range(size + 1)]
+    cursors = boundaries[:-1]
+    # The capacity is known only after the SSH handshake and memory check.
+    probes = [min(share + int(i < spare), max(8, share // 8)) for i in range(size)]
+    reserved = sum(probes)
+    capacities = [1] * size
+    rates = [0.0] * size
+    finishes = [None] * size
     lock, stop = Lock(), Event()
     offset = 0
 
     def take(index):
-        nonlocal offset
+        nonlocal offset, reserved
         if scheduling == "static":
             first = cursors[index]
-            count = min(stops[index] - first, capacities[index])
+            count = min(boundaries[index + 1] - first, capacities[index])
             cursors[index] += count
+            return first, count
+
+        first = offset
+        if not rates[index]:
+            reserved -= probes[index]
+            count = min(capacities[index], probes[index])
         else:
-            first = offset
-            count = guided_size(index, total - offset, offset, capacities, rates)
-            if first == 0:
-                count = min(count, middle)
-            offset += count
+            # Treat unmeasured GPUs as peers of the fastest measured device
+            # until we have a rate for their own first batch.
+            fastest = max(rates)
+            weights = [rate or fastest for rate in rates]
+            count = guided_size(index, total - offset - reserved, offset, capacities, weights)
+        offset += count
         return first, count
 
-    initial = [take(0), take(1)]
-    finishes = [None, None]
-
     def run(index):
-        first, count = initial[index]
-        stat = stats[index]
-        stat.update(combos_done=0, batches_done=0, batch_size=capacities[index], compute_sec=0.0)
         try:
-            while count and not stop.is_set():
-                begin = time.perf_counter()
-                params = chunker.block(first, count)
-                block = jobs[index](params, count)
-                if block.shape != (count, *sink.block_shape):
-                    raise RuntimeError("Unexpected GPU summary shape")
-                sink.write(slice(first, first + count), block)
-                finishes[index] = time.perf_counter()
-                elapsed = finishes[index] - begin
-                stat["compute_sec"] += elapsed
-                stat["combos_done"] += count
-                stat["batches_done"] += 1
+            with workers[index] as (job, capacity, stat):
+                stat.update(combos_done=0, batches_done=0, batch_size=capacity, compute_sec=0.0,
+                            ready_sec=time.perf_counter() - start)
                 with lock:
-                    rate = count / max(elapsed, 1e-6)
-                    rates[index] = rate if stat["batches_done"] == 1 else updated_rate(rates[index], count, elapsed)
+                    capacities[index] = capacity
                     first, count = take(index)
+                while count and not stop.is_set():
+                    begin = time.perf_counter()
+                    block = job(chunker.block(first, count), count)
+                    if block.shape != (count, *sink.block_shape):
+                        raise RuntimeError("Unexpected GPU summary shape")
+                    sink.write(slice(first, first + count), block)
+                    finishes[index] = time.perf_counter()
+                    elapsed = finishes[index] - begin
+                    stat["compute_sec"] += elapsed
+                    stat["combos_done"] += count
+                    stat["batches_done"] += 1
+                    with lock:
+                        rate = count / max(elapsed, 1e-6)
+                        rates[index] = rate if not rates[index] else updated_rate(rates[index], count, elapsed)
+                        first, count = take(index)
+                return stat
         except BaseException:
             stop.set()
             raise
 
     start = time.perf_counter()
-    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="sdv-cuda") as pool:
-        remote = pool.submit(run, 1)
-        run(0)
-        remote.result()
-    if sum(stat["combos_done"] for stat in stats) != total:
+    if size == 1:
+        stats = [run(0)]
+    else:
+        with ThreadPoolExecutor(max_workers=size - 1, thread_name_prefix="sdv-cuda") as pool:
+            tasks = [pool.submit(run, i) for i in range(1, size)]
+            stats = [run(0), *(future.result() for future in tasks)]
+    if sum(stat["combos_done"] for stat in stats) != total or any(end is None for end in finishes):
         raise RuntimeError("Incomplete local/remote grid")
-    return finishes, time.perf_counter() - start
+    return stats, finishes, max(finishes) - start
 
 
 @torch.no_grad()
-def run_grid(target, builder, axes, names, manifest, metrics, windows, fields, warmup,
-             requested, margin, scheduling, options, sink):
+def run_grid(targets, builder, axes, names, manifest, metrics, windows, fields, warmup,
+             requested, margin, scheduling, options, sink, *, extra_devices=()):
     unsupported = set(options) - {"config", "fuse_online_ic", "portfolio_config", "param_chunk_size"}
     if unsupported:
-        raise TypeError(f"RemoteGPU does not support options {sorted(unsupported)}")
+        raise TypeError(f"Direct GPU grids do not support options {sorted(unsupported)}")
     total = math.prod(map(len, axes))
-    if total < 2:
-        raise ValueError("RemoteGPU requires at least two parameter combinations")
     limit = min(total, requested or total, 65535)
     chunk_size = options.get("param_chunk_size", "auto")
     if chunk_size != "auto":
@@ -167,41 +180,59 @@ def run_grid(target, builder, axes, names, manifest, metrics, windows, fields, w
     if portfolio is None and any(metric in _PORTFOLIO_METRICS for metric in metrics):
         portfolio = PortfolioConfig(annual_periods=manifest.annual_periods)
     portfolio = _configure_grid_portfolio(metrics, portfolio, None, data.fwd_ret)
-    mask = data.tradable_mask if portfolio is not None else None
-    split = split_plan(plan, prepared, config, metrics, portfolio)
+    if targets:
+        split = split_plan(plan, prepared, config, metrics, portfolio)
     mode = _grid_online_mode(config, options.get("fuse_online_ic"))
     eligible = _online_ic_stage(plan, metrics) is not None
     if mode is True and not eligible:
         raise ValueError("fuse_online_ic=True needs a single fused stage and metrics=('ic',)")
-    # Use identical launch geometries on both sides of the grid.
+    # Use identical launch geometries across the grid.
     online = mode is True
     if mode == "auto" and eligible:
         t, n = prepared[0]
         online = n >= 128 and t * n * limit * 4 > torch.cuda.mem_get_info(data.device)[0] // 2
-    kwargs = dict(metrics=metrics, config=config, fuse_online_ic=online, portfolio_config=portfolio,
-                  tradable_mask=mask, vram_safety_margin_mb=margin)
-    local_limit = resolve_cluster_micro_batch(expr, data.fwd_ret, limit, **kwargs)
     chunker = LazyParamChunker(names, axes, limit)
 
-    def local(params, count):
-        result = _grid_search(expr, params, data.fwd_ret, slices=windows, warmup_bars=start,
-                              param_chunk_size=count, aligned_params=True, capture_param_metadata=False, **kwargs)
-        return _extract_field_block(result, fields, windows)
+    def local_worker(market, expression):
+        # Set up the builder on the calling thread. Each CUDA stream and its
+        # tensors then stay together, including when dispatch uses a new thread.
+        device = market.device
+        stream = torch.cuda.current_stream(device)
+        kwargs = dict(metrics=metrics, config=config, fuse_online_ic=online, portfolio_config=portfolio,
+                      tradable_mask=market.tradable_mask if portfolio is not None else None,
+                      vram_safety_margin_mb=margin)
+        capacity = resolve_cluster_micro_batch(expression, market.fwd_ret, limit, **kwargs)
+        stat = dict(role="local", host=socket.gethostname(), phys_id=device.index,
+                    gpu_name=torch.cuda.get_device_name(device), arch=torch.cuda.get_device_capability(device))
 
-    with connect(target) as worker:
-        program, bindings, outputs = build_program(
-            worker, plan, prepared, split, config, data, metrics, start, portfolio, online, aligned,
-        )
-        # Bound both the result transfer and controller-side reduction workspace.
-        response_limit = max(1, (32 * MIB) // sum(buf.size for buf in outputs.values()))
-        program.prepare(min(limit, response_limit), margin)
-        stats = [
-            dict(role="local", host=socket.gethostname(), phys_id=data.device.index,
-                 gpu_name=torch.cuda.get_device_name(data.device), arch=torch.cuda.get_device_capability(data.device)),
-            dict(role="remote", host=target.host, phys_id=target.device, gpu_name=worker.name,
-                 arch=divmod(worker.sm, 10), total_vram_mb=worker.total / MIB,
-                 allocated_mb=worker.allocated / MIB, driver_version=worker.driver),
-        ]
+        @torch.no_grad()
+        def local(params, count):
+            with torch.cuda.device(device), torch.cuda.stream(stream):
+                result = _grid_search(expression, params, market.fwd_ret, slices=windows, warmup_bars=start,
+                                      param_chunk_size=count, aligned_params=True,
+                                      capture_param_metadata=False, **kwargs)
+                return _extract_field_block(result, fields, windows)
+
+        return nullcontext((local, capacity, stat))
+
+    producer = torch.cuda.current_stream(data.device)
+    compile_lock = Lock()
+    worker_count = len(targets) + len(extra_devices) + 1
+    # A worker can process several batches. Avoid allocating the whole grid
+    # independently on every device just to run a fraction of it at once.
+    batch_limit = min(limit, (total + worker_count - 1) // worker_count)
+
+    @torch.no_grad()
+    def prepare_remote(worker):
+        # Keep compilation serialized, but overlap SSH startup and panel uploads.
+        # Torch's current device and stream are thread-local.
+        with torch.cuda.device(data.device), torch.cuda.stream(producer):
+            with compile_lock:
+                program, bindings, outputs = build_program(
+                    worker, plan, prepared, split, config, data, metrics, start, portfolio, online, aligned,
+                )
+            response_limit = max(1, (32 * MIB) // sum(buf.size for buf in outputs.values()))
+            program.prepare(min(batch_limit, response_limit), margin)
         stream = torch.cuda.Stream(device=data.device)
 
         @torch.no_grad()
@@ -212,7 +243,23 @@ def run_grid(target, builder, axes, names, manifest, metrics, windows, fields, w
                 result = _summaries(values, data.device, portfolio, start, aligned)
                 return _extract_field_block(result, fields, windows)
 
-        finishes, elapsed = _dispatch(chunker, scheduling, (local_limit, program.capacity),
-                                      (local, remote), sink, stats)
-        stats[1].update(bytes_sent=worker.sent, bytes_received=worker.received)
-    return stats, finishes, elapsed
+        return remote, program.capacity
+
+    @contextmanager
+    def remote_worker(target):
+        with connect(target) as worker:
+            job, capacity = prepare_remote(worker)
+            stat = dict(role="remote", host=target.host, port=target.port, platform=target.platform,
+                        phys_id=target.device, gpu_name=worker.name, arch=divmod(worker.sm, 10),
+                        total_vram_mb=worker.total / MIB, allocated_mb=worker.allocated / MIB,
+                        driver_version=worker.driver)
+            yield job, capacity, stat
+            stat.update(bytes_sent=worker.sent, bytes_received=worker.received)
+
+    workers = [local_worker(data, expr)]
+    for ordinal in extra_devices:
+        with torch.cuda.device(ordinal):
+            market = _load_device_data(manifest)
+            workers.append(local_worker(market, builder(market)))
+    workers.extend(remote_worker(target) for target in targets)
+    return _dispatch(chunker, scheduling, workers, sink)

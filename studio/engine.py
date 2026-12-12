@@ -1,0 +1,262 @@
+"""GPU-only strategy evaluation using the public Sandevistan grid API."""
+
+import math
+import re
+import time
+from collections import defaultdict
+from contextlib import ExitStack
+from datetime import date
+
+from . import remote_package
+from .devices import supports_cuda
+from .formula import Formula, number
+from .market import MAX_RANGES, load_market, requested_ranges
+
+
+def _validate_ranges(cfg):
+    extra = cfg.get("extraRanges", [])
+    if not isinstance(extra, list) or len(extra) >= MAX_RANGES:
+        raise ValueError(f"请提供有效的时段列表，含主时段最多 {MAX_RANGES} 段")
+    seen = {}
+    for index, window in enumerate(requested_ranges(cfg), 1):
+        label = f"时段 {index} 的" if extra else ""
+        if not isinstance(window, dict) or set(window) != {"start", "end"}:
+            raise ValueError(f"{label}起止日期格式无效")
+        for field in ("start", "end"):
+            value = window[field]
+            if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d\d-\d\d", value):
+                raise ValueError(f"请选择完整的{label}起止日期")
+            try:
+                date.fromisoformat(value)
+            except ValueError:
+                raise ValueError(f"{label}日期无效，请重新选择") from None
+        key = window["start"], window["end"]
+        if key[0] >= key[1]:
+            raise ValueError(f"{label}开始日期应早于结束日期")
+        if key in seen:
+            raise ValueError(f"时段 {index} 与时段 {seen[key]} 重复，请调整或移除")
+        seen[key] = index
+
+
+def validate(cfg):
+    if (
+        not isinstance(cfg, dict)
+        or not isinstance(cfg.get("name"), str)
+        or not 1 <= len(cfg["name"].strip()) <= 60
+    ):
+        raise ValueError("策略名称应为 1 到 60 个字符")
+    if not isinstance(cfg.get("dataset"), str) or not re.fullmatch(
+        r"daily|demo|csv-[a-f0-9]{20}", cfg["dataset"]
+    ):
+        raise ValueError("请先选择有效的数据集")
+    if cfg.get("mode") not in ("top_k", "long_short"):
+        raise ValueError("仅支持 Top K 或五分组多空组合")
+    for key, low, high, label in (
+        ("topK", 1, 10000, "持仓数"),
+        ("rebalance", 1, 252, "调仓周期"),
+        ("lag", 0, 1, "信号滞后"),
+    ):
+        if type(cfg.get(key)) is not int or not low <= cfg[key] <= high:
+            raise ValueError(f"{label}应为 {low} 至 {high} 之间的整数")
+    if not number(cfg.get("feeBps"), 0, 500):
+        raise ValueError("单边费率应为 0 到 500 个基点")
+    _validate_ranges(cfg)
+    return Formula(cfg.get("code"), cfg.get("axes"))
+
+
+def batches(formula):
+    """Group fixed rolling windows, then batch the remaining axes on device."""
+    groups = defaultdict(list)
+    for i, params in enumerate(formula.combos):
+        key = tuple((k, v) for k, v in params.items() if k in formula.static)
+        groups[key].append(i)
+    for key, group in groups.items():
+        for i in range(0, len(group), 32):
+            indices = group[i : i + 32]
+            vectors = {
+                name: [formula.combos[j][name] for j in indices]
+                for name in formula.params
+                if name not in formula.static
+            }
+            yield dict(key), indices, vectors
+
+
+def _panels(torch, market, formula, device):
+    raw = {k: torch.as_tensor(v, device=device) for k, v in market["panels"].items()}
+    close = raw["close"]
+    fwd = torch.as_tensor(market["nextClose"], device=device) / close - 1
+    fwd.masked_fill_(~torch.isfinite(fwd) | (close <= 0), torch.nan)
+    mask = torch.isfinite(close) & (close > 0)
+    if "tradable_mask" in raw:
+        mask &= raw["tradable_mask"]
+    elif "volume" in raw:
+        mask &= raw["volume"].isfinite() & (raw["volume"] > 0)
+    if "returns" in formula.fields and "returns" not in raw:
+        raw["returns"] = torch.cat((torch.full_like(fwd[:1], torch.nan), fwd[:-1]))
+    if "vwap" in formula.fields and "vwap" not in raw and {"volume", "amount"} <= raw.keys():
+        raw["vwap"] = torch.where(raw["volume"] > 0, raw["amount"] / raw["volume"], torch.nan)
+    missing = set(formula.fields) - raw.keys()
+    if missing:
+        raise ValueError("数据缺少字段 " + "、".join(sorted(missing)))
+    # Equal weight at the trade date, including unavailable next prices with zero return.
+    daily = torch.where(mask & fwd.isfinite(), fwd, 0).double().sum(1) / mask.sum(1).clamp_min(1)
+    return raw, fwd, mask, daily[market["offset"] :]
+
+
+def _list(series):
+    return [value if math.isfinite(value) else None for value in series.tolist()]
+
+
+def _curves(equity):
+    peak = equity.cummax(dim=-1).values.clamp_min(1)
+    return equity - 1, equity / peak - 1
+
+
+def _windows(dates):
+    periods = {}
+    for i, day in enumerate(dates):
+        for key in (day[:7], day[:4]):
+            periods.setdefault(key, [i, i + 1])[1] = i + 1
+    return periods
+
+
+def _rows(result, start, indices, formula, dates):
+    portfolio = result.portfolio
+    if portfolio is None or not portfolio.daily_returns.is_cuda:
+        raise RuntimeError("没有收到 CUDA 组合结果")
+    gains, draws = _curves(portfolio.equity_curve[:, start:])
+    series = {
+        "gain": gains,
+        "draw": draws,
+        "daily": portfolio.daily_returns[:, start:],
+        "turnover": portfolio.daily_turnover[:, start:],
+        "ic": result.daily_ic[:, start:],
+        "rankIc": result.daily_rank_ic[:, start:],
+    }
+    # Match the engine's limited-liability equity convention even on total loss.
+    daily_growth = (1 + series["daily"]).clamp_min(0)
+    change = {key: daily_growth[:, a:b].prod(-1) - 1 for key, (a, b) in _windows(dates).items()}
+    metrics = {k: result.field(k) for k in result.field_names}
+    for j, index in enumerate(indices):
+        curves = {key: _list(value[j]) for key, value in series.items()}
+        summary = {key: float(col[j]) if math.isfinite(col[j]) else None for key, col in metrics.items()}
+        summary["total"] = curves["gain"][-1]
+        yield {
+            "id": index,
+            "params": formula.combos[index],
+            "metrics": summary,
+            "curves": curves,
+            "periods": {key: float(value[j]) for key, value in change.items()},
+        }
+
+
+def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None):
+    started = time.monotonic()
+    formula = validate(cfg)
+    if package and cfg["dataset"] not in {"daily", "demo"}:
+        raise ValueError("导入的数据只允许在本机运行")
+    import torch
+
+    if type(ordinal) is not int or ordinal < 0 or ordinal >= torch.cuda.device_count():
+        raise ValueError("所选 CUDA 显卡不可用，请到计算资源页重新检测")
+    device = torch.device("cuda", ordinal)
+    if not supports_cuda(torch.cuda.get_device_capability(device)):
+        raise ValueError("当前系统不支持所选显卡的计算能力")
+    import sandevistan as sdv
+
+    with torch.no_grad(), torch.cuda.device(device), ExitStack() as stack:
+        windows = requested_ranges(cfg)
+        count = len(formula.combos)
+        total = count * len(windows)
+        progress(0, total, "正在对齐行情")
+        portfolio = sdv.PortfolioConfig(
+            mode=cfg["mode"],
+            quantiles=5,
+            annual_periods=252,
+            top_k=cfg["topK"] if cfg["mode"] == "top_k" else None,
+            fee_rate=cfg["feeBps"] / 10000,
+            rebalance_every=cfg["rebalance"],
+        )
+
+        results = []
+        worker = None
+        for i, market in enumerate(load_market(cfg, formula, device)):
+            label = f"时段 {i + 1}/{len(windows)} · " if len(windows) > 1 else ""
+
+            def report(done, message, offset=i * count, prefix=label):
+                progress(offset + done, total, prefix + message)
+
+            if package and worker is None:
+                if market["dataset"]["count"] > 8192:
+                    raise ValueError("轻量运行包最多支持 8192 个标的，请改用已有项目")
+                report(0, "正在校验或创建远端运行包")
+                worker = stack.enter_context(remote_package.session(package))
+                report(0, "已复用远端运行包" if worker.reused else "已创建远端运行包")
+            else:
+                report(0, "正在编译并执行因子")
+            results.append(_evaluate_window(cfg, formula, market, device, portfolio, report, worker))
+        # Existing clients and history summaries use the main window at the top level.
+        return {
+            "config": cfg,
+            **results[0],
+            **(
+                {"extraResults": [w | r for w, r in zip(windows[1:], results[1:])]}
+                if len(windows) > 1
+                else {}
+            ),
+            "source": market["dataset"],
+            "seconds": round(time.monotonic() - started, 3),
+            "device": worker.name if worker else torch.cuda.get_device_name(device),
+            "ordinal": package["ordinal"] if worker else ordinal,
+            **({"packageReused": worker.reused} if worker else {}),
+        }
+
+
+def _evaluate_window(cfg, formula, market, device, portfolio, report, worker=None):
+    """Keep GPU tensors scoped to one fresh portfolio, including its own warmup."""
+    import torch
+
+    import sandevistan as sdv
+
+    start = market["offset"]
+    raw, fwd, mask, baseline = _panels(torch, market, formula, device)
+    # Wrap raw leaves in lazy expressions even for formulas such as close / open.
+    inputs = {field: sdv.Expr("input", attrs={"tensor": raw[field]}) for field in formula.fields}
+
+    def call(op, *args):
+        if op == "macd":
+            return sdv.macd(*args)[2]
+        return getattr(sdv, op)(*args)
+
+    rows = []
+    for fixed, indices, vectors in batches(formula):
+        args = fixed | {key: sdv.param(key) for key in vectors}
+        expr = formula.build(inputs, args, call)
+        if cfg["lag"]:
+            expr = sdv.delay(expr, cfg["lag"])
+        if sdv.infer_lookback(expr, vectors) > start:
+            raise ValueError("预热数据不足，请缩短窗口")
+        if worker:
+            for part, result in remote_package.run_batch(worker, expr, vectors, indices, fwd, mask, start, portfolio):
+                rows.extend(_rows(result, start, part, formula, market["dates"]))
+                report(len(rows), "正在汇总远端组合表现")
+            continue
+        # The public API expects a nonempty vector even for a single, static graph.
+        result = sdv.grid_search(
+            expr,
+            vectors or {"combination": indices},
+            fwd,
+            metrics=("ic", "rank_ic", cfg["mode"]),
+            warmup_bars=start,
+            portfolio_config=portfolio,
+            tradable_mask=mask,
+        )
+        rows.extend(_rows(result, start, indices, formula, market["dates"]))
+        report(len(rows), "正在汇总组合表现")
+    gains, draws = _curves((1 + baseline).clamp_min(0).cumprod(dim=0))
+    return {
+        "rows": sorted(rows, key=lambda row: row["id"]),
+        "benchmark": {"gain": _list(gains), "draw": _list(draws), "daily": _list(baseline)},
+        "dates": market["dates"],
+        "baseDate": market["baseDate"],
+    }
