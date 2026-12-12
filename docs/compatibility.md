@@ -30,6 +30,7 @@ python -c 'import torch, triton, sandevistan; print(torch.__version__, triton.__
 
 - 2.8 和 2.9 的本机宽截面排序使用分块回退。实际耗时和显存占用与 Gluon 路径不同。请先用有代表性的行情验证吞吐。
 - 2.12 及以上的配套 Triton 改变了线程块同步接口。按实际能力选择同步函数和排序路径。部分版本还需要针对滚动运算调整线程块大小。
+- Triton 3.9 编译部分 Gluon 扫描运算后，退出时可能打印 `nanobind: leaked` 警告。独立的 Gluon 编译例子也能触发该提示。请单独检查进程退出码和测试结果。
 - 2.6 和 2.7 不在兼容范围内。较旧组合在数值校验或大内核编译阶段未通过完整验证。
 - 本机验证环境为 Linux x86-64、Python 3.12 和一张 RTX 4060 Laptop GPU。跨机器使用前请核对目标驱动、GPU 架构和远端运行条件。
 
@@ -40,6 +41,8 @@ Keep a working CUDA-enabled PyTorch installation and its matching Triton wheneve
 Use the commands above from the repository root. Omit the explicit torch pin if PyTorch is already installed. The `cluster` extra is for Ray. The [SSH grid](remote-grid.md) needs these Python dependencies on the controller only.
 
 PyTorch 2.8 and 2.9 use a bounded experimental fallback for wide ranking on the controller. It can take longer and has a different workspace cost. More recent Triton versions use the available Gluon synchronization API and version-specific launch settings. PyTorch 2.6 and 2.7 remain outside the supported range. The test machine uses one RTX 4060 Laptop GPU. Validate your driver and target GPU before relying on a different hardware combination.
+
+Triton 3.9 can emit a `nanobind: leaked` diagnostic at process exit after compiling Gluon scans. A standalone Gluon compilation also reproduced this diagnostic. Check the exit code and numerical results separately.
 
 ## 复现验证 · Reproduce the checks
 

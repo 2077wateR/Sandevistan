@@ -76,7 +76,9 @@ def _center(x, y, valid, mean_x, mean_y):
 def _correlation(cov, vx, vy, count):
     defined = (count >= 2) & (vx > 0.0) & (vy > 0.0)
     denominator = tl.sqrt(tl.where(defined, vx * vy, 1.0))
-    value = tl.clamp(cov / denominator, -1.0, 1.0)
+    # Triton 3.9 lowers a symmetric FP64 clamp to an unavailable LLVM
+    # intrinsic for sm_90 and newer. Keep the bounds explicit.
+    value = tl.minimum(tl.maximum(cov / denominator, -1.0), 1.0)
     return tl.where(defined, value, float("nan")).to(tl.float32)
 
 
