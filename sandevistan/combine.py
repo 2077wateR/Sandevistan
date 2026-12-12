@@ -4,6 +4,7 @@ from collections.abc import Mapping, Sequence
 
 import torch
 
+from ._labels import label_of
 from .eval import _validate_ic_panel, cs_ic
 from .ir import Expr, _check_int, _finite_real
 
@@ -103,19 +104,28 @@ def _mix(panels, weights=None):
 
 
 @torch.no_grad()
-def combine_factors(factors, fwd_ret=None, *, method="icir", win=60, lag=1, shrinkage=0.1,
+def combine_factors(factors, fwd_ret=None, *, method="icir", win=60, lag=None, shrinkage=0.1,
                     min_periods=None) -> torch.Tensor:
     """Combine factor panels with equal or strictly lagged historical Spearman IC weights.
 
     A missing factor contributes zero under IC weighting. A stock with no
     available nonzero-weight factor is missing. Equal weighting averages the
     finite factors available for each stock.
+
+    For an unmodified load(...).fwd_ret, the default and minimum lag are
+    h for close-to-close and h+1 for next-open returns. Raw or transformed
+    tensors default to one bar. Supply their actual availability lag explicitly.
     """
     if not isinstance(method, str) or method not in ("equal", "ic", "icir", "max_icir"):
         raise ValueError("method must be equal, ic, icir, or max_icir")
     _check_int("win", win, 1)
+    delay = 1 if method == "equal" else label_of(fwd_ret).delay
+    if lag is None:
+        lag = delay
     if isinstance(lag, bool) or not isinstance(lag, int) or lag < 1:
         raise ValueError("lag must be a positive integer")
+    if lag < delay:
+        raise ValueError(f"lag must be at least {delay} for these forward returns to be observable")
     minimum = win if min_periods is None else min_periods
     _check_int("min_periods", minimum, 1)
     if minimum > win:

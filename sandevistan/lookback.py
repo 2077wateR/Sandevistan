@@ -26,10 +26,10 @@ def _read_periods(vector, name):
     if host.is_floating_point():
         host = host.double()
         valid = (host > 0) & (host < 2**63) & (host == host.trunc())
-    elif host.dtype == getattr(torch, "uint64", None):
-        host = host.to(torch.int64)
-        valid = host > 0
     else:
+        # Some PyTorch versions lack uint16/uint32 comparisons. Values of
+        # uint64 above INT64_MAX wrap negative and are rejected as well.
+        host = host.to(torch.int64)
         valid = host > 0
     if not bool(valid.all()):
         raise ValueError(f"period parameter {name!r} must contain finite positive integers")

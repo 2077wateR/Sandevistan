@@ -11,6 +11,7 @@ import torch
 import triton
 
 from . import _backtest_triton as _cuda
+from ._labels import label_of
 
 __all__ = ["BacktestMetrics", "BacktestResult", "PortfolioConfig", "backtest"]
 
@@ -375,6 +376,7 @@ def backtest(
         rebalance_every=rebalance_every, fee_rate=fee_rate, annual_periods=annual_periods,
         return_mode=return_mode,
     )
+    label_of(fwd_ret).check_portfolio(config.return_mode, config.rebalance_every)
     panels = (factor, fwd_ret, tradable_mask)
     device = next(
         (item.device for item in panels if isinstance(item, torch.Tensor) and item.is_cuda),
@@ -395,5 +397,7 @@ def backtest(
         if tradable_mask.shape != fwd_ret.shape:
             raise ValueError("tradable_mask must match the [T, N] shape of factor")
     windows = _validate_slices(slices, factor.shape[-2])
+    if windows["all"] != (0, factor.shape[-2]):
+        raise ValueError("Slice name 'all' is reserved for the full backtest")
     returns, turnover = _portfolio_series(factor, fwd_ret, config, tradable_mask)
     return _portfolio_result(returns, turnover, int(annual_periods), windows)

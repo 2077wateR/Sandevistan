@@ -14,6 +14,7 @@ from . import _cuda_graph, cross_triton, ops_triton, rolling_triton
 from . import eval as grid_eval
 from ._grid_report import SingleDeviceGridReport
 from ._slices import _resolve_slices
+from ._labels import label_of
 from .backtest import BacktestMetrics, BacktestResult, PortfolioConfig, _portfolio_result, _portfolio_series, _portfolio_workspace_bytes
 from .codegen import _get_kernel
 from .epilogue import IDENTITY_EPILOGUE
@@ -845,7 +846,7 @@ def _auto_grid_chunk(plan, config, shape, device, p, returns, metrics, *, online
 _PORTFOLIO_METRICS = ("portfolio", "long_short", "top_k")
 
 
-def _configure_grid_portfolio(metrics, config, mask):
+def _configure_grid_portfolio(metrics, config, mask, forward_returns):
     active = tuple(name for name in _PORTFOLIO_METRICS if name in metrics)
     if not active:
         if config is not None or mask is not None:
@@ -856,6 +857,7 @@ def _configure_grid_portfolio(metrics, config, mask):
     if config is not None and not isinstance(config, PortfolioConfig):
         raise TypeError("portfolio_config must be a PortfolioConfig")
     config = config or PortfolioConfig()
+    label_of(forward_returns).check_portfolio(config.return_mode, config.rebalance_every)
     if active[0] == "portfolio":
         mode = "long_short" if config.mode == "quantiles" else config.mode
     else:
@@ -909,7 +911,7 @@ def resolve_cluster_micro_batch(expr, forward_returns, param_count, *, metrics=(
     ):
         raise ValueError("peak_vram_mb must be a positive integer or None")
     _grid_metrics(metrics)
-    portfolio_config = _configure_grid_portfolio(metrics, portfolio_config, tradable_mask)
+    portfolio_config = _configure_grid_portfolio(metrics, portfolio_config, tradable_mask, forward_returns)
     plan, config, (shape, device, _) = _grid_plan(expr, config, prepare=False)
     _validate_forward_returns(forward_returns, shape, device)
     mask = _grid_mask(tradable_mask, shape)
@@ -974,7 +976,7 @@ def _grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
     if not isinstance(aligned_params, bool):
         raise TypeError("aligned_params must be a bool")
     _grid_metrics(metrics)
-    portfolio_config = _configure_grid_portfolio(metrics, portfolio_config, tradable_mask)
+    portfolio_config = _configure_grid_portfolio(metrics, portfolio_config, tradable_mask, forward_returns)
     plan, config, validated = _grid_plan(expr, config, prepare=False)
     mode = _grid_online_mode(config, fuse_online_ic)
     shape, device, _ = validated
@@ -1322,7 +1324,7 @@ def eval_factors(
         return data.get("dates") if isinstance(data, Mapping) else getattr(data, "dates", None)
 
     windows = _resolve_slices(slices, shape[0], dates, load_dates=load_dates)
-    portfolio_config = _configure_grid_portfolio(metrics, portfolio_config, tradable_mask)
+    portfolio_config = _configure_grid_portfolio(metrics, portfolio_config, tradable_mask, forward_returns)
     mask = _grid_mask(tradable_mask, shape)
     if mask is not None:
         mask = mask.to(device=device, memory_format=torch.contiguous_format).contiguous()

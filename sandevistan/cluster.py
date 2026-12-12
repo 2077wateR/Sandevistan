@@ -24,7 +24,9 @@ import torch
 from ._cluster_schedule import earliest_worker, factor_groups, guided_size, updated_rate
 from ._device_model import MIB, device_profile
 from ._grid_report import FIELD_LABELS, FULL_FIELDS, GridReport, field_tensor, primary_fields
+from ._labels import ReturnLabel, label_of
 from ._slices import _resolve_slices
+from .backtest import PortfolioConfig
 from .easy import MarketData, _infer_annual_periods
 from .io import _PANEL_FIELDS, load_aligned_panels
 from .ir import Param
@@ -176,6 +178,7 @@ class _Manifest:
     dates: _Panel | None
     codes: _Panel | None
     annual_periods: int
+    label: ReturnLabel
 
 
 def _positive_int(value, name, *, minimum=1):
@@ -238,7 +241,9 @@ def _mapping_manifest(source, scratch: Path) -> _Manifest:
     annual = source.get("annual_periods")
     if annual is None:
         annual = _infer_annual_periods(_open_panel(dates)) if dates is not None and np.dtype(dates.dtype).kind == "M" else 252
-    return _Manifest(panels, returns, mask, dates, codes, _positive_int(annual, "annual_periods"))
+    label = label_of(source["fwd_ret"])
+    label = ReturnLabel(source.get("fwd_horizon", label.horizon), source.get("price_mode", label.price_mode))
+    return _Manifest(panels, returns, mask, dates, codes, _positive_int(annual, "annual_periods"), label)
 
 
 def _source_manifest(source, load_kwargs, scratch: Path, mask_override) -> _Manifest:
@@ -253,6 +258,7 @@ def _source_manifest(source, load_kwargs, scratch: Path, mask_override) -> _Mani
             source = options.pop("sources")
         # Use the same alignment and cache as load(device="cpu"), without
         # copying read-only mappings into writable CPU tensors.
+        annual = options.pop("annual_periods", None)
         device = options.pop("device", "cpu")
         if torch.device(device).type != "cpu":
             raise ValueError("Cluster source ingestion must use device='cpu'")
@@ -277,11 +283,14 @@ def _source_manifest(source, load_kwargs, scratch: Path, mask_override) -> _Mani
         arrays = {
             "inputs": {key: reference(value) for key, value in panels.inputs.items()},
             "fwd_ret": reference(panels.fwd_ret),
+            "fwd_horizon": options.get("fwd_horizon", 1),
+            "price_mode": options.get("price_mode", "close_to_close"),
             "tradable_mask": reference(panels.tradable_mask),
             "dates": reference(panels.dates),
             "codes": reference(panels.codes),
-            "annual_periods": _infer_annual_periods(panels.dates, options.get("freq"),
-                                                  options.get("session", "calendar")),
+            "annual_periods": annual if annual is not None else _infer_annual_periods(
+                panels.dates, options.get("freq"), options.get("session", "calendar"),
+            ),
         }
     if mask_override is not None:
         arrays["tradable_mask"] = mask_override
@@ -373,6 +382,7 @@ def _load_device_data(manifest: _Manifest) -> MarketData:
             fwd_ret=_upload(manifest.returns, torch.float32, buffers),
             tradable_mask=mask,
             annual_periods=manifest.annual_periods,
+            fwd_horizon=manifest.label.horizon, price_mode=manifest.label.price_mode,
         )
 
 
@@ -442,7 +452,7 @@ class GPUGridActor:
         torch.cuda.set_device(0)
         self.device = device_profile(0)
         if self.device.arch < (8, 0):
-            raise RuntimeError(f"Triton 3.6 requires NVIDIA sm_80 or newer; found {self.device.name}")
+            raise RuntimeError(f"Sandevistan requires NVIDIA sm_80 or newer; found {self.device.name}")
         self.peak_limit = self.device.peak_bytes(margin) // MIB
         self.margin = margin
         self.memory_fraction = memory_fraction
@@ -456,6 +466,8 @@ class GPUGridActor:
         started = time.perf_counter()
         self.metrics, self.windows, self.warmup, self.fields = options
         self.builders, self.gs_kwargs = ray.cloudpickle.loads(payload)
+        if any(key in _PORTFOLIO_METRICS for key in self.metrics) and self.gs_kwargs.get("portfolio_config") is None:
+            self.gs_kwargs["portfolio_config"] = PortfolioConfig(annual_periods=manifest.annual_periods)
         self.kernel_spills = {}
         self.kernels_observed = 0
         record_kernel_spills = self.gs_kwargs.pop("record_kernel_spills", False)
@@ -718,9 +730,19 @@ def _output_directory_lock(directory):
         yield
 
 
+def _check_compact_output(primary):
+    companion = primary.with_name(primary.stem + ".fields.npy")
+    if companion.exists() or companion.is_symlink():
+        raise FileExistsError(
+            f"Compact output would leave stale fields at {companion}. Choose a new out_memmap_path."
+        )
+
+
 def _publish_summaries(staged_primary, primary, staged_fields, fields):
     with _output_directory_lock(primary.parent), ExitStack() as cleanup:
         if staged_fields is None:
+            # A full writer could have published since the preflight.
+            _check_compact_output(primary)
             staged_primary.replace(primary)
             summary = np.load(primary, mmap_mode="r+", allow_pickle=False)
             return summary, summary
@@ -943,7 +965,9 @@ def _run_cluster(builders, axes, names, metadata_values, data_source, *, load_kw
         fields_path = None
         if result_path is not None:
             input_paths = {Path(panel.path) for panel in panels if panel is not None}
-            if not compact:
+            if compact:
+                _check_compact_output(result_path)
+            else:
                 fields_path = result_path.with_name(result_path.stem + ".fields.npy")
             for output_path in (result_path, fields_path):
                 if output_path is None:
