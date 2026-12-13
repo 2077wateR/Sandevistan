@@ -25,7 +25,7 @@
 
 <br />
 
-**[Trailer](#trailer)** &nbsp;·&nbsp; **[Studio](#studio)** &nbsp;·&nbsp; **[Features](#why)** &nbsp;·&nbsp; **[Architecture](#architecture)** &nbsp;·&nbsp; **[Install](#install)** &nbsp;·&nbsp; **[Quick start](#quickstart)** &nbsp;·&nbsp; **[API](#api-reference)** &nbsp;·&nbsp; **[Benchmarks](#benchmarks)** &nbsp;·&nbsp; **[Feedback](#community)**
+**[Trailer](#trailer)** &nbsp;·&nbsp; **[Studio](#studio)** &nbsp;·&nbsp; **[Install](#install)** &nbsp;·&nbsp; **[Quick start](#quickstart)** &nbsp;·&nbsp; **[API](#api-reference)** &nbsp;·&nbsp; **[Features](#why)** &nbsp;·&nbsp; **[Architecture](#architecture)** &nbsp;·&nbsp; **[Benchmarks](#benchmarks)** &nbsp;·&nbsp; **[Feedback](#community)**
 
 </div>
 

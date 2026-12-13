@@ -25,7 +25,7 @@
 
 <br />
 
-**[宣传片](#trailer)** &nbsp;·&nbsp; **[工作台](#studio)** &nbsp;·&nbsp; **[特性](#why)** &nbsp;·&nbsp; **[架构](#architecture)** &nbsp;·&nbsp; **[安装](#install)** &nbsp;·&nbsp; **[快速上手](#quickstart)** &nbsp;·&nbsp; **[API](#api-reference)** &nbsp;·&nbsp; **[实测数据](#benchmarks)** &nbsp;·&nbsp; **[反馈](#community)**
+**[宣传片](#trailer)** &ensp;·&ensp; **[工作台](#studio)** &ensp;·&ensp; **[安装](#install)** &ensp;·&ensp; **[快速上手](#quickstart)** &ensp;·&ensp; **[API](#api-reference)** &ensp;·&ensp; **[特性](#why)** &ensp;·&ensp; **[架构](#architecture)** &ensp;·&ensp; **[实测数据](#benchmarks)** &ensp;·&ensp; **[反馈](#community)**
 
 </div>
 
@@ -40,9 +40,9 @@ https://github.com/user-attachments/assets/db204672-33ae-4ddd-afaf-be81d5ebc6ab
 </div>
 
 <a id="studio"></a>
-## Sandevistan Studio · 策略工作台
+## Sandevistan Studio
 
-在本机浏览器里编写因子、选择 GPU、运行回测，再用同一组参数比较不同年份。以下截图来自 `main` 开发版，使用内置「模拟市场」的 160 个标的。
+在本机浏览器中打开策略工作台，编写因子、选择 GPU 并运行回测。下面用 `main` 开发版和内置「模拟市场」中的 160 个标的，比较同一组参数在不同年份的表现。
 
 [从源码启动](#install) · [工作台指南](./studio/README.md) · [Windows 和 Linux 预览版安装包](https://github.com/2077wateR/Sandevistan/releases/tag/v1.7.0-preview.1) · [多卡并行设置](./studio/README.md#本机和远程显卡一起回测)
 
