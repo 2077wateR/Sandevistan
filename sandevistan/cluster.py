@@ -1032,8 +1032,8 @@ def _run_cluster(builders, axes, names, metadata_values, data_source, *, load_kw
               _positive_int(vram_safety_margin_mb, "vram_safety_margin_mb", minimum=0))
     if placement not in ("auto", "local"):
         raise ValueError("placement must be 'auto' or 'local'")
-    if scheduling not in ("guided", "static"):
-        raise ValueError("scheduling must be 'guided' or 'static'")
+    if scheduling not in ("guided", "static") and not (scheduling == "auto" and direct and targets):
+        raise ValueError("scheduling must be 'guided' or 'static', or 'auto' with remote_gpu")
     fractions = (1.0,) * num_gpus if worker_memory_fractions is None else tuple(worker_memory_fractions)
     if len(fractions) != num_gpus or any(
         isinstance(value, bool) or not isinstance(value, Real) or not 0 < value <= 1
@@ -1057,9 +1057,11 @@ def _run_cluster(builders, axes, names, metadata_values, data_source, *, load_kw
     total = math.prod(shape)
     if total > np.iinfo(np.int64).max:
         raise OverflowError("The parameter grid exceeds the int64 indexing limit")
-    if direct and total < num_gpus:
-        minimum = "two" if num_gpus == 2 else str(num_gpus)
-        raise ValueError(f"Direct grids require at least {minimum} parameter combinations, one per GPU")
+    if direct:
+        required = (len(devices) or 1) if scheduling == "auto" else num_gpus
+        if total < required:
+            minimum = "two" if required == 2 else str(required)
+            raise ValueError(f"Direct grids require at least {minimum} parameter combinations, one per GPU")
     with TemporaryDirectory(prefix="sdv-cluster-", dir=shared_dir) as folder, ExitStack() as cleanup:
         manifest = _source_manifest(data_source, load_kwargs, Path(folder), override_mask)
         windows = _resolve_slices(
@@ -1177,6 +1179,9 @@ def cluster_grid_search(
     Ray workers need access to the same panel paths. Use a shared directory for
     temporary panels created from host arrays. Worker memory fractions set
     process-local PyTorch allocator limits. Use static scheduling for comparison.
+    With remote_gpu, scheduling="auto" can skip a remote before SSH if its
+    predicted speedup does not cover setup and transfer. Set RemoteGPU(cache=True)
+    only on trusted Linux/WSL targets to opt into persistent input/kernel reuse.
 
     Pass local_devices=[0, 1] to use visible CUDA ordinals without Ray. The
     builder runs once per selected GPU and must build the same expression.
@@ -1187,7 +1192,8 @@ def cluster_grid_search(
     Python, Ray or shared filesystem is required. The controller uploads compiled kernels,
     input panels and labels, and receives IC summaries or series of per-bar
     metrics for short histories and portfolios. Provide at least one parameter
-    combination per GPU. Unsupported stages raise before connecting.
+    combination per GPU, or per local GPU with scheduling="auto". Unsupported
+    remote stages raise before connecting to any selected worker.
 
     The summary uses input axis order, then slice order, then metric order.
     IC columns hold mean IC and portfolio columns hold Sharpe. The output

@@ -131,6 +131,8 @@ class Program:
                 raise RuntimeError("Inconsistent worker buffer numbering")
             if panel is not None:
                 worker.upload_panel(actual, panel)
+        if getattr(worker, "cache", None):
+            worker.cache.flush()
         self._buffers.clear()
 
     def run(self, count, parameters, outputs):
@@ -142,6 +144,10 @@ class Program:
             self.worker.clear(buf)
         for op in self._launches:
             op.run(self.worker, count)
+        if getattr(self.worker, "cache", None) and 1 < len(outputs) <= 32:
+            requests = [(self._batch(buf, count), (count, buf.size // buf.dtype.itemsize))
+                        for buf in outputs.values()]
+            return dict(zip(outputs, self.worker.download_many(requests), strict=True))
         return {name: self.worker.download(self._batch(buf, count), (count, buf.size // buf.dtype.itemsize))
                 for name, buf in outputs.items()}
 

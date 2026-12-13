@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
+from time import perf_counter
 from typing import Literal
 from uuid import UUID
 
@@ -28,7 +29,8 @@ class RemoteGPU:
     comes from OpenSSH configuration. The timeout bounds idle I/O in seconds.
     For Windows x64 OpenSSH with cmd.exe, choose platform="wsl" to use the
     account's default WSL 2 distribution or "windows" for a native worker.
-    Constructing this object never starts a connection.
+    Set cache=True only on trusted hosts to retain immutable panels and
+    compiled kernels. Constructing this object never connects.
     """
 
     host: str
@@ -36,6 +38,7 @@ class RemoteGPU:
     device: int = 0
     timeout: int = 120
     platform: Literal["linux", "wsl", "windows"] = "linux"
+    cache: bool = False
 
     def __post_init__(self):
         if not isinstance(self.host, str) or not re.fullmatch(
@@ -44,6 +47,8 @@ class RemoteGPU:
             raise ValueError("host must be an SSH hostname or [user@]alias")
         if self.platform not in ("linux", "wsl", "windows"):
             raise ValueError("platform must be 'linux', 'wsl' or 'windows'")
+        if type(self.cache) is not bool:
+            raise ValueError("cache must be a bool")
         for name, value, lower, upper in (("device", self.device, 0, 65535),
                                           ("port", 22 if self.port is None else self.port, 1, 65535),
                                           ("timeout", self.timeout, 1, 86400)):
@@ -74,7 +79,7 @@ def _worker_image(system="linux") -> bytes:
         try:
             subprocess.run([
                 "cc", "-std=c11", "-O2", "-Wall", "-Wextra", f"-I{include}",
-                str(source), "-Wl,-l:libcuda.so.1",
+                str(source), "-Wl,-l:libcuda.so.1", "-ldl",
                 "-o", str(image),
             ], check=True, capture_output=True, text=True)
         except (OSError, subprocess.CalledProcessError) as exc:
@@ -131,6 +136,12 @@ class _Channel:
         self._output = process.stdin.fileno()
         self._timeout = target.timeout
         self.sent = self.received = self.allocated = 0
+        self._target = target
+        self._cache_requested = target.cache
+        self.cache = None
+        self._plain_panel = self._plain_kernel = 0
+        self._plain_seconds = 0.
+        self.connect_seconds = 0.
         self._buffers = self._kernels = 0
         if pipes is None:
             for fd in (self._input, self._output):
@@ -194,8 +205,34 @@ class _Channel:
         self._write(_FRAME.pack(ord("U"), 0, 0))
         return str(UUID(bytes=bytes(self._read(16))))
 
+    def _start_cache(self):
+        # Lazy negotiation lets Studio confirm the hardware UUID before any
+        # cache access. An old client never sends either extension opcode.
+        if self._cache_requested:
+            from ._remote_cache import TransferCache
+            self._cache_requested = False
+            self._write(_FRAME.pack(ord("C"), 1, 0))
+            answer = self._read(8)
+            if answer == b"SDVCACH1":
+                self.cache = TransferCache(self, self._target)
+            elif answer != b"SDVSKIP1":
+                raise RuntimeError("Unexpected CUDA worker cache handshake")
+        return self.cache
+
+    def transfer_stats(self):
+        stats = self.cache.stats.copy() if self.cache else {
+            "panelBytes": self._plain_panel, "panelUploaded": self._plain_panel,
+            "kernelBytes": self._plain_kernel, "kernelUploaded": self._plain_kernel,
+            "syncSeconds": self._plain_seconds, "uploadSeconds": self._plain_seconds,
+            "hits": 0, "patches": 0, "misses": 0, "unsaved": 0, "lookupSeconds": 0., "manifests": 0,
+        }
+        return dict(stats, cacheRequested=self._target.cache, cacheEnabled=self.cache is not None,
+                    sent=self.sent, received=self.received, connectSeconds=self.connect_seconds)
+
     def reset(self):
         """Release a completed program before reusing this SSH connection."""
+        if self.cache:
+            self.cache.flush()
         self._write(_FRAME.pack(ord("D"), 0, 0))
         self.free, = struct.unpack("<Q", self._read(8))
         if not 0 < self.free <= self.total:
@@ -220,39 +257,68 @@ class _Channel:
         self._write(array)
 
     def upload_panel(self, buffer, tensor):
+        if cache := self._start_cache():
+            cache.panel(buffer, tensor)
+            return
         # Bound the host working set even for multi-year market panels.
+        started = perf_counter()
         flat = tensor.detach().contiguous().view(-1)
         if flat.numel() * flat.element_size() != buffer.size:
             raise ValueError("Panel size differs from the CUDA worker allocation")
         self._write(_FRAME.pack(ord("W"), buffer.id, buffer.size))
         for block in flat.split((8 << 20) // flat.element_size()):
             self._write(block.cpu().numpy())
+        self._plain_panel += buffer.size
+        self._plain_seconds += perf_counter() - started
 
     def clear(self, buffer):
         self._write(_FRAME.pack(ord("Z"), buffer.id, 0))
 
     def download(self, buffer, shape):
-        result = np.empty(shape, dtype=buffer.dtype)
-        if not 0 < result.nbytes <= buffer.size:
-            raise ValueError("Invalid worker download size")
-        frame = _FRAME.pack(ord("R"), buffer.id, result.nbytes)
-        self._write(frame)
-        if self._read(len(frame)) != frame:
-            raise RuntimeError("Invalid CUDA worker response")
-        self._transfer(result, write=False)
-        return result
+        return self.download_many([(buffer, shape)])[0]
+
+    def download_many(self, requests):
+        """Send a single short read request for all the results of a batch."""
+        if self.cache:
+            self.cache.flush()
+        # Bound the outbound request well below a pipe buffer. The worker
+        # writes each result before consuming the next frame.
+        if not 1 <= len(requests) <= 32:
+            raise ValueError("Invalid number of worker downloads")
+        frames, results = [], []
+        for buffer, shape in requests:
+            result = np.empty(shape, dtype=buffer.dtype)
+            if not 0 < result.nbytes <= buffer.size:
+                raise ValueError("Invalid worker download size")
+            frames.append(_FRAME.pack(ord("R"), buffer.id, result.nbytes))
+            results.append(result)
+        self._write(b"".join(frames))
+        for frame, result in zip(frames, results, strict=True):
+            if self._read(len(frame)) != frame:
+                raise RuntimeError("Invalid CUDA worker response")
+            self._transfer(result, write=False)
+        return results
 
     def module(self, cubin, name, warps, shared):
         index = self._kernels
         self._kernels += 1
         if len(name.encode()) >= 256 or not cubin:
             raise ValueError("Invalid compiled kernel")
-        self._write(_FRAME.pack(ord("M"), index, len(cubin)))
-        self._write(struct.pack("<256sII", name.encode(), 32 * warps, shared))
-        self._write(cubin)
+        metadata = struct.pack("<256sII", name.encode(), 32 * warps, shared)
+        if cache := self._start_cache():
+            cache.module(index, cubin, metadata)
+        else:
+            started = perf_counter()
+            self._write(_FRAME.pack(ord("M"), index, len(cubin)))
+            self._write(metadata)
+            self._write(cubin)
+            self._plain_kernel += len(cubin)
+            self._plain_seconds += perf_counter() - started
         return index
 
     def launch(self, kernel, grid, args):
+        if self.cache:
+            self.cache.flush()
         frame = bytearray(_FRAME.pack(ord("K"), kernel, len(args)))
         frame.extend(struct.pack("<III", *grid))
         for arg in args:
@@ -269,6 +335,7 @@ class _Channel:
 @contextmanager
 def connect(target, *, cached_command=None):
     """Use the ephemeral transport unless a caller supplies a cache-aware launcher."""
+    started = perf_counter()
     image = _worker_image("windows") if target.platform == "windows" else _worker_image()
     command = _ssh_command(target, len(image)) if cached_command is None else cached_command(image)
     with TemporaryFile() as errors, subprocess.Popen(
@@ -283,8 +350,13 @@ def connect(target, *, cached_command=None):
                 pipes = WindowsPipes(process, target.timeout)
             with pipes as transport:
                 worker = _Channel(process, target, image, transport, cached=cached_command is not None)
-                yield worker
-                worker.finish()
+                worker.connect_seconds = perf_counter() - started
+                try:
+                    yield worker
+                    worker.finish()
+                finally:
+                    if worker.cache:
+                        worker.cache.close()
             process.stdin.close()
             if process.wait(timeout=target.timeout):
                 raise EOFError("CUDA worker exited without completing the grid")

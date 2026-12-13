@@ -91,7 +91,7 @@
 
 - **硬件规格**：支持 CUDA 的 NVIDIA GPU（已在消费级 RTX 4060 8 GB、RTX 3090 24 GB 与数据中心 A100-SXM4-40GB 实测）
 - **Linux x86-64**　Python ≥ 3.10 · NumPy ≥ 1.24 · `torch>=2.8,<2.16` · `triton>=3.4,<3.10`
-- **[原生 Windows x64 预览版](./docs/windows.md)**　推荐 Python 3.12、PyTorch 2.11.0+cu128 和 `triton-windows==3.6.0.post26`。无需 WSL。Windows 10 上的 RTX 2080 Ti 已通过安装自检、Studio 回测及与 Linux 双向协作的 GPU 测试。SM 7.5 属于实验支持，单台 Windows 机器的双卡仍待验收。
+- **[原生 Windows x64 预览版](./docs/windows.md)**　推荐 Python 3.12、PyTorch 2.11.0+cu128 和 `triton-windows==3.6.0.post26`。无需 WSL。Windows 10 上的 RTX 2080 Ti 已通过安装自检、Studio 回测及与 Linux 双向协作的 GPU 测试。SM 7.5 属于实验支持。[Windows 预览版测试](https://github.com/2077wateR/Sandevistan/releases/tag/v1.7.0-preview.1)中，同机两张 RTX 2080 Ti 按两种顺序运行，52 组参数的结果均与单卡一致。
 
 在项目根目录打开 PowerShell。第一行会安装依赖并检查第 0 号显卡。第二行启动 [Studio 工作台](./studio/README.md)，随后即可打开[本机页面](http://127.0.0.1:8796/)。从源码首次启动 Studio 需安装 Node.js 24 和 npm。使用自行构建的离线包时，第一行改用 `.\install-offline.cmd`。
 
@@ -357,10 +357,10 @@ cluster_zoo = sdv.cluster_eval_factors(
 | **load_kwargs** | None | 透传给 sdv.load 的参数字典（如 {"freq": "1d", "start_date": "2020-01-01"}） |
 | **num_gpus** | Ray 默认为 2，直连时自动推断 | 显式指定时须等于所选本机卡数加远端目标数。 |
 | **local_devices** | None | 仅参数网格可用。传入 `[0, 1]` 直接使用本机两张卡，可与 `remote_gpu` 组合，无需 Ray。 |
-| **remote_gpu** | None | 仅参数网格可用。传入一个 [RemoteGPU](./docs/remote-grid.md) 或目标列表，可使用 Linux、WSL 2 或原生 Windows 远端，无需 Ray。 |
+| **remote_gpu** | None | 仅参数网格可用。传入一个 [RemoteGPU](./docs/remote-grid.md) 或目标列表，可使用 Linux、WSL 2 或原生 Windows 远端，无需 Ray。可信的 Linux、WSL 和原生 Windows 节点可用 `RemoteGPU(..., cache=True)` 保留行情和内核，支持增量同步。 |
 | **metrics** | ("ic",) | 与 grid_search 一致（ic / rank_ic / portfolio / long_short / top_k） |
 | **micro_batch_size** | None | 单次派发微批大小；None 时按各卡显存与算力自动决策 |
-| **scheduling** | "guided" | 仅 cluster_grid_search：**guided**（WGSS 动态引导派块，消除快慢卡/异构显存木桶效应）或 **static** |
+| **scheduling** | "guided" | `cluster_grid_search` 默认按速度动态分批。**static** 均分连续区间。有 `remote_gpu` 时可选 **auto**，在 SSH 连接前估算开销，跳过预计无法加速的远端。 |
 | **reuse_factor_stages** | True | 仅 cluster_eval_factors：开启每卡独立的跨因子 Stage 复用缓存 |
 | **out_memmap_path** | None | 指定 .npy 路径将超大网格汇总流式落盘（支持 mmap 零拷贝读取） |
 | **placement** | "auto" | Ray 调度策略，默认 auto（本地无卡时自动跨节点调度） |

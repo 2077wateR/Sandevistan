@@ -5,17 +5,16 @@ and ziglang==0.14.1. See docs/windows.md for the complete build commands.
 """
 
 import argparse
-from hashlib import file_digest
 import json
 import os
-from pathlib import Path
 import runpy
-from shutil import copyfile, copyfileobj
 import subprocess
 import sys
+from hashlib import file_digest
+from pathlib import Path
+from shutil import copyfile, copyfileobj
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
-
 
 ROOT = Path(__file__).resolve().parents[1]
 KIT = "Sandevistan-Windows-x64-preview"
@@ -72,7 +71,8 @@ def linux_worker(archive, staging, work):
         raise ValueError("Expected an x86-64 Linux CUDA driver worker")
     worker = source.with_name("_cuda_worker.linux-x86_64")
     worker.write_bytes(image)
-    worker.with_name(worker.name + ".sha256").write_text(f"{digest(source)}\n{digest(worker)}\n", encoding="ascii")
+    inputs = module["linux_source_digest"](source)
+    worker.with_name(worker.name + ".sha256").write_text(f"{inputs}\n{digest(worker)}\n", encoding="ascii")
 
 
 def studio_assets(studio, staging):
@@ -124,7 +124,8 @@ def build(args):
             "pyproject.toml", "LICENSE", "README.md", "README_ZH.md", "install-windows.cmd",
             "assets/*.svg", "docs/assets/*.svg", "docs/windows.md", "docs/api.md",
             "docs/architecture.md", "docs/benchmarks.md", "docs/remote-grid.md", "docs/compatibility.md",
-            "sandevistan/*.py", "sandevistan/_cuda_worker.c",
+            "sandevistan/*.py", "sandevistan/_cuda_worker.c", "sandevistan/_cuda_cache.h",
+            "sandevistan/_cuda_cache_windows.h",
             "tools/validate_studio.py", "tools/validate_nodes.py",
         ):
             for path in ROOT.glob(pattern):
@@ -146,9 +147,9 @@ def build(args):
         files.append(wheel)
         with ZipFile(wheel) as package:
             for item in files:
-                if item.parent == stage / "sandevistan":
-                    if package.read(item.relative_to(stage).as_posix()) != item.read_bytes():
-                        raise ValueError(f"Wheel differs from source: {item.name}")
+                if (item.parent == stage / "sandevistan"
+                        and package.read(item.relative_to(stage).as_posix()) != item.read_bytes()):
+                    raise ValueError(f"Wheel differs from source: {item.name}")
         kit = base / (KIT + ".zip")
         with ZipFile(kit, "w") as archive:
             for path in sorted(files):

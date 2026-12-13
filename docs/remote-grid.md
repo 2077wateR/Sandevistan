@@ -55,7 +55,35 @@ for worker in result.worker_stats:
     print(worker["role"], worker.get("port"), worker["gpu_name"], worker["combos_done"])
 ```
 
-本机会向**每个指定的目标**发送计算所需的输入、收益标签、掩码和编译产物。请确认所有目标都有权接收数据，核验各端口的主机密钥，配置非交互式 SSH 登录。不同 SSH 别名可能指向同一设备，请确保每个目标使用独立的物理 GPU。首次测试建议使用合成数据。
+本机会向**每个实际参与的目标**发送计算所需的输入、收益标签、掩码和编译产物。请确认所有目标都有权接收数据，核验各端口的主机密钥，配置非交互式 SSH 登录。不同 SSH 别名可能指向同一设备，请确保每个目标使用独立的物理 GPU。首次测试建议使用合成数据。
+
+### 可选的远端缓存和智能调度
+
+两项功能可独立开启。以下例子沿用上面的 `histogram`。本机保留一张 CUDA 显卡参与计算，同一台原生 Windows 主机的两张卡共用账号下的缓存。请先确认该账号可以保留这些数据。
+
+```python
+targets = [sdv.RemoteGPU("research@win-gpu", device=i, platform="windows", cache=True) for i in (0, 1)]
+result = sdv.cluster_grid_search(
+    histogram,
+    {"fast": list(range(2, 18)), "slow": list(range(36, 100))},
+    data_source="daily.parquet",
+    metrics=("ic",),
+    remote_gpu=targets,
+    scheduling="auto",
+)
+print(result.worker_stats[0]["scheduling"])
+for worker in result.worker_stats:
+    if worker["role"] == "remote":
+        stats = worker["transfer"]
+        print(stats["sent"], stats["received"], stats["hits"], stats["patches"])
+```
+
+- `cache=False` 为默认值。`cache=True` 适用于 Linux、WSL 和原生 Windows 远端。临时工作进程按 SHA-256 复用输入块和目标架构的内核。日线追加、滚动或修订可只传变化的行。找不到已校验的旧内容时重传完整数据块。命中和增量重建都要校验完整摘要，校验失败的传输不会用于计算。
+- Linux 和 WSL 在 `~/.cache/sandevistan/blocks-v1` 保存数据，原生 Windows 使用 `%LOCALAPPDATA%\Sandevistan\blocks-v1`。同一账号共用 2 GiB 预算，按最近使用时间淘汰。超过 7 天未用的数据在下次使用缓存时清理。禁用缓存不会删除旧文件。需要立即清理时，可在所有任务结束后删除该目录。
+- Windows 通过系统自带的 [BCryptHash](https://learn.microsoft.com/en-us/windows/win32/api/bcrypt/nf-bcrypt-bcrypthash) 校验 SHA-256。多张卡同时请求相同输入时，冷缓存会优先让一张卡上传，其余卡校验后复用。等待超过 30 秒或写入失败时仍可各自传输。目录不可用、Windows 哈希接口缺失或 Linux 缺少 libcrypto 3 或 1.1 时退回直接传输。检查 `cacheEnabled` 和 `unsaved` 判断启用及写入情况。
+- 控制端在 `SDV_CACHE_DIR` 下维护 `row-index-v1` 行摘要索引，默认父目录为系统缓存目录下的 `sandevistan`。同一账号的不同显卡共用索引。远端仍逐块确认内容，删除索引只影响增量匹配。
+- `scheduling="auto"` 在连接前估算本机、候选远端的计算速度、启动和上传成本。小任务可完全跳过 SSH。选中的远端继续使用动态分批。控制进程仅在内存中保留近 30 分钟的速度样本。没有历史时使用估计值，实际收益取决于负载和网络。第一个本机的 `scheduling` 字段给出候选数、启用数和预计秒数。需要指定所有设备参与时使用默认的 `guided` 或 `static`。
+- `transfer.sent` 和 `transfer.received` 统计程序协议的字节数，不含 SSH 或 TCP 封装。`panelUploaded` 和 `kernelUploaded` 分别统计本次上传的面板和内核内容。重复运行仍会发送临时工作程序、参数和控制信息，并下载结果。
 
 | 运行位置 | 条件 |
 | --- | --- |
@@ -69,7 +97,7 @@ for worker in result.worker_stats:
 
 ## 执行流程和限制
 
-1. 本机检查参数轴，生成笛卡尔积，按全网格最大回看长度统一预热。每个 MACD 参数对都须满足 `fast <= slow`。组合数至少等于 GPU 数，保证每张卡都有任务。
+1. 本机检查参数轴，生成笛卡尔积，按全网格最大回看长度统一预热。每个 MACD 参数对都须满足 `fast <= slow`。默认要求每张卡至少一组参数。智能调度只要求组合数达到本机选中的显卡数。
 2. 本机开始计算，各远端通过 SSH 启动临时程序，返回计算能力和可用显存。本机针对各架构编译内核，各目标只接收一次所需的面板。使用现有 SSH 通道，无需共享文件系统或常驻服务。
 3. `scheduling="guided"` 为每张卡保留首批任务，后续按实测速度动态分配。`"static"` 按设备顺序均分连续的参数区间。余数优先分给靠前的设备。`micro_batch_size` 限制单批大小，显存预算也会限制实际批量。
 4. IC 和 Rank IC 优先返回每个窗口的统计量。短序列可返回逐行 IC。组合指标返回逐行收益与换手，由本机扣费并汇总。`worker_stats` 按本机、远端目标列表顺序排列，`ready_sec` 是从开始调度到该卡可接收首批参数的时间。批次耗时含传输和结果整理。
@@ -90,7 +118,11 @@ Linux and [Windows x64](windows.md#english) controllers need CUDA PyTorch and ma
 - `platform="wsl"` uses the Windows OpenSSH account's default WSL 2 distribution and user through `wsl.exe --exec`. The Linux requirements apply inside WSL. Starting an idle distribution can add latency.
 - `platform="windows"` runs a native x64 worker with PowerShell and `nvcuda.dll`. Linux controllers use MinGW-w64 x86-64 GCC and binutils. Windows controllers use TinyCC from `triton-windows`. Both Windows modes expect the default `cmd.exe` SSH shell.
 
-Provide at least one combination per GPU. All MACD pairs must satisfy `fast <= slow`. Local computation overlaps remote startup. The default `guided` policy reserves an initial batch for each device and adjusts sizes using measured rates. `static` partitions contiguous ranges evenly. Each GPU handles complete time series within its own memory budget. `micro_batch_size` caps batches. Results preserve Cartesian order. Disk output is published only after every worker succeeds. Read `worker_stats` in controller-first, target-list order. `ready_sec` measures time from dispatch start until a device can accept work.
+Provide at least one combination per GPU, or per local GPU with `scheduling="auto"`. All MACD pairs must satisfy `fast <= slow`. Local computation overlaps remote startup. The default `guided` policy reserves an initial batch for each device and adjusts sizes using measured rates. `static` partitions contiguous ranges evenly. Each GPU handles complete time series within its own memory budget. `micro_batch_size` caps batches. Results preserve Cartesian order. Disk output is published only after every worker succeeds. Read `worker_stats` in controller-first, target-list order. `ready_sec` measures time from dispatch start until a device can accept work.
+
+With `remote_gpu`, `scheduling="auto"` estimates compute time, startup and upload costs before opening SSH. It can skip all remote targets. Admitted devices receive guided batches. The controller keeps recent measurements in memory for 30 minutes. Inspect `worker_stats[0]["scheduling"]` for estimates and each remote worker's `transfer` for application bytes, cache hits and incremental uploads.
+
+Enable `RemoteGPU(..., cache=True)` only on trusted Linux, WSL or native Windows accounts that may retain input panels, factors, masks, labels and compiled kernels. The default is off. Linux and WSL use `~/.cache/sandevistan/blocks-v1`. Native Windows uses `%LOCALAPPDATA%\Sandevistan\blocks-v1`. GPUs under one account share a 2 GiB budget. The next cache-enabled session removes entries idle for over seven days. To clean up immediately, remove the block directory after all jobs finish. A local row index under `SDV_CACHE_DIR` stores fingerprints. SHA-256 checks cover exact hits, prior blocks and reconstructed content. Missing blocks trigger full uploads. An unavailable hashing provider or an unsafe cache directory causes a fallback to direct transfers. The Python API still uses a temporary executable per session. Studio also reuses verified worker binaries.
 
 Fused indicators, pointwise expressions, shifts, rolling mean and standard deviation, cross-sectional rank, demeaning and z-scores are supported. Independent stages can be precomputed locally. Unsupported parameter-dependent stages raise before connection. Remote ranking, Rank IC and portfolios support up to 8,192 assets. Pearson IC alone has no such ranking limit. Select `ic`, `rank_ic` and at most one of `top_k`, `long_short` and `portfolio`.
 

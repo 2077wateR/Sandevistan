@@ -8,9 +8,15 @@ from types import SimpleNamespace
 from . import devices
 
 
-def bootstrap(image):
+def bootstrap(image, platform="linux"):
     """Only the length and digest of our own binary enter the remote shell."""
     digest = hashlib.sha256(image).hexdigest()
+    if platform == "windows":
+        from sandevistan._remote_windows import bootstrap as windows_bootstrap
+
+        return windows_bootstrap(len(image), digest=digest)
+    if platform != "linux":
+        raise ValueError("不支持的远端运行环境")
     # Never use a configured project path for writes. Read the binary only
     # after a cache miss and publish it atomically, even across concurrent jobs.
     script = f"""set -eu
@@ -57,30 +63,33 @@ def session(package):
     node = devices.check_profile(package["node"])
     if not devices.auto_prepare(node):
         raise ValueError("该节点仅使用已有项目，请重新检测")
-    target = RemoteGPU(node["host"], port=node["port"], device=package["ordinal"])
+    platform = devices.node_platform(node)
+    target = RemoteGPU(node["host"], port=node["port"], device=package["ordinal"],
+                       platform=platform, cache=package.get("cache", False))
 
     def launch(image):
-        return devices.ssh_command(node, bootstrap(image))
+        return devices.ssh_command(node, bootstrap(image, platform))
 
     try:
         with connect(target, cached_command=launch) as worker:
             if worker.device_uuid() != package["uuid"].lower():
                 raise ValueError("远端显卡顺序已变化，请重新检测并选择显卡")
-            if worker.sm < 80:
-                raise ValueError("远端 Linux 显卡需要计算能力 8.0 及以上")
+            if worker.sm < 75:
+                raise ValueError("远端轻量运行包需要计算能力 7.5 及以上")
             yield worker
     except (OSError, RuntimeError) as exc:
         # Never reflect arbitrary SSH stderr or authentication prompts to the UI.
         reason = str(exc)
         if "Cannot build" in reason or "cross-compile" in reason:
+            if platform == "windows" and "MinGW" in reason:
+                raise ValueError("编译 Windows 运行包失败，请检查本机 MinGW-w64 x86-64 GCC 和 binutils") from None
             raise ValueError("本机编译运行包失败，请检查编译器和 Sandevistan 安装") from None
         if "Permission denied (" in reason or "Host key verification failed" in reason:
             raise ValueError("SSH 认证失败，请检查账号、登录方式和主机指纹") from None
         if "out of memory" in reason.lower() or "CUDA_ERROR_OUT_OF_MEMORY" in reason:
             raise ValueError("显存不足，请缩短回测时间或释放显存后重试") from None
-        raise ValueError(
-            "远端运行包启动或执行失败，请检查 SSH、Linux 用户缓存目录的写入与执行权限和 NVIDIA 驱动"
-        ) from None
+        folder = r"Windows %LOCALAPPDATA%\Sandevistan" if platform == "windows" else "Linux 用户缓存目录"
+        raise ValueError(f"远端运行包启动或执行失败，请检查 SSH、{folder}的写入与执行权限和 NVIDIA 驱动") from None
 
 
 def run_batch(worker, expr, vectors, indices, fwd, mask, start, portfolio):

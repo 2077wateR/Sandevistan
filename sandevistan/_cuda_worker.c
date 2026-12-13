@@ -1,7 +1,11 @@
 /* One trusted controller per process. The SSH channel carries little-endian
- * frames. No listening socket, filesystem data, Python, or CUDA toolkit here.
+ * frames. No listening socket, Python, or CUDA toolkit. Only an explicit
+ * cache request permits access to the private, content-addressed store.
  * Compile on the controller against cuda.h and the NVIDIA driver ABI.
  */
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <cuda.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -85,7 +89,7 @@ static void transfer(Frame frame) {
     if (frame.op == 'R') flush();
 }
 
-static void load_kernel(Frame frame) {
+static void load_kernel(Frame frame, const void *cached) {
     if (frame.id >= MAX_KERNELS || kernels[frame.id].module ||
         !frame.size || frame.size > (64u << 20)) fail("invalid kernel frame");
     Kernel *k = &kernels[frame.id];
@@ -95,15 +99,20 @@ static void load_kernel(Frame frame) {
     read_exact(&k->shared, sizeof(k->shared));
     if (name[255] || !k->threads || k->threads > 1024 || k->shared > (1u << 20))
         fail("invalid kernel metadata");
-    void *image = malloc(frame.size);
-    if (!image) fail("cannot allocate module");
-    read_exact(image, frame.size);
-    CUDA(cuModuleLoadData(&k->module, image));
+    void *image = NULL;
+    if (!cached) {
+        image = malloc(frame.size);
+        if (!image) fail("cannot allocate module");
+        read_exact(image, frame.size);
+    }
+    CUDA(cuModuleLoadData(&k->module, cached ? cached : image));
     free(image);
     CUDA(cuModuleGetFunction(&k->fn, k->module, name));
     if (k->shared > 48u * 1024)
         CUDA(cuFuncSetAttribute(k->fn, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, (int)k->shared));
 }
+
+#include "_cuda_cache.h"
 
 static void launch(Frame frame) {
     if (frame.id >= MAX_KERNELS || !kernels[frame.id].fn || frame.size > MAX_ARGS)
@@ -192,7 +201,9 @@ int main(void) {
             CUDA(cuMemsetD8Async(b->ptr, 0, b->size, NULL));
             break;
         }
-        case 'M': load_kernel(frame); break;
+        case 'M': load_kernel(frame, NULL); break;
+        case 'C': cache_init(frame); break;
+        case 'B': cache_batch(frame); break;
         case 'K': launch(frame); break;
         case 'Q':
             CUDA(cuCtxSynchronize());

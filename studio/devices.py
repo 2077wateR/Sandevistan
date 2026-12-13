@@ -5,11 +5,12 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
 import uuid
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from functools import lru_cache
 from pathlib import Path
 from threading import Lock
@@ -141,6 +142,18 @@ def auto_prepare(node):
     return node.get("autoPrepare", node.get("root", "") in ("", "/opt/Sandevistan"))
 
 
+def node_platform(node):
+    root = node.get("root", "")
+    return node.get("platform", "windows" if re.match(r"[A-Za-z]:[\\/]", root) else "linux")
+
+
+def check_platform(node, payload):
+    # Old clients only knew Linux automatic preparation. Reconfirm a switch
+    # of operating system even if the host, port and GPU UUID stayed the same.
+    if payload.get("confirmPlatform", "linux") != node_platform(node):
+        raise ValueError("远端系统已变化，请重新检测并确认运行环境")
+
+
 def check_profile(obj):
     if not isinstance(obj, dict):
         raise TypeError("节点配置不完整")
@@ -164,9 +177,14 @@ def check_profile(obj):
         raise ValueError("请选择自动准备或已有项目")
     if not isinstance(root, str) or len(root) > 256 or (not root and not auto):
         raise ValueError("请填写远端项目绝对路径，最多 256 个字符")
+    system = node_platform(obj)
+    if system not in ("linux", "windows"):
+        raise ValueError("远端系统请选择 Linux 或 Windows")
+    if root and (system == "windows") != bool(re.match(r"[A-Za-z]:[\\/]", root)):
+        raise ValueError("远端系统与项目路径不匹配")
     if re.match(r"[A-Za-z]:[\\/]", root):
         if auto:
-            raise ValueError("Windows 节点请选择已有项目")
+            raise ValueError("Windows 自动准备无需填写项目路径，请清空路径或选择已有项目")
         root = root.replace("/", "\\")
         # cmd.exe expands %variables% even inside quotes. Allow only literal
         # directory names, without ambiguous trailing dots/spaces or devices.
@@ -182,6 +200,8 @@ def check_profile(obj):
     ):
         raise ValueError(r"请填写远端项目绝对路径，例如 /opt/Sandevistan 或 D:\Sandevistan")
     result = {"name": name.strip(), "host": host, "port": port, "root": root, "auth": auth}
+    if auto and system == "windows":
+        result["platform"] = system
     if "autoPrepare" in obj:
         result["autoPrepare"] = auto
     if auth == "password" and "rememberPassword" in obj:
@@ -263,6 +283,8 @@ def update_profile(obj, remove=False):
                 obj = dict(obj, auth=previous["auth"])
             if previous and "autoPrepare" in previous and "autoPrepare" not in obj:
                 obj = dict(obj, autoPrepare=previous["autoPrepare"])
+            if previous and "platform" in previous and "platform" not in obj and auto_prepare(obj):
+                obj = dict(obj, platform=previous["platform"])
             if previous and "rememberPassword" in previous and "rememberPassword" not in obj:
                 obj = dict(obj, rememberPassword=previous["rememberPassword"])
             data = dict(check_profile(obj), id=identifier)
@@ -312,8 +334,48 @@ def ssh_options(node):
     return askpass(password)
 
 
+def _colab_command(node, command):
+    """Use the CLI's existing-session mode only for the opted-in Colab alias."""
+    # A bare ProxyCommand allocates a new (CPU) runtime if the session is
+    # missing. The CLI's "-- CMD" form never allocates one and carries binary
+    # stdin/stdout. Its ephemeral host-key policy must not apply to other hosts.
+    if (
+        os.name != "posix" or node["auth"] != "key" or node["port"] != 22
+        or node["host"] not in ("colab", "root@colab")
+    ):
+        return None
+    try:
+        resolved = subprocess.run(
+            ["ssh", "-G", "-T", "-p", "22", "--", node["host"]],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True, timeout=5,
+        )
+        lines = resolved.stdout.splitlines()
+        config = dict(line.split(" ", 1) for line in lines if " " in line)
+        proxy = shlex.split(config.get("proxycommand", ""))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise ValueError("无法读取 SSH 别名，请在本机检查 ssh -G colab") from None
+    if not proxy or Path(proxy[0]).name != "colab":
+        return None
+    identity = proxy[5:]
+    if (
+        config.get("hostname") != "colab" or config.get("user") != "root"
+        or config.get("stricthostkeychecking") not in ("false", "no", "off")
+        or config.get("userknownhostsfile") != "/dev/null"
+        or proxy[1:5] != ["ssh", "--proxy-mode", "-s", "colab"]
+        or (identity and (
+            len(identity) != 2 or identity[0] not in ("-i", "--identity")
+            or f"identityfile {identity[1]}" not in lines
+        ))
+    ):
+        raise ValueError("请核对 Colab 的 SSH 别名、会话名、专用密钥和主机指纹设置")
+    return [proxy[0], "ssh", "-s", "colab", *identity, "--", command]
+
+
 def ssh_command(node, command):
     node = check_profile(node)
+    colab = _colab_command(node, command)
+    if colab:
+        return colab
     auth = ["-oBatchMode=yes"]
     if node["auth"] == "password":
         # Only the target's password prompt may consume askpass. Do not
@@ -359,8 +421,23 @@ def worker_command(node):
 
 def _probe_request(node):
     """Check the worker and query the GPU in one authenticated session."""
-    root = check_profile(node)["root"]
+    profile = check_profile(node)
+    root = profile["root"]
     query = " ".join(SMI)
+    if not root and node_platform(profile) == "windows":
+        # Read-only. Check the same PowerShell host that launches the package.
+        # No upload, cache creation or import of a remote Python environment.
+        script = (
+            "$ErrorActionPreference='Stop'; "
+            "if (![Environment]::Is64BitProcess -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') "
+            "{ Write-Output SDV_OTHER_PLATFORM }; "
+            "if ($PSVersionTable.PSVersion -lt [version]'5.1') { Write-Output SDV_NO_TOOLS }; "
+            r"$smi=Join-Path $env:SystemRoot 'System32\nvidia-smi.exe'; "
+            "if (!(Test-Path -LiteralPath $smi)) { $smi='nvidia-smi.exe' }; "
+            f"& $smi '{SMI[1]}' '{SMI[2]}'; exit $LASTEXITCODE"
+        )
+        cmd = f'powershell.exe -NoLogo -NoProfile -NonInteractive -Command "{script}"'
+        return ssh_command(node, cmd), {"stdin": subprocess.DEVNULL}
     if root and not root.startswith("/"):
         return ssh_command(node, query), {"stdin": subprocess.DEVNULL}
 
@@ -391,19 +468,49 @@ def _gpu_error(output, stderr):
     return "远端 nvidia-smi 不可用"
 
 
+def _probe_colab(command, stream):
+    # A newly allocated runtime can take tens of seconds to bring up sshd.
+    # The CLI spawns OpenSSH and a WebSocket bridge. Stop the entire local
+    # probe group on timeout, without stopping the user's Colab runtime.
+    with subprocess.Popen(
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        start_new_session=True, encoding="utf-8", errors="replace",
+    ) as proc:
+        try:
+            stdout, stderr = proc.communicate(stream.get("input"), timeout=60)
+        except subprocess.TimeoutExpired:
+            with suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            raise ValueError("Colab 连接超时。新实例可能还在启动，请稍后重新检测。") from None
+    result = subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
+    if result.returncode and "SDV_CUDA_FALLBACK" not in stdout:
+        if "session 'colab' not found" in stderr.lower():
+            raise ValueError("未找到 colab 会话。请在本机运行 colab sessions，确认已登录并有名为 colab 的 GPU 会话。")
+        raise ValueError("Colab 连接失败，请检查 colab sessions、SSH 密钥和会话状态。")
+    result.check_returncode()
+    return result
+
+
 def probe(node):
     try:
         command, stream = _probe_request(node)
-        with ssh_options(node) as options:
-            result = subprocess.run(
-                command, timeout=15, capture_output=True, start_new_session=os.name == "posix",
-                encoding="utf-8", errors="replace", check=True, **stream, **options,
-            )
+        if Path(command[0]).name == "colab":
+            result = _probe_colab(command, stream)
+        else:
+            with ssh_options(node) as options:
+                result = subprocess.run(
+                    command, timeout=15, capture_output=True, start_new_session=os.name == "posix",
+                    encoding="utf-8", errors="replace", check=True, **stream, **options,
+                )
     except subprocess.TimeoutExpired:
         raise ValueError("检测超时，请检查网络和 SSH 端口") from None
     except subprocess.CalledProcessError as exc:
         if exc.returncode != 255:
             problem = _gpu_error(exc.stdout or "", exc.stderr)
+            if auto_prepare(node) and node_platform(node) == "windows":
+                raise ValueError(
+                    "Windows 检测失败，请检查 SSH 默认终端 cmd.exe、PowerShell 5.1 和 NVIDIA 驱动。"
+                ) from None
             if "SDV_CUDA_FALLBACK" in (exc.stdout or ""):
                 raise ValueError(f"SSH 已连接，{problem}，CUDA 查询也失败了。请检查 Python 3 和显卡驱动。") from None
             raise ValueError(f"SSH 已连接，{problem}。请检查远端 NVIDIA 驱动。") from None
@@ -414,7 +521,9 @@ def probe(node):
                 raise ValueError("SSH 认证失败，请检查账号、密码及远端是否允许密码登录") from None
             raise ValueError("SSH 密钥认证失败，请检查密钥或编辑节点改用密码登录") from None
         raise ValueError("SSH 连接失败，请检查主机、端口和网络") from None
-    except OSError:
+    except OSError as exc:
+        if isinstance(exc, FileNotFoundError) and exc.filename and Path(exc.filename).name == "colab":
+            raise ValueError("未找到 Colab CLI，请检查本机安装和 SSH 代理路径") from None
         raise ValueError("无法启动 SSH，请检查本机 OpenSSH 和临时目录权限") from None
     output = result.stdout
     lines = output.splitlines()
@@ -430,12 +539,14 @@ def probe(node):
     elif "SDV_MISSING_PYTHON" in lines:
         issue = "远端项目的 .venv/bin/python 不可用，请检查虚拟环境。"
     package = auto_prepare(node) and (bool(issue) or not node["root"])
+    windows = node_platform(node) == "windows"
     if package:
         issue = None
         if "SDV_OTHER_PLATFORM" in lines:
-            issue = "自动准备需要 Linux x86_64 节点，请改用已有项目。"
+            issue = "自动准备需要 Windows x64 节点。" if windows else "自动准备需要 Linux x86_64 节点。"
         elif "SDV_NO_TOOLS" in lines:
-            issue = "自动准备需要远端提供 sha256sum、mktemp、head 和 mv。"
+            issue = ("自动准备需要 Windows PowerShell 5.1。" if windows
+                     else "自动准备需要远端提供 sha256sum、mktemp、head 和 mv。")
     for card in cards:
         if fallback:
             card["probeWarning"] = _gpu_error(output, result.stderr) + "。已通过 CUDA 识别显卡，实时监控数据暂不可用。"
@@ -445,8 +556,10 @@ def probe(node):
             card["usePackage"] = True
         major, _, minor = card["capability"].partition(".")
         capability = (_integer(major) or 0, _integer(minor) or 0)
-        windows = bool(node["root"]) and not node["root"].startswith("/")
-        card["available"] = not issue and supports_cuda(capability, windows=windows)
+        # Native workers run controller-compiled kernels (including SM 7.5).
+        # An installed project still has to support its own PyTorch build.
+        supported = capability >= (7, 5) if package else supports_cuda(capability, windows=windows)
+        card["available"] = not issue and supported
     return cards
 
 

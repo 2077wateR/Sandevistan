@@ -40,9 +40,13 @@ This reference groups the names exported by `import sandevistan as sdv`. The lin
 
 Pass `local_devices=[0, 1]` for two visible local GPUs without Ray. Each device holds its own data and builds the same expression. To mix local and SSH devices, set both `local_devices` and `remote_gpu`.
 
-`cluster_grid_search(..., remote_gpu=sdv.RemoteGPU("user@host"))` 通过 SSH 运行参数网格。向 `remote_gpu` 传入两个目标组成的列表，即可让本机与两个远端各使用一张卡。可按目标指定 `platform="linux"`（默认）、`"wsl"` 或 `"windows"`。同时省略 `local_devices` 和 `remote_gpu` 时使用 Ray。详见[三机示例和限制](remote-grid.md)和[本机版本表](compatibility.md)。
+`cluster_grid_search(..., remote_gpu=sdv.RemoteGPU("user@host"))` 通过 SSH 运行参数网格。向 `remote_gpu` 传入两个目标组成的列表，可以使用两台远端，也可以指定同一台远端的 `device=0` 和 `device=1`，与本机一起计算。可按目标指定 `platform="linux"`（默认）、`"wsl"` 或 `"windows"`。同时省略 `local_devices` 和 `remote_gpu` 时使用 Ray。详见[三机示例和限制](remote-grid.md)和[本机版本表](compatibility.md)。
 
 Pass one `RemoteGPU` or a nonempty sequence to `remote_gpu`. The controller compiles kernels and sends required data to each trusted target. The GPU count is the selected local count (one by default) plus the target count. See the [three-host example and requirements](remote-grid.md) and [version matrix](compatibility.md). Omitting both arguments retains the Ray path.
+
+对允许保留输入的 Linux、WSL 或原生 Windows 远端可设置 `RemoteGPU(..., cache=True)`，按内容复用行情和内核并增量同步。指定 `scheduling="auto"` 后，工作量较小时可能只使用本机。第一张本机显卡的 `worker_stats` 中可查看 `scheduling`，各远端项的 `transfer` 记录传输量和缓存统计。详见[缓存和调度说明](remote-grid.md#可选的远端缓存和智能调度)。
+
+Use `RemoteGPU(..., cache=True)` only on trusted Linux, WSL or native Windows targets that may retain inputs and kernels. Use `scheduling="auto"` for cost-based selection before SSH. The first local entry in `worker_stats` records the scheduling decision. Each participating remote entry includes transfer and reuse statistics.
 
 ### 时间与收益口径 · Timing and returns
 

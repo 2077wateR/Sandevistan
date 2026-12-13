@@ -6,7 +6,9 @@
 
 已在 Windows 10、Python 3.12.7 和 RTX 2080 Ti 上完成安装自检及 Studio 的 12 组参数、两个时段回测。用同一份 CSV 在 Windows 和 Linux 上计算多空与 Top K，37,776 个输出数值逐项相同。
 
-Windows RTX 2080 Ti 与 Linux RTX 4060 分别担任控制端。每个方向运行 52 组参数，覆盖 EMA、MACD、横截面排名、双精度幂运算、5718 列行情、在线 IC 和 Top K。两张卡各完成 52 组，与单卡对照的最大绝对差约为 2.84 × 10⁻¹⁴。跨机测试使用临时远程桌面共享目录传递原生协议数据。另在 Windows 回环地址验证了 OpenSSH 客户端、PowerShell 节点及 Studio 的 Windows 项目路径。正式部署使用 SSH，跨机 SSH 和同一台 Windows 上的物理双卡仍待验收。
+Windows RTX 2080 Ti 与 Linux RTX 4060 分别担任控制端。每个方向运行 52 组参数，覆盖 EMA、MACD、横截面排名、双精度幂运算、5718 列行情、在线 IC 和 Top K。两张卡各完成 52 组，与单卡对照的最大绝对差约为 2.84 × 10⁻¹⁴。跨机测试使用临时远程桌面共享目录传递原生协议数据。另在 Windows 回环地址验证了 OpenSSH 客户端、PowerShell 节点及 Studio 的 Windows 项目路径。正式部署使用 SSH。
+
+补充验证使用 Linux RTX 4060 Laptop 和同一台 Windows 10 主机上的两张 RTX 2080 Ti。三张卡各完成 128 组 MACD 参数，384 组汇总与单卡一致。Studio 12 组量价回测各卡完成 4 组，最大绝对误差 2.23 × 10⁻¹⁶ 以内。测试使用合成行情，Linux OpenSSH 客户端通过临时 RDP 传输通道连接 Windows 测试进程。该主机未安装 sshd，这组测试没有测量直连 OpenSSH 服务的速度。
 
 ## 从 Windows 压缩包开始
 
@@ -30,7 +32,7 @@ cd D:\SDV\Sandevistan-Windows-x64-offline
 .\studio\start.cmd
 ```
 
-仅需安装或暂时没有可用显卡时可执行 `.\install-windows.cmd --no-check`。本机的 GPU 计算依旧需要 NVIDIA CUDA。Studio 允许离线编辑策略，当前每个回测任务选择一张显卡。多卡参数网格使用下文 Python 接口。
+仅需安装或暂时没有可用显卡时可执行 `.\install-windows.cmd --no-check`。本机的 GPU 计算依旧需要 NVIDIA CUDA。Studio 允许离线编辑策略。要使用多张显卡，在「计算资源」中切换到「多卡并行」，勾选显卡并在运行前核对分工。也可使用下文的 Python 接口。
 
 ## 手动安装和排查
 
@@ -115,6 +117,8 @@ for worker in grid.worker_stats:
 .\.venv\Scripts\python.exe .\tools\validate_nodes.py --devices 0 --remote user@host --platform windows --output mixed.json
 ```
 
+[Studio 自动准备](../studio/README.md#自动准备轻量运行包)支持 Linux 和原生 Windows 目标。检测显卡时选择正确的远端系统。Windows 节点只需保存一次，两张显卡均可独立选中。每次回测可分别选择智能调度和行情缓存。Python 接口对可信目标使用 `platform="windows", cache=True` 即可开启行情与内核缓存。详见[远端缓存和智能调度](remote-grid.md#可选的远端缓存和智能调度)。
+
 - 原生 Windows 目标使用 Windows OpenSSH 默认的 `cmd.exe`、PowerShell 和 NVIDIA 驱动。Windows 控制器使用该 Triton 发行版附带的 TinyCC。Linux 控制器使用 MinGW-w64。
 - Windows ZIP 和随包 wheel 包含已校验的 Linux x86-64 节点程序，可用于 Linux 和 WSL 目标。从纯源码安装时，额外执行 `.\.venv\Scripts\python.exe -m pip install ".[linux-workers]"`，由 Zig 在首次连接前交叉编译。Windows 到 Windows 无需 Zig。
 - 同时省略 `local_devices` 和 `remote_gpu` 时，沿用原有 Ray 调度。按需安装 `.[cluster]`。Ray 将 [Windows 支持](https://docs.ray.io/en/latest/ray-overview/installation.html#windows-support)列为测试阶段。参数网格优先使用直连模式，`cluster_eval_factors` 继续依赖 Ray。
@@ -123,7 +127,7 @@ for worker in grid.worker_stats:
 
 Use a clean Windows x64 folder, 64-bit Python 3.12 and an NVIDIA driver compatible with CUDA 12.8 PyTorch. SM 8.0 or newer is recommended. The Windows preview allows experimental SM 7.5 execution outside Ray. From PowerShell run `.\install-windows.cmd` followed by `.\studio\start.cmd`, then open [Studio](http://127.0.0.1:8796/). The ZIP includes the built client. A source checkout needs Node.js 24 and npm to build Studio. WSL is optional. Windows and Linux require separate virtual environments.
 
-The offline ZIP supplies the runtime wheels for CPython 3.12 x64. Leave the `wheelhouse` directory in place and run `.\install-offline.cmd` followed by `.\studio\start.cmd`. Both installers validate EMA and IC against NumPy on GPU 0. Run `.\.venv\Scripts\python.exe -m sandevistan.check --devices 0 1` on a two-card machine. The example above uses two local GPUs directly. Add trusted [SSH workers](remote-grid.md) via `remote_gpu` if needed. With neither argument, the original Ray execution path remains available. A Windows 10 RTX 2080 Ti and Linux RTX 4060 ran as both controllers and workers, using a temporary RDP folder to exchange test batches. Cross-host SSH and two physical GPUs in one Windows host remain unverified. Use the same input files on both hosts for comparisons. The built-in simulated market can vary across GPUs.
+The offline ZIP supplies the runtime wheels for CPython 3.12 x64. Leave the `wheelhouse` directory in place and run `.\install-offline.cmd` followed by `.\studio\start.cmd`. Both installers validate EMA and IC against NumPy on GPU 0. Run `.\.venv\Scripts\python.exe -m sandevistan.check --devices 0 1` on a two-card machine. The example above uses two local GPUs directly. Add trusted [SSH workers](remote-grid.md) via `remote_gpu` if needed. With neither argument, the original Ray execution path remains available. A Windows 10 RTX 2080 Ti and Linux RTX 4060 ran as both controllers and workers, using a temporary RDP folder to exchange test batches. A later test split 384 MACD combinations equally between a Linux RTX 4060 Laptop and two RTX 2080 Ti GPUs on one Windows host. The results matched the single-GPU reference. The Linux OpenSSH client used a scoped test endpoint over an RDP transport. Direct Windows sshd performance was not measured. Use the same input files on both hosts for comparisons. The built-in simulated market can vary across GPUs.
 
 Use `.\.venv\Scripts\python.exe .\tools\validate_nodes.py --devices 0 1` to compare seven synthetic workloads against the first GPU. Optionally add `--remote user@host --platform windows` for a trusted, key-authenticated Windows worker. The validator checks every result field and reports per-device counts. The four-combination test cases allow up to four GPUs per diagnostic run.
 

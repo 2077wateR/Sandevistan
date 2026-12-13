@@ -180,6 +180,18 @@ def run_grid(targets, builder, axes, names, manifest, metrics, windows, fields, 
     if portfolio is None and any(metric in _PORTFOLIO_METRICS for metric in metrics):
         portfolio = PortfolioConfig(annual_periods=manifest.annual_periods)
     portfolio = _configure_grid_portfolio(metrics, portfolio, None, data.fwd_ret)
+    costs = None
+    if targets:
+        from ._remote_cost import GridCosts
+
+        inputs = {id(t): t for t in (*prepared[2].values(), data.fwd_ret)}
+        if portfolio is not None and data.tradable_mask is not None:
+            inputs[id(data.tradable_mask)] = data.tradable_mask
+        payload = sum(t.numel() * t.element_size() for t in inputs.values())
+        costs = GridCosts((data.device.index, *extra_devices), prepared[0], metrics, payload, total,
+                          (prepared[0], payload, names))
+        if scheduling == "auto":
+            targets = costs.select(targets)
     if targets:
         split = split_plan(plan, prepared, config, metrics, portfolio)
     mode = _grid_online_mode(config, options.get("fuse_online_ic"))
@@ -255,6 +267,7 @@ def run_grid(targets, builder, axes, names, manifest, metrics, windows, fields, 
                         driver_version=worker.driver)
             yield job, capacity, stat
             stat.update(bytes_sent=worker.sent, bytes_received=worker.received)
+            stat["transfer"] = worker.transfer_stats()
 
     workers = [local_worker(data, expr)]
     for ordinal in extra_devices:
@@ -262,4 +275,9 @@ def run_grid(targets, builder, axes, names, manifest, metrics, windows, fields, 
             market = _load_device_data(manifest)
             workers.append(local_worker(market, builder(market)))
     workers.extend(remote_worker(target) for target in targets)
-    return _dispatch(chunker, scheduling, workers, sink)
+    stats, finishes, elapsed = _dispatch(chunker, scheduling, workers, sink)
+    if costs is not None:
+        costs.observe(targets, stats)
+        if costs.decision is not None:
+            stats[0]["scheduling"] = costs.decision
+    return stats, finishes, elapsed

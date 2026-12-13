@@ -28,6 +28,8 @@ import {
 import {
   type Row,
   type Run,
+  type TransferStats,
+  cardName,
   type Field,
   type Metric,
   type Tab,
@@ -76,6 +78,37 @@ const pinned: Field[] = [
   'rank_icir',
 ]
 const size = 10
+
+function byteSize(bytes: number) {
+  if (bytes < 1000) return bytes + ' B'
+  if (bytes < 1e6) return (bytes / 1000).toFixed(2) + ' KB'
+  if (bytes < 1e9) return (bytes / 1e6).toFixed(2) + ' MB'
+  return (bytes / 1e9).toFixed(2) + ' GB'
+}
+
+function TransferSummary({ stats }: { stats: TransferStats }) {
+  const saved = stats.panelBytes + stats.kernelBytes - stats.panelUploaded - stats.kernelUploaded
+  return (
+    <div className="gpu-traffic">
+      <span>
+        上传 {byteSize(stats.sent)} · 下载 {byteSize(stats.received)}
+      </span>
+      {stats.cacheEnabled ? (
+        <>
+          <span>
+            缓存命中 {stats.hits} 次 · 增量 {stats.patches} 次 · 少传 {byteSize(saved)}
+          </span>
+          <span>
+            行情与因子 {byteSize(stats.panelUploaded)} · 内核 {byteSize(stats.kernelUploaded)}
+          </span>
+          {stats.unsaved > 0 && <span>{stats.unsaved} 个数据块未能写入缓存</span>}
+        </>
+      ) : stats.cacheRequested ? (
+        <span>远端缓存不可用，已直接传输</span>
+      ) : null}
+    </div>
+  )
+}
 
 function Daily({ run, row }: { run: Run; row: Row }) {
   const [reverse, setReverse] = useState(true)
@@ -551,6 +584,27 @@ export function Reports({
             <Check size={13} /> {run.source.name} · {run.source.count.toLocaleString()} 个标的 ·{' '}
             {run.baseDate} 至 {run.dates.at(-1)} · {run.node || '本机'} · {run.device}
           </div>
+        )}
+        {run?.scheduling && (
+          <div className="gpu-routing" role="status">
+            智能调度 · {run.scheduling.reason} · 使用 {run.scheduling.used}/{run.scheduling.selected} 张
+          </div>
+        )}
+        {run?.transfer && !run.devices && <TransferSummary stats={run.transfer} />}
+        {run?.devices && (
+          <ul className="gpu-results" aria-label="本次回测显卡分工">
+            {run.devices.map((d, i) => (
+              <li key={i}>
+                <span>
+                  {d.node || '本机'} · GPU {d.ordinal} · {cardName(d.device)}
+                </span>
+                <b>
+                  {d.total} 次 · {d.seconds.toFixed(2)} s
+                </b>
+                {d.transfer && <TransferSummary stats={d.transfer} />}
+              </li>
+            ))}
+          </ul>
         )}
       </section>
     </Tabs>

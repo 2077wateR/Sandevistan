@@ -91,7 +91,7 @@ From your local CSV / Parquet market files, through lazy expression compilation 
 
 - **Hardware**: CUDA-capable NVIDIA GPU (verified on RTX 4060 Laptop 8 GB, RTX 3090 24 GB, and A100-SXM4-40GB)
 - **Linux x86-64** · Python ≥ 3.10 · NumPy ≥ 1.24 · `torch>=2.8,<2.16` · `triton>=3.4,<3.10`
-- **[Native Windows x64 preview](./docs/windows.md#english)** · Python 3.12, PyTorch 2.11.0+cu128 and `triton-windows==3.6.0.post26` are recommended. WSL is optional. An RTX 2080 Ti on Windows 10 passed the installer checks and Studio backtests and ran as both controller and worker with a Linux GPU. SM 7.5 support is experimental. Two GPUs in the same Windows machine still need testing.
+- **[Native Windows x64 preview](./docs/windows.md#english)** · Python 3.12, PyTorch 2.11.0+cu128 and `triton-windows==3.6.0.post26` are recommended. WSL is optional. An RTX 2080 Ti on Windows 10 passed the installer checks and Studio backtests and ran as both controller and worker with a Linux GPU. SM 7.5 support is experimental. In the [Windows preview tests](https://github.com/2077wateR/Sandevistan/releases/tag/v1.7.0-preview.1), two RTX 2080 Ti GPUs on one host matched the single-GPU reference across 52 parameter sets in both device orders.
 
 In PowerShell, run the installer from the repository root. It checks GPU 0. The second command starts [Studio](./studio/README.md) at [localhost](http://127.0.0.1:8796/). A source checkout needs Node.js 24 and npm for the first Studio build. If you built the offline kit, run `.\install-offline.cmd` for the first step.
 
@@ -357,10 +357,10 @@ With unmodified data.fwd_ret from load, IC weights lag by h bars for close-to-cl
 | **load_kwargs** | None | Dict forwarded to sdv.load (e.g. {"freq": "1d", "start_date": "2020-01-01"}) |
 | **num_gpus** | 2 for Ray, inferred for direct grids | If specified, match the selected local device count plus the number of SSH targets. |
 | **local_devices** | None | Grid search only. Pass `[0, 1]` for two local GPUs without Ray. Can be combined with `remote_gpu`. |
-| **remote_gpu** | None | Grid search only. Pass one [RemoteGPU](./docs/remote-grid.md) or a list of targets to use Linux, WSL 2 or Windows workers without Ray. |
+| **remote_gpu** | None | Grid search only. Pass one [RemoteGPU](./docs/remote-grid.md) or a list of targets to use Linux, WSL 2 or Windows workers without Ray. On trusted Linux, WSL and native Windows accounts, `RemoteGPU(..., cache=True)` retains inputs and kernels and enables incremental uploads. |
 | **metrics** | ("ic",) | Same options as grid_search (ic / rank_ic / portfolio / long_short / top_k) |
 | **micro_batch_size** | None | Combos per dispatched chunk; None auto-tunes per GPU |
-| **scheduling** | "guided" | cluster_grid_search only: **guided** (WGSS dynamic chunking to eliminate straggler/heterogeneous bottlenecks) or **static** |
+| **scheduling** | "guided" | `cluster_grid_search` uses measured rates for **guided** batches. **static** assigns even contiguous ranges. With `remote_gpu`, **auto** estimates costs before SSH and can skip remote workers. |
 | **reuse_factor_stages** | True | cluster_eval_factors only: enables per-GPU cross-factor Stage CSE caching |
 | **out_memmap_path** | None | Optional .npy path for streaming huge grid summaries directly to disk (zero-copy mmap read) |
 | **placement** | "auto" | Ray placement strategy; auto spans cluster nodes when the local node has no GPUs |

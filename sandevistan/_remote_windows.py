@@ -1,13 +1,13 @@
 """Native Windows controller I/O and tooling for Windows x64 CUDA workers."""
 
-from functools import wraps
-from hashlib import sha256
 import os
-from pathlib import Path
 import re
-from shutil import copyfile, copytree
 import subprocess
 import sys
+from functools import wraps
+from hashlib import sha256
+from pathlib import Path
+from shutil import copyfile, copytree
 from threading import Condition, Thread
 from time import monotonic
 
@@ -92,6 +92,8 @@ def native_worker(source, include, directory):
     # Keep command-line arguments short and ASCII, even when the repository
     # or the user's profile contains spaces or non-ASCII characters.
     (directory / "worker.c").write_bytes(source.read_bytes())
+    for name in ("_cuda_cache.h", "_cuda_cache_windows.h"):
+        copyfile(source.with_name(name), directory / name)
     (directory / "cuda.h").write_bytes((include / "cuda.h").read_bytes())
     try:
         flags = _tcc_root(tcc, directory)
@@ -212,6 +214,13 @@ def _build_triton_extension(name, src, srcdir, library_dirs, include_dirs, libra
     return str(target)
 
 
+def linux_source_digest(source):
+    data = source.read_bytes()
+    if b'#include "_cuda_cache.h"' in data:
+        data += source.with_name("_cuda_cache.h").read_bytes()
+    return sha256(data).hexdigest()
+
+
 def linux_worker(source, include, directory):
     """Use the kit's worker only when it matches the package's C source."""
     binary = source.with_name("_cuda_worker.linux-x86_64")
@@ -222,7 +231,7 @@ def linux_worker(source, include, directory):
             hashes = digest.read_text(encoding="ascii").split()
         except (OSError, UnicodeError) as exc:
             raise RuntimeError("Incomplete Linux worker. Reinstall the Sandevistan Windows kit.") from exc
-        if hashes != [sha256(source.read_bytes()).hexdigest(), sha256(image).hexdigest()]:
+        if hashes != [linux_source_digest(source), sha256(image).hexdigest()]:
             raise RuntimeError("Linux worker checksum mismatch. Reinstall the Sandevistan Windows kit.")
         return image
     return build_linux_worker(source, include, directory)
@@ -251,11 +260,12 @@ def build_linux_worker(source, include, directory):
         "".join(f"void {name}(void) {{}}\n" for name in exports), encoding="ascii",
     )
     (directory / "worker.c").write_bytes(source.read_bytes())
+    copyfile(source.with_name("_cuda_cache.h"), directory / "_cuda_cache.h")
     (directory / "cuda.h").write_bytes((include / "cuda.h").read_bytes())
     try:
         for args in (
             ["-shared", "-nostdlib", "-o", "libcuda.so.1", "imports.c"],
-            ["-O2", "-s", "-I.", "worker.c", "libcuda.so.1", "-o", "worker"],
+            ["-O2", "-s", "-I.", "worker.c", "libcuda.so.1", "-ldl", "-o", "worker"],
         ):
             subprocess.run([*cc, *args], cwd=directory, check=True, capture_output=True,
                            text=True, errors="replace")
@@ -300,23 +310,93 @@ def build_worker(source, include, directory):
     return (directory / "worker.exe").read_bytes()
 
 
-def bootstrap(size):
-    # cmd.exe is the default OpenSSH shell on Windows. Read exactly the image
-    # before announcing readiness. The child inherits the raw SSH handles,
-    # so PowerShell never decodes CUDA frames or passes them through a pipeline.
-    script = (
-        "$ErrorActionPreference='Stop'; "
-        "$path=[IO.Path]::Combine([IO.Path]::GetTempPath(),'sdv-'+[guid]::NewGuid().ToString('N')+'.exe'); "
-        "$file=[IO.File]::Open($path,'CreateNew','Write','None'); "
-        "try { try { $src=[Console]::OpenStandardInput(); "
-        f"$left={size}; $buf=New-Object byte[] 65536; "
-        "while ($left -gt 0) { $n=$src.Read($buf,0,[Math]::Min($left,$buf.Length)); "
-        "if ($n -le 0) { throw 'Truncated CUDA worker' }; "
-        "$file.Write($buf,0,$n); $left-=$n } } finally { $file.Dispose() }; "
-        "$info=New-Object Diagnostics.ProcessStartInfo; $info.FileName=$path; $info.UseShellExecute=$false; "
-        "$proc=[Diagnostics.Process]::Start($info); "
-        "$out=[Console]::OpenStandardOutput(); $out.Write([Text.Encoding]::ASCII.GetBytes('SDVBOOT1'),0,8); "
-        "$out.Flush(); $proc.WaitForExit(); $code=$proc.ExitCode; $proc.Dispose() "
-        "} finally { [IO.File]::Delete($path) }; exit $code"
-    )
+def bootstrap(size, *, digest=None):
+    """Start a native worker via Windows OpenSSH's default cmd.exe shell.
+
+    Only the length and optional controller-computed SHA-256 enter the command.
+    PowerShell reads exactly the executable. The child then inherits the raw
+    handles so neither PowerShell nor a text pipeline sees CUDA frames.
+    """
+    if type(size) is not int or size <= 0:
+        raise ValueError("Invalid CUDA worker length")
+    if digest is not None and not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError("Invalid CUDA worker digest")
+    setup = f"""
+        $ErrorActionPreference='Stop';
+        $out=[Console]::OpenStandardOutput();
+        function Signal($msg) {{
+            $out.Write([Text.Encoding]::ASCII.GetBytes($msg),0,8); $out.Flush()
+        }};
+        function Receive($name) {{
+            $f=[IO.File]::Open($name,'CreateNew','Write','None');
+            try {{
+                $src=[Console]::OpenStandardInput(); $left={size}; $buf=New-Object byte[] 65536;
+                while ($left -gt 0) {{
+                    $n=$src.Read($buf,0,[Math]::Min($left,$buf.Length));
+                    if ($n -le 0) {{ throw 'Truncated CUDA worker' }};
+                    $f.Write($buf,0,$n); $left-=$n
+                }}
+            }} finally {{ $f.Dispose() }}
+        }};
+        $tmp='sdv-'+[guid]::NewGuid().ToString('N')+'.exe';
+    """
+    if digest is None:
+        prepare = "$path=[IO.Path]::Combine([IO.Path]::GetTempPath(),$tmp); Receive $path;"
+        cleanup = "if ($path) { [IO.File]::Delete($path) }"
+    else:
+        # Concurrent GPU sessions may start on an empty cache. Serialize just
+        # publication, then hold a read-only handle across process creation.
+        prepare = f"$hash='{digest}';" + r"""
+            function CheckPath($p) {
+                if ([IO.File]::GetAttributes($p) -band [IO.FileAttributes]::ReparsePoint) {
+                    throw 'Unsafe CUDA worker path'
+                }
+            };
+            function Verified($p) {
+                if (![IO.File]::Exists($p)) { return };
+                CheckPath $p;
+                $f=[IO.File]::Open($p,'Open','Read','Read');
+                $sha=[Security.Cryptography.SHA256]::Create();
+                try {
+                    $hex=[BitConverter]::ToString($sha.ComputeHash($f)).Replace('-','');
+                    if ($hex -eq $hash) { return $f }
+                } finally { $sha.Dispose() };
+                $f.Dispose()
+            };
+            $dir=$env:LOCALAPPDATA;
+            if ($dir -notmatch '^[A-Za-z]:\\') { throw 'Invalid LocalAppData' };
+            CheckPath $dir;
+            foreach ($part in 'Sandevistan','workers-v1') {
+                $dir=[IO.Path]::Combine($dir,$part);
+                [void][IO.Directory]::CreateDirectory($dir); CheckPath $dir
+            };
+            $path=[IO.Path]::Combine($dir,'worker-'+$hash+'.exe');
+            $part=[IO.Path]::Combine($dir,$tmp);
+            $mutex=New-Object Threading.Mutex($false,('Local\sdv-'+$hash));
+            try { $held=$mutex.WaitOne(30000) } catch [Threading.AbandonedMutexException] { $held=$true };
+            if (!$held) { throw 'CUDA worker cache busy' };
+            try {
+                $verified=Verified $path;
+                if ($verified) { Signal SDVREUSE } else {
+                    Signal SDVWRITE; Receive $part;
+                    $check=Verified $part;
+                    if (!$check) { throw 'CUDA worker checksum mismatch' };
+                    $check.Dispose();
+                    if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) };
+                    [IO.File]::Move($part,$path);
+                    $verified=Verified $path;
+                    if (!$verified) { throw 'Invalid CUDA worker' }
+                }
+            } finally { $mutex.ReleaseMutex(); $mutex.Dispose(); [IO.File]::Delete($part) };
+        """
+        cleanup = "if ($verified) { $verified.Dispose() }"
+    launch = """
+        $info=New-Object Diagnostics.ProcessStartInfo;
+        $info.FileName=$path; $info.UseShellExecute=$false;
+        $proc=[Diagnostics.Process]::Start($info);
+        Signal SDVBOOT1;
+        $proc.WaitForExit(); $code=$proc.ExitCode; $proc.Dispose()
+    """
+    script = " ".join((setup + "try { " + prepare + launch + "} finally { " +
+                       cleanup + " }; exit $code").split())
     return f'powershell.exe -NoLogo -NoProfile -NonInteractive -Command "{script}"'

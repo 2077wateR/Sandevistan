@@ -16,21 +16,38 @@ def main():
     request = json.load(sys.stdin.buffer)
     try:
         ordinal = request["ordinal"]
-        if request.get("uuid"):
+        demo_ordinal = None
+        if request.get("uuid") or request.get("demoUuid"):
             import torch
 
             ids = [
-                str(getattr(torch.cuda.get_device_properties(i), "uuid", ""))
+                str(getattr(torch.cuda.get_device_properties(i), "uuid", "")).lower()
                 for i in range(torch.cuda.device_count())
             ]
-            if request["uuid"] not in ids:
-                raise ValueError("CUDA 设备列表已变化，请重新检测并选择显卡")
-            ordinal = ids.index(request["uuid"])
+
+            def resolve(key):
+                identity = request[key].lower()
+                if identity not in ids:
+                    raise ValueError("CUDA 设备列表已变化，请重新检测并选择显卡")
+                return ids.index(identity)
+
+            if request.get("uuid"):
+                ordinal = resolve("uuid")
+            if request.get("demoUuid"):
+                demo_ordinal = resolve("demoUuid")
 
         def progress(done, total, message):
             send(done=done, total=total, message=message)
 
-        result = evaluate(request["config"], ordinal, progress, package=request.get("package"))
+        result = evaluate(
+            request["config"],
+            ordinal,
+            progress,
+            package=request.get("package"),
+            shard=request.get("shard"),
+            allocation=request.get("allocation"),
+            demo_ordinal=demo_ordinal,
+        )
         send(result=result)
     except (ValueError, FileNotFoundError, ModuleNotFoundError, KeyError) as exc:
         send(error=str(exc)[:400])

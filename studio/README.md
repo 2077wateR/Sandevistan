@@ -74,15 +74,15 @@ score = rev - weight * risk
 
 切换到其他数据集并选择**用于回测**时，工作台保留当前因子和参数网格，把回测时段重置为该数据集的完整区间，并将持仓数量限制在标的数量以内。可在工作台**撤销修改**，确认配置后再手动运行。本机 CSV 仅可使用本机显卡回测。内置的本机缓存、模拟行情及旧版导入文件显示概览。旧版 CSV 可通过重新导入补全明细。
 
-已取得 Twelve Data 导出文件时，可从仓库根目录执行以下命令恢复本地数据集。目录中应只有一份形如 `all_18.csv` 的行情长表和配套的 `instruments.csv`。也可传入旧版的 `combined_16` 目录。命令不访问外部服务，也不需要 API 密钥。
+从仓库根目录执行以下命令，可用 Twelve Data 导出文件恢复本地数据集。目录中应有一份形如 `all_763.csv` 的行情长表和配套的 `instruments.csv`。也支持旧版的 `combined_18` 和 `combined_16` 目录。命令只读取本机文件，无需 API 密钥。带标的清单的本机导入支持超过网页上传上限（16 MiB、20 万行）的长表，仍限制为 5,000 个交易日、1 万个标的和对齐后的 300 万个位置。
 
 ```bash
-.venv/bin/python -m studio.twelvedata artifacts/twelvedata/china_boards_20261211/combined_18
+.venv/bin/python -m studio.twelvedata artifacts/twelvedata/us_popular_10y_20261211/combined_763
 ```
 
-导入后刷新页面即可查看 18 个标的，包括美股指数 ETF 5 只、美股七姐妹 7 只和亚洲市场 ETF 6 只。**A 股 ETF** 单列亚洲组中的 ASHR、ASHS、CNXT 和 KSTR，全集内每只只计一次。若同一时期还保留较小的同名数据集，侧栏会将它列在**历史版本**，原策略继续引用原来的数据集编号。
+导入后刷新页面，**全部标的**包含 763 个标的。**热门美股**对应清单里的 `US Stock` 分组，收录 745 只美国上市股票、存托凭证和房地产投资信托。原有 18 个标的包括美股指数 ETF 5 只、美股七姐妹 7 只和亚洲市场 ETF 6 只。**A 股 ETF** 单列亚洲组中的 ASHR、ASHS、CNXT 和 KSTR，全集内每只只计一次。若同一时期还保留较小的同名数据集，侧栏会将它列在**历史版本**，原策略继续引用原来的数据集编号。
 
-2026-12-11 快照采用美国上市 ETF，以美元计价，按拆分调整并按美股交易日对齐。ETF 价格受汇率和交易时段影响，不能作为当地指数点位使用。[CNXT](https://www.vaneck.com/corp/en/news-and-insights/blogs/emerging-markets-equity/cnxt-question-answer/) 自 2021-12-10 收盘后改跟踪创业板指，此前跟踪 SME-ChiNext 100 Index。Twelve Data 返回的 KSTR 日线始于 2021-02-01。导出时只保留有行情的日期，回测时不允许在无报价或零成交量的日期开仓。
+2026-12-11 快照按美股交易日对齐，全部日线以美元计价，并按拆分调整。指数部分采用美国上市 ETF。ETF 价格受汇率和交易时段影响，不能作为当地指数点位使用。[CNXT](https://www.vaneck.com/corp/en/news-and-insights/blogs/emerging-markets-equity/cnxt-question-answer/) 自 2021-12-10 收盘后改跟踪创业板指，此前跟踪 SME-ChiNext 100 Index。Twelve Data 返回的 KSTR 日线始于 2021-02-01。导出时只保留有行情的日期，回测时不允许在无报价或零成交量的日期开仓。
 
 ### 行情格式与回测口径
 
@@ -144,21 +144,75 @@ score = rev - weight * risk
 ## 使用远程显卡
 
 1. 打开**计算资源 → 添加远程 GPU**，或编辑已有节点。填写名称、SSH 别名或 `user@host`、端口。
-2. 选择 **SSH 密钥**或**密码登录**。新节点默认启用**自动准备**，Linux 节点可以直接保存，无需填写项目目录。Windows 节点请选择**已有项目**。
-3. 先在本机核对远端主机指纹并将其加入 OpenSSH 已知主机。保存和刷新页面都不会连接远端。点击**检测显卡**并确认主机和端口后，工作台才会通过 SSH 只读检查环境，不会创建运行包。两种认证方式均校验主机密钥并关闭转发。
-4. 选择一张显卡，点击**运行回测**。核对目标主机、端口、显卡和传输内容后点**确认运行**。建议首次选用**模拟市场**。刷新页面后需重新检测并选择远端显卡。
+2. 选择 **SSH 密钥**或**密码登录**。新节点默认启用**自动准备**。将**远端系统**设为 **Linux** 或 **Windows**，无需填写项目目录。已在远端安装同版 Studio 的用户也可以选择**已有项目**。
+3. 普通 SSH 节点需先在本机核对远端主机指纹并将其加入 OpenSSH 已知主机，密钥和密码登录均校验主机密钥并关闭转发。保存和刷新页面都不会连接远端。点击**检测显卡**并确认主机和端口后，工作台才会通过 SSH 只读检查环境，不会创建运行包。
+4. 选择显卡，点击**运行回测**。核对目标主机、端口、显卡和传输内容后点**确认运行**。建议首次选用**模拟市场**。刷新页面后需重新检测并选择远端显卡。
+
+### 本机和远程显卡一起回测
+
+1. 在**计算资源**或右上角的**选择计算设备**中切换到**多卡并行**。当前显卡会保持选中。逐台检测要使用的远程节点，勾选要一起计算的显卡，也可以点击**全选可用**。相同物理显卡即使有多个 SSH 别名也只选一次。
+2. 在**策略工作台**查看本次分工，点击**运行回测**。确认框逐卡列出任务数、远程地址和传输方式。刷新后只保留本机选择，远程显卡需要重新检测并勾选。
+3. 每份任务是一个参数组合在一个完整时段内的回测。默认按勾选顺序均分，任务数相差最多 1 份。例如 12 组参数、2 个时段和 3 张显卡，共 24 份，每张卡分到 8 份。单个时段的行情和持仓路径保持完整，显存各自独立。只有一组参数和一个时段时，只有第一张卡执行，其他卡待命。
+4. 运行时可逐卡查看进度。全部完成后按原参数和时段顺序生成一份报告，保留每张卡的用时和任务数。取消会停止整组任务。任一卡执行失败、行情校验不一致或结果缺失时，工作台不会保存部分报告。
+
+可以混用本机显卡、自动准备运行包的节点和已有项目的节点。已有项目须使用同版 Studio 和一致的行情，工作台会校验各时段的输入数据（含预热期）、交易日和基准。自动准备需要本机 CUDA 显卡参与数据准备。导入的 CSV 可供本机多卡使用，不能发往远端。
+
+### 减少传输和小任务等待
+
+在**确认运行回测**中可单独勾选以下选项。两项默认关闭，授权仅限当前任务。取消后再打开确认框会恢复默认值。
+
+- **智能调度**适用于同时勾选本机和自动准备节点、且没有已有项目节点参与的任务。工作台根据各时段的行情规模、参数批数、显卡实测吞吐、连接用时和上传速率估算分工。预计收益不足时只用本机，本次回测会跳过远端登录和上传。不会额外测速。没有实测记录时使用保守估计。成功回测后，本机状态目录的 `gpu-rates-v1.json` 保存设备和任务的摘要与耗时统计，最多 128 条，超过 7 天不再使用。网络和显卡负荷变化会影响实际用时。
+- **在远端缓存行情和 CUDA 内核**适用于可信的自动准备节点。工作台按内容复用行情、收益、交易掩码、因子和 CUDA 内核。首次回测的不同参数批次也能复用相同内容。追加日期、移动窗口或修订历史时，优先复用已校验的行。个别价格变动可能使多行收益或因子改变。找不到可用的旧数据块时重传该块。最后按 SHA-256 校验完整内容。
+
+报告下方按实际参与的显卡列出任务数和用时。自动准备节点另显示上传和下载字节数，开启缓存时还会显示命中次数、增量次数、少传的行情和内核字节数。统计以程序协议为准，不含 SSH 加密和网络封装。参数、校验信息和结果仍需传输。保存的报告可在历史记录中重新查看。
+
+### 使用已有的 Google Colab 会话
+
+在 Linux 控制端安装 [Google Colab CLI](https://github.com/googlecolab/google-colab-cli)，在本机终端运行 `colab sessions` 完成 Google 授权。用 `colab status -s colab` 确认当前用户已登记名为 `colab` 的 GPU 会话。请勿将 Google 授权码或令牌填入工作台。Linux 轻量运行包要求显卡计算能力至少为 7.5。
+
+按照 [Colab 官方 SSH 指南](https://github.com/googlecolab/google-colab-cli/blob/main/docs/06_ssh_access.md) 在 `~/.ssh/config` 单独配置以下别名。将示例路径换成本机 `command -v colab` 给出的绝对路径。
+
+```sshconfig
+Host colab
+    User root
+    ProxyCommand /path/to/colab ssh --proxy-mode -s colab
+    StrictHostKeyChecking no
+    UserKnownHostsFile /dev/null
+```
+
+CLI 默认查找本机的 Ed25519 或 ECDSA 公钥。使用专用密钥时，在 `ProxyCommand` 末尾加上 `-i /密钥绝对路径`，并在该别名下设置相同路径的 `IdentityFile` 和 `IdentitiesOnly yes`。此处仅对 Colab 的临时主机使用官方代理的身份验证，不保存该主机的 SSH 指纹。
+
+工作台选择 **SSH 密钥**，填写 `colab`、端口 `22`，开启**自动准备**。工作台识别上述别名后，通过 `colab ssh -s colab -- 命令` 检测和运行，仅连接已有会话。直接从终端运行 `ssh colab` 时，代理可能在会话缺失时新建 CPU 实例。
 
 ### 自动准备轻量运行包
 
-适用于可信的 Linux x86-64 节点。远端需要可用的 NVIDIA 驱动、计算能力 8.0 及以上的显卡、兼容的 glibc、常用 Linux 命令（含 `sha256sum`、`mktemp`、`head`、`mv`）和可写、可执行的用户缓存目录。工作台无需 sudo，不安装远端 Python 环境、依赖或常驻服务。旧节点填过 `/opt/Sandevistan` 时，优先使用该处已有项目，缺少目录、程序或虚拟环境时自动启用轻量模式。工作台不会创建或改写这个项目目录。
+本机需要一张可用的 CUDA 显卡、Sandevistan 和 OpenSSH 客户端。远端需要可信的 SSH 账号、可用的 NVIDIA 驱动、计算能力 7.5 及以上的显卡，以及可写且允许执行程序的用户目录。自动准备无需在远端安装 Python、CUDA Toolkit、Studio 或其他计算服务。
 
-首次确认回测后，工作台将本机编译的原生程序存到远端 `~/.cache/sandevistan/studio/worker-<SHA256>`。每次启动先检查内容摘要，匹配就复用。新版本单独存放，损坏的文件会在新文件校验成功后替换。一个任务的全部时段和参数组共用一次 SSH 登录。进程退出后只保留运行包。移除节点只影响本机配置和工作台保存的密码，如需释放远端缓存，可在没有任务运行时自行删除此目录中的运行包。
+| 远端系统 | 远端要求 | Linux 本机编译器 | Windows 本机编译器 |
+| --- | --- | --- | --- |
+| Linux x86-64 | 兼容的 glibc、`sha256sum`、`mktemp`、`head` 和 `mv` | `cc` | 套件附带的运行包或 `linux-workers` 扩展 |
+| 原生 Windows x64 | Windows OpenSSH、默认终端 `cmd.exe`、Windows PowerShell 5.1、`nvidia-smi` | MinGW-w64 x86-64 GCC 和 binutils | `triton-windows` 自带的 TinyCC |
 
-轻量模式需要本机可用的 CUDA 显卡和同版 Sandevistan 核心代码。Linux 控制端还需可用的 C 编译器，Windows 控制端使用套件自带的 Linux 运行包或 `linux-workers` 扩展。本机对齐行情、计算固定因子阶段并编译适配远端显卡的程序。核对显卡标识后，经 SSH 发送所需的行情或因子数据、收益率、交易掩码、参数和已编译的内核。远端 GPU 执行支持的参数化阶段、IC、Rank IC 和组合模拟。本机汇总报告。远端不支持的滚动算子由本机 GPU 计算因子后交给远端评估。最多支持 8192 个标的。只向可信节点发送可共享的数据，**导入的 CSV 仍仅限本机回测**。
+例如使用本机 Linux 和 Windows 节点上的两张 RTX 2080 Ti 时，只需添加一次 Windows 节点。检测后选**多卡并行**，勾选本机显卡、远端 GPU 0 和 GPU 1。选择至少三份回测任务。保留手动分配即可让三张卡都参与，勾选**智能调度**可以让小任务留在本机。
+
+旧 Linux 节点填过 `/opt/Sandevistan` 时，优先使用该处已有项目，缺少目录、程序或虚拟环境时才启用轻量模式。工作台不会创建或改写该项目目录。
+
+| 远端账号 | 确认回测后复用的运行包 | 另行勾选后保留的行情、因子、收益、掩码和内核 |
+| --- | --- | --- |
+| Linux | `~/.cache/sandevistan/studio/worker-<SHA256>` | `~/.cache/sandevistan/blocks-v1` |
+| Windows | `%LOCALAPPDATA%\Sandevistan\workers-v1\worker-<SHA256>.exe` | `%LOCALAPPDATA%\Sandevistan\blocks-v1` |
+
+仅检测显卡不会创建运行包。首次回测时，工作台在本机编译适配目标系统的程序。每次启动先校验 SHA-256，缺少或损坏时才上传。每张参与计算的远端显卡各用一次 SSH 会话，复用到该卡的所有时段和参数组完成。Windows 上并发启动的两张卡可共用一份程序和数据。运行包按摘要区分版本，空间预算与过期策略仅适用于数据和内核。
+
+勾选缓存后，同一账号的各张卡共用 2 GiB 数据预算，按最近使用时间淘汰。闲置满 7 天的内容在下次使用缓存时清理。Linux 数据目录权限为 700，文件为 600。Windows 使用用户的本地应用数据目录及系统哈希接口。目录不可用或哈希支持缺失时回退到直接传输。同一账号下的程序可以读取这些文件，请只在可信的节点上启用缓存。
+
+移除节点或取消勾选不会删除先前缓存。所有任务结束后可清理表格中的两个缓存目录。请保留 Windows 上的 `%LOCALAPPDATA%\Sandevistan\Studio`，它存放工作台配置和历史记录。本机只为增量匹配维护行摘要索引，默认位于 `~/.cache/sandevistan/row-index-v1` 或 Windows 的 `%LOCALAPPDATA%\sandevistan\row-index-v1`，可用 `SDV_CACHE_DIR` 指定父目录。删除该索引后首次增量可能退回整块上传。
+
+本机对齐行情、计算固定因子阶段并编译适配远端显卡的程序。核对显卡标识后，经 SSH 发送所需的行情或因子数据、收益率、交易掩码、参数和已编译的内核。远端 GPU 执行支持的参数化阶段、IC、Rank IC 和组合模拟。本机汇总报告。远端不支持的滚动算子由本机 GPU 计算因子后交给远端评估。最多支持 8192 个标的。只向可信节点发送可共享的数据，**导入的 CSV 仍仅限本机回测**。
 
 ### 已有项目
 
-远端项目根目录应包含同版 `studio/worker.py`、可执行的 `.venv/bin/python` 或 `.venv\Scripts\python.exe`、项目依赖和同名行情。Linux 可填 `/home/user/Sandevistan`，Windows 可填 `D:\Quant Research\Sandevistan`，需使用 Windows OpenSSH 默认的 `cmd.exe`。通过 SSH 在该目录执行 `python -m studio.worker`，发送策略代码、配置和显卡标识，使用远端数据集计算。无需启动远端前端。此模式不会创建轻量运行包。若提示“回测环境尚未就绪”，检查目录和虚拟环境，或将 Linux 节点切换到**自动准备**。
+远端项目根目录应包含同版 `studio/worker.py`、可执行的 `.venv/bin/python` 或 `.venv\Scripts\python.exe`、项目依赖和同名行情。Linux 可填 `/home/user/Sandevistan`，Windows 可填 `D:\Quant Research\Sandevistan`，需使用 Windows OpenSSH 默认的 `cmd.exe`。通过 SSH 在该目录执行 `python -m studio.worker`，发送策略代码、配置和显卡标识，使用远端数据集计算。无需启动远端前端。此模式不会创建轻量运行包。若提示“回测环境尚未就绪”，检查目录和虚拟环境，或切换到**自动准备**并选择远端系统。
 
 ### 密码和检测
 
@@ -170,7 +224,7 @@ score = rev - weight * risk
 
 ## 验证
 
-测试文件随 [GitHub 验证分支](https://github.com/2077wateR/Sandevistan/tree/codex/remote-grid-validation/studio/tests) 提供。按[验证说明](https://github.com/2077wateR/Sandevistan/blob/codex/remote-grid-validation/tests/README.md) 克隆该分支并安装 Python 测试依赖后，在 Linux 上运行以下命令。
+[验证分支](https://github.com/2077wateR/Sandevistan/tree/codex/remote-grid-validation/studio/tests)单独提供测试代码。请按该分支的[验证说明](https://github.com/2077wateR/Sandevistan/blob/codex/remote-grid-validation/tests/README.md)安装 Python 测试依赖，在同一份检出目录内运行以下命令。该分支的代码版本可能与 `main` 不同。
 
 ```bash
 # 仓库根目录
@@ -186,4 +240,4 @@ npm run test:e2e
 
 浏览器测试使用隔离的临时数据目录和本机 8798 端口。优先使用 `/usr/bin/google-chrome`，可设 `STUDIO_CHROME` 指定浏览器，或安装 Playwright Chromium。GPU 测试需要可用显卡，本机模型测试还需先安装模型。远程流程与可选模型服务测试均使用拦截或替身，不访问外部主机。开发和生产服务请仅在可信的单用户本机环境使用。
 
-数据库复用 Prism UI 的 PUI-4012 表格、PUI-4015 区间切换、PUI-5001 按钮、PUI-5022 搜索、PUI-5064 分页和 PUI-5108 走势图，并补充了中文标签与交易日定位。策略编辑弹窗复用 Prism UI 的 PUI-4010 名称输入框和 PUI-5001 保存按钮。远程节点复用 PUI-4015 分段控件、PUI-5020 密码输入框、PUI-5040 记住密码复选框和 PUI-5080 检测提示。图表、表格和 API 设置的交互结构参考 PUI-1027、PUI-1008、PUI-1014 和 PUI-5277。组件源码随项目提供，不依赖外部组件库目录。
+数据库复用 Prism UI 的 PUI-4012 表格、PUI-4015 区间切换、PUI-5001 按钮、PUI-5022 搜索、PUI-5064 分页和 PUI-5108 走势图，并补充了中文标签与交易日定位。策略编辑弹窗复用 Prism UI 的 PUI-4010 名称输入框和 PUI-5001 保存按钮。远程节点复用 PUI-4015 分段控件、PUI-5020 密码输入框、PUI-5040 记住密码复选框和 PUI-5080 检测提示。多卡选择复用 PUI-4015 分段控件、PUI-5040 复选框、PUI-5001 按钮和 PUI-5086 进度条。图表、表格和 API 设置的交互结构参考 PUI-1027、PUI-1008、PUI-1014 和 PUI-5277。组件源码随项目提供，不依赖外部组件库目录。

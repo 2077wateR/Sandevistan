@@ -25,12 +25,10 @@ import {
   LayoutDashboard,
   Menu,
   Moon,
-  Monitor,
   PanelTop,
   Play,
   Plus,
   RefreshCw,
-  Server,
   Settings2,
   Sparkles,
   Sun,
@@ -61,11 +59,15 @@ import {
   exportCsv,
   isStale,
   keyOf,
+  jobPayload,
+  noTransferOptions,
+  distinctCards,
   message,
   periodView,
   rangeText,
 } from './model.ts'
 import { Empty, IconButton, Loading, Modal, Actions, Segmented } from './ui.tsx'
+import { GpuPicker, RunTargets, type Picker } from './GpuPicker.tsx'
 import { Performance, Plot, type ChartMode, MetricsStrip } from './Chart.tsx'
 import { Reports } from './Reports.tsx'
 import { PeriodSwitch } from './PeriodSwitch.tsx'
@@ -186,8 +188,20 @@ function Studio({ initial }: { initial: Bootstrap }) {
   const [hardware, local] = useState<Devices | null>(null),
     [refreshing, refresh] = useState(false)
   const [deviceKey, setKey] = useState(() => getStorage('sdv-local-card', ''))
+  // null keeps the legacy single-device mode. An empty list is an explicit
+  // deselection. Never restore an SSH choice from browser storage.
+  const [pool, setPool] = useState<string[] | null>(() => {
+    const saved = getStorage<unknown>('sdv-local-pool', null)
+    return Array.isArray(saved)
+      ? [...new Set(saved.filter((k) => typeof k === 'string' && k.startsWith('local:')))]
+      : null
+  })
+  useEffect(() => {
+    setStorage('sdv-local-pool', pool?.filter((k) => k.startsWith('local:')) ?? null)
+  }, [pool])
   const [job, setJob] = useState<Job | null>(initial.job)
   const [starting, setStarting] = useState(false)
+  const [transferOptions, setTransferOptions] = useState(noTransferOptions)
   const [report, setRun] = useState<Run | null>(null)
   const [rangeIndex, setRangeIndex] = useState(0)
   const run = report && periodView(report, rangeIndex)
@@ -294,14 +308,52 @@ function Studio({ initial }: { initial: Bootstrap }) {
     ],
     [hardware, probes, info.nodes],
   )
-  const selected =
+  const single =
     choices.find((d) => keyOf(d) === deviceKey) ??
     (deviceKey && !deviceKey.startsWith('local:') ? undefined : choices.find((c) => !c.node))
-  const choose = (c: Choice) => {
+  const byKey = new Map(choices.map((c) => [keyOf(c), c]))
+  const selected = pool === null ? (single ? [single] : []) : pool.flatMap((key) => byKey.get(key) ?? [])
+  const tasks = countGrid(cfg.axes) * dateWindows(cfg).length
+  const participating = selected.slice(0, tasks)
+  const hasRemote = participating.some((c) => c.node)
+  const usePackage = participating.some((c) => c.node && c.gpu.usePackage)
+  const localData = participating.some((c) => !c.node || c.gpu.usePackage)
+  const staleCards = pool !== null && pool.length !== selected.length
+  const chooseSingle = (c: Choice) => {
     setKey(keyOf(c))
     if (!c.node) setStorage('sdv-local-card', keyOf(c))
-    close()
-    toast('已选择 ' + (c.node?.name ?? '本机') + ' · ' + cardName(c.gpu.name))
+  }
+  const picker: Picker = {
+    parallel: pool !== null,
+    choices,
+    selected,
+    tasks,
+    changeMode(parallel) {
+      if (parallel) setPool(selected.map(keyOf))
+      else {
+        if (selected.length) chooseSingle(selected[0])
+        else setKey('')
+        setPool(null)
+      }
+    },
+    replace(cards) {
+      setPool(distinctCards(cards).map(keyOf))
+    },
+    choose(c) {
+      if (pool !== null) {
+        const key = keyOf(c)
+        setPool(pool.includes(key) ? pool.filter((k) => k !== key) : [...pool, key])
+        return
+      }
+      chooseSingle(c)
+      close()
+      toast('已选择 ' + (c.node?.name ?? '本机') + ' · ' + cardName(c.gpu.name))
+    },
+  }
+  const updateProbes = (id: string, cards: GPU[]) => {
+    setProbes((old) => ({ ...old, [id]: cards }))
+    const available = new Set(cards.filter((g) => g.available).map((g) => id + ':' + (g.uuid || g.index)))
+    setPool((keys) => keys?.filter((k) => !k.startsWith(id + ':') || available.has(k)) ?? null)
   }
   const showGrid = (index: number) => {
     focusAxis(index)
@@ -350,7 +402,9 @@ function Studio({ initial }: { initial: Bootstrap }) {
       (n) => n.id !== changedId && info.nodes.some((p) => JSON.stringify(n) === JSON.stringify(p)),
     )
     setProbes(Object.fromEntries(valid.map((n) => [n.id, probes[n.id] ?? []])))
-    if (selected?.node && !valid.some((n) => n.id === selected.node!.id)) setKey('')
+    const keep = (key: string) => key.startsWith('local:') || valid.some((n) => key.startsWith(n.id + ':'))
+    if (!keep(deviceKey)) setKey('')
+    setPool((keys) => keys?.filter(keep) ?? null)
     setInfo((i) => ({ ...i, nodes }))
     close()
   }
@@ -387,18 +441,19 @@ function Studio({ initial }: { initial: Bootstrap }) {
   }, [active.runId, store.id, fail])
   const row = run?.rows.find((r) => r.id === rowId)
   const source = info.datasets.find((d) => d.id === cfg.dataset)
-  const usePackage = !!selected?.node && !!selected.gpu.usePackage
   const inputIssue =
     usePackage && hardware && !hardware.cards.some((g) => g.available)
       ? '自动准备需要本机 CUDA 显卡处理行情，请改用远端已有项目。'
-      : dataIssue(cfg, source, checked, !!selected?.node, usePackage)
+      : dataIssue(cfg, source, checked, hasRemote, usePackage, localData || !hasRemote)
   const disabled = starting
     ? '正在提交任务'
     : !hardware
       ? '正在检测 GPU'
-      : !selected
-        ? '需要可用的 CUDA 显卡'
-        : inputIssue || (validation ?? '正在校验策略')
+      : staleCards
+        ? '已选显卡不可用，请重新选择'
+        : !participating.length
+          ? '需要可用的 CUDA 显卡'
+          : inputIssue || (validation ?? '正在校验策略')
   const [pending] = useState(() => getStorage<{ job: string; strategy: string } | null>('sdv-job', null))
   const owner = useRef(pending)
   useEffect(() => {
@@ -415,27 +470,22 @@ function Studio({ initial }: { initial: Bootstrap }) {
   }, [pending, initial])
   async function submit(confirmed = false) {
     if (job || starting) return
-    if (!selected || disabled) {
+    if (!participating.length || disabled) {
       toast(disabled || '请选择可用显卡', true)
       return
     }
-    if (selected.node && !confirmed) {
+    if ((hasRemote || selected.length > 1) && !confirmed) {
+      setTransferOptions(noTransferOptions)
       open('run')
       return
     }
-    const { node, gpu } = selected
     setStarting(true)
     close()
     try {
-      const task = await api<Job>('jobs', {
-        config: cfg,
-        ordinal: gpu.index,
-        node: node?.id,
-        uuid: gpu.uuid,
-        confirmHost: node?.host,
-        confirmPort: node?.port,
-        confirmPackage: usePackage ? cfg.dataset : undefined,
-      })
+      const task = await api<Job>(
+        'jobs',
+        jobPayload(cfg, participating, confirmed ? transferOptions : undefined),
+      )
       owner.current = { job: task.id, strategy: store.id }
       setStorage('sdv-job', owner.current)
       setJob(task)
@@ -605,8 +655,18 @@ function Studio({ initial }: { initial: Bootstrap }) {
               onClick={() => open('devices')}
               aria-label="选择计算设备"
             >
-              <i className={'dot' + (selected ? '' : ' unavailable')} />
-              <span>{selected ? cardName(selected.gpu.name) : !hardware ? '检测显卡…' : '无可用 GPU'}</span>
+              <i className={'dot' + (selected.length && !staleCards ? '' : ' unavailable')} />
+              <span>
+                {!hardware
+                  ? '检测显卡…'
+                  : staleCards
+                    ? '重新选择显卡'
+                    : picker.parallel
+                      ? selected.length + ' 张已选'
+                      : single
+                        ? cardName(single.gpu.name)
+                        : '无可用 GPU'}
+              </span>
               <ChevronDown size={13} />
             </button>
             <i className="divider" />
@@ -650,13 +710,47 @@ function Studio({ initial }: { initial: Bootstrap }) {
               cancel={cancel}
               submit={() => submit()}
               disabled={disabled}
-              rangeDays={selected?.node && !usePackage ? undefined : checked?.rangeDays}
+              rangeDays={hasRemote && !localData ? undefined : checked?.rangeDays}
               undo={undo ? () => update({ extraRanges: undefined, ...undo }) : undefined}
             />
-            {hardware && !selected && (
+            {picker.parallel && selected.length > 0 && !staleCards && (
+              <div className="gpu-work-summary">
+                <Gpu size={16} />
+                <strong>
+                  {job && '下次回测 · '}
+                  {participating.length > 1 ? participating.length + ' 卡并行' : '单卡执行'}
+                </strong>
+                <span>
+                  {participating
+                    .map(
+                      (c) =>
+                        (c.node?.name || '本机') + ' · GPU ' + c.gpu.index + ' · ' + cardName(c.gpu.name),
+                    )
+                    .join('　+　')}
+                </span>
+                {selected.length > participating.length && (
+                  <span>
+                    仅 {tasks} 份任务，另有 {selected.length - participating.length} 张待命
+                  </span>
+                )}
+                <button type="button" className="plain accent end" onClick={() => open('devices')}>
+                  调整显卡
+                </button>
+              </div>
+            )}
+            {!job && hardware && (staleCards || !selected.length) && (
               <div className="warning">
                 <CircleAlert size={16} />
-                {hardware.error || '当前选择的显卡不可用。'}
+                {staleCards
+                  ? '部分已选显卡不可用。'
+                  : picker.parallel
+                    ? '请勾选至少一张可用显卡。'
+                    : hardware.error || '当前选择的显卡不可用。'}
+                {staleCards && (
+                  <button type="button" className="plain" onClick={() => picker.replace(selected)}>
+                    移除失效选择
+                  </button>
+                )}
                 <button type="button" className="plain" onClick={() => go('devices')}>
                   管理计算资源 <ArrowRight size={14} />
                 </button>
@@ -754,12 +848,11 @@ function Studio({ initial }: { initial: Bootstrap }) {
             <DevicePage
               local={hardware}
               nodes={info.nodes}
-              selected={selected}
-              choose={choose}
+              picker={picker}
               refresh={() => getCards(true)}
               busy={refreshing}
               probes={probes}
-              setProbes={setProbes}
+              updateProbes={updateProbes}
               save={refreshNodes}
               edit={(n) => {
                 editNode(n)
@@ -867,30 +960,7 @@ function Studio({ initial }: { initial: Bootstrap }) {
         </Modal>
       )}
       {modal === 'devices' && (
-        <Modal title="选择计算设备" icon={Gpu} close={close}>
-          <div className="modal-body">
-            <div className="operator-list">
-              {choices.map((c) => (
-                <button key={keyOf(c)} type="button" onClick={() => choose(c)}>
-                  {c.node ? <Server /> : <Monitor />}
-                  <div>
-                    <b>{c.gpu.name}</b>
-                    <span>
-                      {c.node?.name || '本机'} · GPU {c.gpu.index} ·{' '}
-                      {c.gpu.total ? (c.gpu.total / 1024).toFixed(2) + ' GiB' : '显存未知'}
-                    </span>
-                  </div>
-                  {selected && keyOf(c) === keyOf(selected) && <Check size={18} className="accent" />}
-                </button>
-              ))}
-              {!choices.length && <p>{hardware?.error || '暂无可用设备，请检测显卡。'}</p>}
-            </div>
-            <button type="button" className="plain accent" onClick={() => go('devices')}>
-              管理本机或远程显卡
-              <ArrowRight size={16} />
-            </button>
-          </div>
-        </Modal>
+        <GpuPicker picker={picker} error={hardware?.error} close={close} manage={() => go('devices')} />
       )}
       {modal === 'pick' && (
         <Modal title="切换策略" close={close} icon={Layers3}>
@@ -925,28 +995,18 @@ function Studio({ initial }: { initial: Bootstrap }) {
                 <li key={rangeText(r)}>{rangeText(r)}</li>
               ))}
             </ul>
-            <p>{selected?.gpu.name || '没有可用的 GPU'}</p>
-            {selected?.node && (
-              <>
-                <code className="param-summary">
-                  SSH · {selected.node.host} · 端口 {selected.node.port}
-                </code>
-                <div className="warning">
-                  {usePackage ? (
-                    <div className="package-confirm">
-                      <p>
-                        在远端 <code>~/.cache/sandevistan/studio</code> 校验运行包，缺失或损坏时自动创建。
-                      </p>
-                      <p>
-                        本机 GPU 准备「{source?.name}」数据，向远端发送所需行情、因子数据和编译后的计算程序。
-                        工作台只在远端缓存运行包。
-                      </p>
-                    </div>
-                  ) : (
-                    '向远端发送策略代码和配置，使用远端同名数据集计算。'
-                  )}
-                </div>
-              </>
+            <RunTargets
+              cards={participating}
+              tasks={tasks}
+              source={source?.name}
+              options={transferOptions}
+              change={setTransferOptions}
+            />
+            {selected.length > participating.length && (
+              <p>
+                仅有 {tasks} 份独立任务。其余 {selected.length - participating.length}{' '}
+                张显卡待命，不会收到任务或数据。
+              </p>
             )}
             {disabled && <p className="error-text">{disabled}</p>}
           </div>

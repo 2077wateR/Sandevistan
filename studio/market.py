@@ -144,6 +144,27 @@ def demo(device):
     }
 
 
+def csv_fields(reader):
+    headers = reader.fieldnames or []
+    if not {"date", "code", "close"} <= set(headers) or len(set(headers)) != len(headers):
+        raise ValueError("CSV 表头至少需要 date,code,close，且字段不能重名")
+    return [k for k in BASE if k in headers]
+
+
+def csv_observation(row, keys, line):
+    try:
+        day = date.fromisoformat(row["date"].strip()).isoformat()
+        code = row["code"].strip()
+        if not code or len(code) > 48 or None in row:
+            raise ValueError
+        values = {k: float(row[k]) for k in keys}
+        if any(not (0 <= v <= 1e18) for v in values.values()) or values["close"] <= 0:
+            raise ValueError
+    except (AttributeError, TypeError, ValueError, KeyError):
+        raise ValueError(f"CSV 第 {line} 行字段、数值无效或日期与代码重复") from None
+    return day, code, values
+
+
 def import_csv(payload, name, *, instruments=None):
     """Keep the original observations separate from the aligned float32 panel."""
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= 48:
@@ -158,22 +179,12 @@ def import_csv(payload, name, *, instruments=None):
         reader = csv.DictReader(io.StringIO(payload.decode("utf-8-sig"), newline=""), strict=True)
     except UnicodeError as exc:
         raise ValueError("请使用 UTF-8 编码的 CSV 文件") from exc
-    headers = reader.fieldnames or []
-    if not {"date", "code", "close"} <= set(headers) or len(set(headers)) != len(headers):
-        raise ValueError("CSV 表头至少需要 date,code,close，且字段不能重名")
-    keys = [k for k in BASE if k in headers]
+    keys = csv_fields(reader)
     rows = {}
     for line, row in enumerate(reader, 2):
-        try:
-            day = date.fromisoformat(row["date"].strip()).isoformat()
-            code = row["code"].strip()
-            if not code or len(code) > 48 or (day, code) in rows or None in row:
-                raise ValueError
-            values = {k: float(row[k]) for k in keys}
-            if any(not (0 <= v <= 1e18) for v in values.values()) or values["close"] <= 0:
-                raise ValueError
-        except (AttributeError, TypeError, ValueError, KeyError):
-            raise ValueError(f"CSV 第 {line} 行字段、数值无效或日期与代码重复") from None
+        day, code, values = csv_observation(row, keys, line)
+        if (day, code) in rows:
+            raise ValueError(f"CSV 第 {line} 行字段、数值无效或日期与代码重复")
         if line > 200001:
             raise ValueError("CSV 最多支持 20 万行")
         rows[day, code] = values
@@ -203,16 +214,28 @@ def import_csv(payload, name, *, instruments=None):
         bars.sort()
         details = instruments[code] if instruments else {}
         items.append({**details, "code": code, "bars": bars})
+    return store_csv(meta, dates, panels, items)
+
+
+def store_csv(meta, dates, panels, items):
+    """Publish validated panels and stream one instrument at a time to the browser cache."""
+    key = meta["id"]
+    base = csv_path(key)
     folder = STATE / "datasets"
     folder.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=folder) as staging:
         temp = Path(staging) / key
         np.savez_compressed(temp.with_suffix(".npz"), dates=dates, **panels)
         with gzip.open(temp.with_suffix(".bars"), "wt", encoding="utf-8", compresslevel=3) as output:
-            json.dump(items, output, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            output.write("[")
+            for index, item in enumerate(items):
+                if index:
+                    output.write(",")
+                output.write(json.dumps(item, ensure_ascii=False, separators=(",", ":"), allow_nan=False))
+            output.write("]")
         temp.with_suffix(".json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
         for suffix in (".npz", ".bars", ".json"):
-            temp.with_suffix(suffix).replace((folder / key).with_suffix(suffix))
+            temp.with_suffix(suffix).replace(base.with_suffix(suffix))
     return meta
 
 

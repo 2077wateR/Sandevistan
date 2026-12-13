@@ -76,6 +76,8 @@ def post(path, obj):
         node = devices.profile(obj.get("id"))
         if obj.get("confirmHost") != node["host"] or obj.get("confirmPort") != node["port"]:
             raise ValueError("请确认要检测的远程节点")
+        if devices.auto_prepare(node):
+            devices.check_platform(node, obj)
         return devices.probe(node)
     if path == "/api/jobs":
         return SCHEDULER.submit(obj)
