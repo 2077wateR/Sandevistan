@@ -25,11 +25,59 @@
 
 <br />
 
-**[▶ 48 秒宣传片预览](https://github.com/2077wateR/Sandevistan/blob/media/README.md)** · [下载有声版 MP4（1080p60，46 MB）](https://github.com/2077wateR/Sandevistan/raw/refs/heads/media/Sandevistan.mp4)
-
-**[义体特性](#why)** &nbsp;·&nbsp; **[系统架构](#architecture)** &nbsp;·&nbsp; **[安装](#install)** &nbsp;·&nbsp; **[自有数据上手](#quickstart)** &nbsp;·&nbsp; **[API 与默认参数](#api-reference)** &nbsp;·&nbsp; **[反馈与优化](#community)** &nbsp;·&nbsp; **[双卡实测数据](#benchmarks)**
+**[宣传片](#trailer)** &nbsp;·&nbsp; **[工作台](#studio)** &nbsp;·&nbsp; **[特性](#why)** &nbsp;·&nbsp; **[架构](#architecture)** &nbsp;·&nbsp; **[安装](#install)** &nbsp;·&nbsp; **[快速上手](#quickstart)** &nbsp;·&nbsp; **[API](#api-reference)** &nbsp;·&nbsp; **[实测数据](#benchmarks)** &nbsp;·&nbsp; **[反馈](#community)**
 
 </div>
+
+<a id="trailer"></a>
+
+https://github.com/user-attachments/assets/db204672-33ae-4ddd-afaf-be81d5ebc6ab
+
+<div align="center">
+
+**48 秒宣传片** · 点击扬声器开启声音 · [下载原片（1080p60，46 MB）](https://github.com/2077wateR/Sandevistan/raw/refs/heads/media/Sandevistan.mp4) · [静音预览与测试说明](https://github.com/2077wateR/Sandevistan/blob/media/README.md)
+
+</div>
+
+<a id="studio"></a>
+## Sandevistan Studio · 策略工作台
+
+在本机浏览器里编写因子、选择 GPU、运行回测，再用同一组参数比较不同年份。以下截图来自 `main` 开发版，使用内置「模拟市场」的 160 个标的。
+
+[从源码启动](#install) · [工作台指南](./studio/README.md) · [Windows 和 Linux 预览版安装包](https://github.com/2077wateR/Sandevistan/releases/tag/v1.7.0-preview.1) · [多卡并行设置](./studio/README.md#本机和远程显卡一起回测)
+
+### 运行参数网格
+
+选择「量价反转策略」，保留默认的 12 组参数。在「设置时段」里选定 2024-01-02 至 2025-12-31，点击「按年添加 → 应用区间」，再点「运行回测」。工作台会分别计算完整区间、2024 年和 2025 年，共 **36 次回测**。
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/workbench-mobile-dark.png">
+  <source media="(max-width: 600px) and (prefers-color-scheme: light)" srcset="./assets/studio/workbench-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/workbench-dark.png">
+  <img src="./assets/studio/workbench-light.png" alt="量价反转策略的因子编辑器、12 组参数和 2024 年的策略收益与等权基准曲线" width="100%">
+</picture>
+
+### 用热图选参数
+
+在「参数热图」中选择 2024 年，固定 `weight = 0.4`，比较不同 `window` 和 `period` 下的夏普比率。点左上角的 `#02`，上方曲线就会切换到这组参数。
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/heatmap-mobile-dark.png">
+  <source media="(max-width: 600px) and (prefers-color-scheme: light)" srcset="./assets/studio/heatmap-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/heatmap-dark.png">
+  <img src="./assets/studio/heatmap-light.png" alt="2024 年夏普比率热图，选中的 #02 组合使用 3 日反转窗口、10 日均量和 0.4 的权重" width="100%">
+</picture>
+
+### 对比不同年份
+
+打开「时段对比」，保持 `#02` 不变。这次模拟中，同一组参数在 2024 年的累计收益为 **+6.69%**，在 2025 年为 **−13.55%**。各时段独立建仓和结算，点击「导出 CSV」可保存全部 36 行结果。
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/periods-mobile-dark.png">
+  <source media="(max-width: 600px) and (prefers-color-scheme: light)" srcset="./assets/studio/periods-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/periods-dark.png">
+  <img src="./assets/studio/periods-light.png" alt="时段对比表列出 #02 在完整区间和两个年度的收益、夏普比率、最大回撤和胜率" width="100%">
+</picture>
 
 <p align="center">
   <picture>
@@ -120,6 +168,8 @@ pip install -e ".[io]"
 # 如需多卡 Ray 分布式扩展
 pip install -e ".[io,cluster]"
 ```
+
+在 Linux 上从源码启动 Studio 还需 Node.js 24 和 npm。在仓库根目录执行 `./studio/start.sh`，然后打开[本机工作台](http://127.0.0.1:8796/)。
 
 <p align="center">
   <picture>

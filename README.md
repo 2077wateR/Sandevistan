@@ -25,11 +25,59 @@
 
 <br />
 
-**[▶ 48-second trailer preview](https://github.com/2077wateR/Sandevistan/blob/media/README.md)** · [Download the film with sound (MP4, 1080p60, 46 MB)](https://github.com/2077wateR/Sandevistan/raw/refs/heads/media/Sandevistan.mp4)
-
-**[Cyberware](#why)** &nbsp;·&nbsp; **[Architecture](#architecture)** &nbsp;·&nbsp; **[Install](#install)** &nbsp;·&nbsp; **[Your Data](#quickstart)** &nbsp;·&nbsp; **[API & Defaults](#api-reference)** &nbsp;·&nbsp; **[Feedback](#community)** &nbsp;·&nbsp; **[Telemetry](#benchmarks)**
+**[Trailer](#trailer)** &nbsp;·&nbsp; **[Studio](#studio)** &nbsp;·&nbsp; **[Features](#why)** &nbsp;·&nbsp; **[Architecture](#architecture)** &nbsp;·&nbsp; **[Install](#install)** &nbsp;·&nbsp; **[Quick start](#quickstart)** &nbsp;·&nbsp; **[API](#api-reference)** &nbsp;·&nbsp; **[Benchmarks](#benchmarks)** &nbsp;·&nbsp; **[Feedback](#community)**
 
 </div>
+
+<a id="trailer"></a>
+
+https://github.com/user-attachments/assets/db204672-33ae-4ddd-afaf-be81d5ebc6ab
+
+<div align="center">
+
+**48-second trailer** · Unmute for sound · [Download MP4 (1080p60, 46 MB)](https://github.com/2077wateR/Sandevistan/raw/refs/heads/media/Sandevistan.mp4) · [Silent preview and benchmark notes](https://github.com/2077wateR/Sandevistan/blob/media/README.md)
+
+</div>
+
+<a id="studio"></a>
+## Sandevistan Studio
+
+Write a factor, choose a GPU and compare backtests in your local browser. These screenshots show the development build on `main` using the built-in simulated market of 160 assets. The interface is in Chinese.
+
+[Run from source](#install) · [Studio guide (中文)](./studio/README.md) · [Windows and Linux preview installers](https://github.com/2077wateR/Sandevistan/releases/tag/v1.7.0-preview.1) · [Multi-GPU setup](./studio/README.md#本机和远程显卡一起回测)
+
+### Run a parameter grid
+
+Choose the price–volume reversal template (量价反转策略) and keep its 12 parameter sets. Open **设置时段**, set the range to 2024-01-02 through 2025-12-31 and select **按年添加 → 应用区间**. Click **运行回测** to test the full period and each year separately, for **36 backtests**.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/workbench-mobile-dark.png">
+  <source media="(max-width: 600px) and (prefers-color-scheme: light)" srcset="./assets/studio/workbench-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/workbench-dark.png">
+  <img src="./assets/studio/workbench-light.png" alt="Studio factor editor, 12 parameter sets and the 2024 strategy return plotted against the equal-weight benchmark" width="100%">
+</picture>
+
+### Explore the heatmap
+
+Under **参数热图**, select 2024 and fix `weight = 0.4` to compare Sharpe ratios across `window` and `period`. Click `#02` in the top-left cell to see its return curve above.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/heatmap-mobile-dark.png">
+  <source media="(max-width: 600px) and (prefers-color-scheme: light)" srcset="./assets/studio/heatmap-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/heatmap-dark.png">
+  <img src="./assets/studio/heatmap-light.png" alt="Sharpe ratios for 2024 with set #02 selected, a 3-day reversal window, a 10-day volume average and a weight of 0.4" width="100%">
+</picture>
+
+### Compare periods
+
+Open **时段对比** and keep `#02` selected. In this simulation the same parameters returned **+6.69%** in 2024 and **−13.55%** in 2025. Each period starts with fresh positions. Click **导出 CSV** to export all 36 rows.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/periods-mobile-dark.png">
+  <source media="(max-width: 600px) and (prefers-color-scheme: light)" srcset="./assets/studio/periods-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/periods-dark.png">
+  <img src="./assets/studio/periods-light.png" alt="Full-period and annual returns, Sharpe ratios, maximum drawdowns and win rates for parameter set #02" width="100%">
+</picture>
 
 <p align="center">
   <picture>
@@ -120,6 +168,8 @@ pip install -e ".[io]"
 # With Ray multi-GPU distribution
 pip install -e ".[io,cluster]"
 ```
+
+To start Studio on Linux, install Node.js 24 and npm, run `./studio/start.sh` from the repository root and open [the local workspace](http://127.0.0.1:8796/).
 
 <p align="center">
   <picture>

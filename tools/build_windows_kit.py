@@ -122,7 +122,7 @@ def build(args):
         # local virtual environments and unrelated working-tree files.
         for pattern in (
             "pyproject.toml", "LICENSE", "README.md", "README_ZH.md", "install-windows.cmd",
-            "assets/*.svg", "docs/assets/*.svg", "docs/windows.md", "docs/api.md",
+            "assets/*.svg", "assets/studio/*.png", "docs/assets/*.svg", "docs/windows.md", "docs/api.md",
             "docs/architecture.md", "docs/benchmarks.md", "docs/remote-grid.md", "docs/compatibility.md",
             "sandevistan/*.py", "sandevistan/_cuda_worker.c", "sandevistan/_cuda_cache.h",
             "sandevistan/_cuda_cache_windows.h",

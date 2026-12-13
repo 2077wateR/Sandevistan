@@ -1,5 +1,6 @@
 include README.md README_ZH.md LICENSE
 include assets/*.svg
+include assets/studio/*.png
 include docs/api.md docs/architecture.md docs/benchmarks.md
 include docs/compatibility.md docs/remote-grid.md docs/windows.md
 include install-windows.cmd
