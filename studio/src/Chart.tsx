@@ -17,6 +17,7 @@ import {
 } from './model.ts'
 import { Empty, IconButton, Info, Segmented, SelectField } from './ui.tsx'
 import { PeriodSwitch } from './PeriodSwitch.tsx'
+import { Progress } from './prism/shared/arc/free/progress/progress'
 
 const tips: Partial<Record<Field, string>> = {
   total: '区间内每日扣费收益复合增长后的总收益率。',
@@ -463,6 +464,23 @@ export function Performance({
             {job.name} · {job.message}
           </span>
         </div>
+      )}
+      {job?.devices && (
+        <ul className="gpu-progress arc-ui studio-control" aria-label="各显卡进度">
+          {job.devices.map((d, i) => (
+            <li key={i}>
+              <Progress
+                label={(d.node || '本机') + ' · GPU ' + d.ordinal}
+                value={d.done}
+                max={d.total}
+                showValue
+              />
+              <small>
+                {d.done} / {d.total} 次 · {d.message}
+              </small>
+            </li>
+          ))}
+        </ul>
       )}
       {run && row ? (
         <>

@@ -91,7 +91,9 @@ From your local CSV / Parquet market files, through lazy expression compilation 
 
 - **Hardware**: CUDA-capable NVIDIA GPU (verified on RTX 4060 Laptop 8 GB, RTX 3090 24 GB, and A100-SXM4-40GB)
 - **Linux x86-64** · Python ≥ 3.10 · NumPy ≥ 1.24 · `torch>=2.8,<2.16` · `triton>=3.4,<3.10`
-- **[Native Windows x64 preview](./docs/windows.md#english)** · Python 3.12, PyTorch 2.11.0+cu128 and `triton-windows==3.6.0.post26` are recommended. WSL is optional. An RTX 2080 Ti on Windows 10 passed the installer checks and Studio backtests and ran as both controller and worker with a Linux GPU. SM 7.5 support is experimental. Two GPUs in the same Windows machine still need testing.
+- **[Native Windows x64 preview](./docs/windows.md#english)** · Python 3.12, PyTorch 2.11.0+cu128 and `triton-windows==3.6.0.post26` are recommended. WSL is optional. An RTX 2080 Ti on Windows 10 passed the installer checks and Studio backtests and ran as both controller and worker with a Linux GPU. SM 7.5 support is experimental. Two RTX 2080 Ti cards on one Windows host matched the single-GPU reference for all 52 combinations across seven workloads in both device orders.
+
+Download the [Linux or Windows installer](https://github.com/2077wateR/Sandevistan/releases/tag/v1.7.0-preview.1) and follow the [setup guide](./INSTALL.md). The Linux kit uses `./install-linux.sh` and `./studio/start.sh`. Both kits include a prebuilt Studio with multi-GPU selection.
 
 In PowerShell, run the installer from the repository root. It checks GPU 0. The second command starts [Studio](./studio/README.md) at [localhost](http://127.0.0.1:8796/). A source checkout needs Node.js 24 and npm for the first Studio build. If you built the offline kit, run `.\install-offline.cmd` for the first step.
 

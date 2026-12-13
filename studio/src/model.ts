@@ -56,6 +56,13 @@ export const autoPrepare = (node: NodeConfig) =>
   node.autoPrepare ?? (!node.root || node.root === '/opt/Sandevistan')
 export type Devices = { cards: GPU[]; cuda: string | null; error: string | null }
 export type Choice = { gpu: GPU; node?: NodeConfig }
+export type DeviceWork = {
+  node: string | null
+  ordinal: number
+  done: number
+  total: number
+}
+export type DeviceResult = DeviceWork & { device: string; seconds: number; packageReused?: boolean }
 export type Job = {
   id: string
   name: string
@@ -63,6 +70,7 @@ export type Job = {
   total: number
   message: string
   state: 'running' | 'cancelled' | 'done' | 'error'
+  devices?: (DeviceWork & { message: string })[]
 }
 export type Metric = number | null
 export const metricLabels = {
@@ -103,6 +111,7 @@ type ReportBase = {
   source: Dataset
   node: string | null
   device: string
+  devices?: DeviceResult[]
 }
 export type Summary = ReportBase & { best: Metrics; params: Record<string, number>; count: number }
 export type PeriodResult = {
@@ -261,6 +270,41 @@ export const cardName = (name: string) =>
 export const idLabel = (id: number) => String(id + 1).padStart(2, '0')
 export const keyOf = (choice: Choice) =>
   [choice.node?.id || 'local', choice.gpu.uuid || choice.gpu.index].join(':')
+
+export const physicalKey = (choice: Choice) => choice.gpu.uuid?.toLowerCase() || keyOf(choice)
+
+export function distinctCards(cards: Choice[]) {
+  const seen = new Set<string>()
+  return cards.filter((c) => {
+    const id = physicalKey(c)
+    if (seen.has(id)) return false
+    seen.add(id)
+    return true
+  })
+}
+
+// The backend rotates leftover combinations across periods in selection order.
+export function taskShare(tasks: number, cards: number, index: number) {
+  if (!cards || index < 0 || index >= cards) return 0
+  return Math.floor(tasks / cards) + Number(index < tasks % cards)
+}
+
+export function jobPayload(config: Config, cards: Choice[]) {
+  if (!cards.length || distinctCards(cards).length !== cards.length) throw Error('请选择不同的可用显卡')
+  const devices = cards.map(({ node, gpu }) => ({
+    ordinal: gpu.index,
+    uuid: gpu.uuid,
+    ...(node
+      ? {
+          node: node.id,
+          confirmHost: node.host,
+          confirmPort: node.port,
+          ...(gpu.usePackage ? { confirmPackage: config.dataset } : {}),
+        }
+      : {}),
+  }))
+  return devices.length === 1 ? { config, ...devices[0] } : { config, devices }
+}
 export const paramsText = (p: Record<string, number>) =>
   Object.entries(p)
     .map(([k, v]) => k + ' = ' + v)
@@ -285,9 +329,10 @@ export function dataIssue(
   check: Check | null,
   remote: boolean,
   usePackage = false,
+  needsLocalData = !remote || usePackage,
 ) {
   if (remote && cfg.dataset.startsWith('csv-')) return '导入的 CSV 只保存在本机，请选择本机显卡或其他行情。'
-  if (remote && !usePackage) return ''
+  if (!needsLocalData) return ''
   if (!source) return '当前策略引用的数据集不可用，请重新导入或选择其他行情。'
   if (usePackage && source.count > 8192) return '轻量运行包最多支持 8192 个标的，请改用已有项目。'
   const dates = rangeIssue(cfg, source)

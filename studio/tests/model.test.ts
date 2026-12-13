@@ -8,6 +8,10 @@ import {
   metric,
   isStale,
   dataIssue,
+  distinctCards,
+  jobPayload,
+  taskShare,
+  type Choice,
   type Config,
   type Run,
 } from '../src/model.ts'
@@ -77,8 +81,47 @@ test('missing data, unavailable fields and imported data on remote are blocked i
   assert.match(dataIssue(cfg, data, result, true, true), /CSV/)
   const builtin = { ...cfg, dataset: 'demo' }
   assert.equal(dataIssue(builtin, undefined, result, true), '')
+  assert.match(dataIssue(builtin, undefined, result, true, false, true), /不可用/)
   assert.match(dataIssue(builtin, undefined, result, true, true), /不可用/)
   assert.match(dataIssue(builtin, data, result, true, true), /9 个交易日/)
   assert.match(dataIssue(builtin, { ...data, count: 8193 }, result, true, true), /8192/)
   assert.equal(dataIssue(cfg, { ...data, days: 20 }, result, false), '')
+})
+
+test('allocate whole combinations in selection order, leaving extra cards idle', () => {
+  const shares = (tasks: number, cards: number) =>
+    Array.from({ length: cards }, (_, index) => taskShare(tasks, cards, index))
+  assert.deepEqual(shares(24, 3), [8, 8, 8])
+  assert.deepEqual(shares(10, 4), [3, 3, 2, 2])
+  assert.deepEqual(shares(2, 3), [1, 1, 0])
+  assert.equal(taskShare(12, 0, -1), 0)
+})
+
+test('deduplicate GPU aliases and keep old single-target requests compatible', () => {
+  const local: Choice = { gpu: { name: 'GPU', index: 0, uuid: 'Abc', available: true, capability: '8.0' } }
+  const alias: Choice = {
+    gpu: { ...local.gpu, uuid: 'abc' },
+    node: {
+      id: 'lab',
+      name: 'Lab',
+      host: 'lab.invalid',
+      port: 22,
+      root: '',
+      auth: 'key',
+      hasPassword: false,
+    },
+  }
+  const second = { gpu: { ...local.gpu, index: 1, uuid: 'def' } }
+  const cfg = { dataset: 'demo' } as Config
+  assert.deepEqual(distinctCards([local, second, alias]), [local, second])
+  assert.deepEqual(distinctCards([alias, local, second]), [alias, second])
+  assert.throws(() => jobPayload(cfg, [local, alias]))
+  assert.deepEqual(jobPayload(cfg, [local]), { config: cfg, ordinal: 0, uuid: 'Abc' })
+  assert.deepEqual(jobPayload(cfg, [second, local]), {
+    config: cfg,
+    devices: [
+      { ordinal: 1, uuid: 'def' },
+      { ordinal: 0, uuid: 'Abc' },
+    ],
+  })
 })

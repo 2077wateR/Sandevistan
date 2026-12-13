@@ -66,8 +66,8 @@ def session(package):
         with connect(target, cached_command=launch) as worker:
             if worker.device_uuid() != package["uuid"].lower():
                 raise ValueError("远端显卡顺序已变化，请重新检测并选择显卡")
-            if worker.sm < 80:
-                raise ValueError("远端 Linux 显卡需要计算能力 8.0 及以上")
+            if worker.sm < 75:
+                raise ValueError("远端轻量运行包需要计算能力 7.5 及以上")
             yield worker
     except (OSError, RuntimeError) as exc:
         # Never reflect arbitrary SSH stderr or authentication prompts to the UI.

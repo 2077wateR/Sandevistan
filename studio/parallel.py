@@ -1,0 +1,147 @@
+"""Split whole backtests across GPUs and restore their original grid order."""
+
+import hashlib
+import json
+import math
+from itertools import pairwise
+
+import numpy as np
+
+from .market import requested_ranges
+
+
+def partition(width, periods, rank, size):
+    """Contiguous slices per period. Rotate the extra rows to balance small grids."""
+    if not (type(rank) is int and type(size) is int and 0 <= rank < size <= width * periods):
+        raise ValueError("显卡数量或任务分配无效")
+    share, spare = divmod(width, size)
+    ranges = []
+    for i in range(periods):
+        slot = (rank - i * spare) % size
+        start = slot * share + min(slot, spare)
+        ranges.append(range(start, start + share + int(slot < spare)))
+    return ranges
+
+
+def fingerprint(market):
+    """Match actual inputs, including warmup, across independent installations."""
+    h = hashlib.sha256()
+    calendar = [market["offset"], market["baseDate"], market["dates"]]
+    h.update(json.dumps(calendar, separators=(",", ":")).encode())
+    for name, array in sorted({**market["panels"], "nextClose": market["nextClose"]}.items()):
+        if not isinstance(array, np.ndarray):
+            array = array.detach().cpu().numpy()
+        array = np.ascontiguousarray(array)
+        h.update(f"{name}:{array.dtype}:{array.shape}:".encode())
+        h.update(memoryview(array).cast("B"))
+    return h.hexdigest()
+
+
+def _check_part(part, ids, combos, window):
+    rows = part["rows"]
+    if len(rows) != len(ids) or any(
+        type(row["id"]) is not int or row["id"] != i or row["params"] != combos[i]
+        for row, i in zip(rows, ids)
+    ):
+        raise ValueError("返回的参数组合与分配不一致，请核对各节点的工作台版本")
+    dates = part["dates"]
+    required = {"gain", "draw", "daily", "ic", "rankIc", "turnover"}
+    period_keys = {day[:n] for day in dates for n in (4, 7)}
+    if not (
+        len(dates) >= 2
+        and window["start"] <= part["baseDate"] < dates[0]
+        and dates[-1] <= window["end"]
+        and all(a < b for a, b in pairwise(dates))
+        and set(part["benchmark"]) == {"gain", "draw", "daily"}
+        and all(len(series) == len(dates) for series in part["benchmark"].values())
+        and all(
+            set(row["curves"]) == required
+            and "sharpe" in row["metrics"]
+            and set(row["periods"]) == period_keys
+            for row in rows
+        )
+        and all(len(series) == len(dates) for row in rows for series in row["curves"].values())
+    ):
+        raise ValueError("显卡返回的日期或逐日结果不完整")
+
+
+def merge(results, cfg, combos, targets, seconds):
+    """Only publish when every GPU returned its exact, non-overlapping assignment."""
+    windows = requested_ranges(cfg)
+    size = len(targets)
+    merged = [None] * len(windows)
+    stats = []
+    if not size or len(results) != size:
+        raise ValueError("部分显卡未返回结果")
+    source, inputs = None, None
+    for rank, (result, (node, request)) in enumerate(zip(results, targets)):
+        expected = partition(len(combos), len(windows), rank, size)
+        if result.get("shard") != [rank, size] or result.get("config") != cfg:
+            raise ValueError("未收到匹配的多卡结果，使用已有项目时请更新远端 Studio")
+        if not (
+            isinstance(result.get("device"), str)
+            and result["device"]
+            and type(result.get("seconds")) in (int, float)
+            and math.isfinite(result["seconds"])
+            and result["seconds"] >= 0
+        ):
+            raise ValueError("显卡返回的设备信息或用时无效")
+        if len(result.get("parts", [])) != len(windows):
+            raise ValueError("显卡返回的时段数量与请求不匹配")
+        if not rank:
+            source, inputs = result["source"], result.get("inputs")
+        if (
+            not isinstance(inputs, list)
+            or len(inputs) != len(windows)
+            or not all(isinstance(h, str) and len(h) == 64 for h in inputs)
+            or result.get("inputs") != inputs
+            or result["source"]["id"] != cfg["dataset"]
+            or result["source"]["count"] != source["count"]
+        ):
+            raise ValueError("各显卡使用的行情不一致，请同步数据集或改用自动准备运行包")
+        for j, (part, ids) in enumerate(zip(result["parts"], expected)):
+            if not ids:
+                if part is not None:
+                    raise ValueError("显卡返回了未分配的时段")
+                continue
+            if not part:
+                raise ValueError("显卡未返回分配的时段")
+            _check_part(part, ids, combos, windows[j])
+            if merged[j] is None:
+                merged[j] = {k: part[k] for k in ("baseDate", "dates", "benchmark")}
+                merged[j]["rows"] = []
+            elif (
+                part["baseDate"] != merged[j]["baseDate"]
+                or part["dates"] != merged[j]["dates"]
+                or any(
+                    not math.isclose(a, b, rel_tol=1e-5, abs_tol=1e-7)
+                    for key, series in part["benchmark"].items()
+                    for a, b in zip(series, merged[j]["benchmark"][key])
+                )
+            ):
+                raise ValueError(f"时段 {j + 1} 的交易日或基准不一致，无法合并")
+            merged[j]["rows"].extend(part["rows"])
+        count = sum(map(len, expected))
+        stats.append(
+            {
+                "node": node["name"] if node else None,
+                "ordinal": request.get("package", request)["ordinal"],
+                "device": result["device"],
+                "seconds": result["seconds"],
+                "done": count,
+                "total": count,
+                **({"packageReused": result["packageReused"]} if "packageReused" in result else {}),
+            }
+        )
+    for part in merged:
+        part["rows"].sort(key=lambda row: row["id"])
+    return {
+        "config": cfg,
+        "source": source,
+        "seconds": round(seconds, 3),
+        "device": f"{size} 卡并行",
+        "ordinal": -1,
+        "devices": stats,
+        **merged[0],
+        **({"extraResults": [w | r for w, r in zip(windows[1:], merged[1:])]} if len(windows) > 1 else {}),
+    }

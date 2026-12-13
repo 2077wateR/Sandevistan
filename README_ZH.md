@@ -91,7 +91,9 @@
 
 - **硬件规格**：支持 CUDA 的 NVIDIA GPU（已在消费级 RTX 4060 8 GB、RTX 3090 24 GB 与数据中心 A100-SXM4-40GB 实测）
 - **Linux x86-64**　Python ≥ 3.10 · NumPy ≥ 1.24 · `torch>=2.8,<2.16` · `triton>=3.4,<3.10`
-- **[原生 Windows x64 预览版](./docs/windows.md)**　推荐 Python 3.12、PyTorch 2.11.0+cu128 和 `triton-windows==3.6.0.post26`。无需 WSL。Windows 10 上的 RTX 2080 Ti 已通过安装自检、Studio 回测及与 Linux 双向协作的 GPU 测试。SM 7.5 属于实验支持，单台 Windows 机器的双卡仍待验收。
+- **[原生 Windows x64 预览版](./docs/windows.md)**　推荐 Python 3.12、PyTorch 2.11.0+cu128 和 `triton-windows==3.6.0.post26`。无需 WSL。Windows 10 上的 RTX 2080 Ti 已通过安装自检、Studio 回测及与 Linux 双向协作的 GPU 测试。SM 7.5 属于实验支持，同机两张 RTX 2080 Ti 按两种顺序运行 7 类算例，每个顺序均有 52 组参数与单卡结果完全一致。
+
+从 [GitHub Releases](https://github.com/2077wateR/Sandevistan/releases/tag/v1.7.0-preview.1) 下载对应系统的在线安装包，参阅[安装步骤](./INSTALL.md)。Linux 包解压后执行 `./install-linux.sh` 和 `./studio/start.sh`。两个包都内置 Studio，支持在「计算资源」中选择「多卡并行」。
 
 在项目根目录打开 PowerShell。第一行会安装依赖并检查第 0 号显卡。第二行启动 [Studio 工作台](./studio/README.md)，随后即可打开[本机页面](http://127.0.0.1:8796/)。从源码首次启动 Studio 需安装 Node.js 24 和 npm。使用自行构建的离线包时，第一行改用 `.\install-offline.cmd`。
 

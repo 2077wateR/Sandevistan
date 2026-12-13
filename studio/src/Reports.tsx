@@ -28,6 +28,7 @@ import {
 import {
   type Row,
   type Run,
+  cardName,
   type Field,
   type Metric,
   type Tab,
@@ -551,6 +552,20 @@ export function Reports({
             <Check size={13} /> {run.source.name} · {run.source.count.toLocaleString()} 个标的 ·{' '}
             {run.baseDate} 至 {run.dates.at(-1)} · {run.node || '本机'} · {run.device}
           </div>
+        )}
+        {run?.devices && (
+          <ul className="gpu-results" aria-label="本次回测显卡分工">
+            {run.devices.map((d, i) => (
+              <li key={i}>
+                <span>
+                  {d.node || '本机'} · GPU {d.ordinal} · {cardName(d.device)}
+                </span>
+                <b>
+                  {d.total} 次 · {d.seconds.toFixed(2)} s
+                </b>
+              </li>
+            ))}
+          </ul>
         )}
       </section>
     </Tabs>

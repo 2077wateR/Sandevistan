@@ -6,9 +6,13 @@
 
 已在 Windows 10、Python 3.12.7 和 RTX 2080 Ti 上完成安装自检及 Studio 的 12 组参数、两个时段回测。用同一份 CSV 在 Windows 和 Linux 上计算多空与 Top K，37,776 个输出数值逐项相同。
 
-Windows RTX 2080 Ti 与 Linux RTX 4060 分别担任控制端。每个方向运行 52 组参数，覆盖 EMA、MACD、横截面排名、双精度幂运算、5718 列行情、在线 IC 和 Top K。两张卡各完成 52 组，与单卡对照的最大绝对差约为 2.84 × 10⁻¹⁴。跨机测试使用临时远程桌面共享目录传递原生协议数据。另在 Windows 回环地址验证了 OpenSSH 客户端、PowerShell 节点及 Studio 的 Windows 项目路径。正式部署使用 SSH，跨机 SSH 和同一台 Windows 上的物理双卡仍待验收。
+Windows RTX 2080 Ti 与 Linux RTX 4060 分别担任控制端。每个方向运行 52 组参数，覆盖 EMA、MACD、横截面排名、双精度幂运算、5718 列行情、在线 IC 和 Top K。两张卡各完成 52 组，与单卡对照的最大绝对差约为 2.84 × 10⁻¹⁴。跨机测试使用临时远程桌面共享目录传递原生协议数据。另在 Windows 回环地址验证了 OpenSSH 客户端、PowerShell 节点及 Studio 的 Windows 项目路径。正式部署使用 SSH。本轮本机双卡验收没有覆盖跨主机 SSH。
+
+在一台 Windows 10 x64 机器的两张 RTX 2080 Ti 上，分别以 GPU 0、GPU 1 为首卡，用单卡结果对照同机双卡。两种顺序的 7 类算例各有 52 组参数，每张卡都分到任务，最大绝对差均为 0。该结果针对本机直接调度路径。
 
 ## 从 Windows 压缩包开始
+
+[GitHub 预发布](https://github.com/2077wateR/Sandevistan/releases/tag/v1.7.0-preview.1) 提供 Windows 和 Linux 在线安装包。下文的离线包需按构建步骤另行制作。
 
 1. 准备 Windows x64、64 位 CPython 3.12、可运行 CUDA 12.8 版 PyTorch 的 NVIDIA 驱动，推荐计算能力至少 8.0 的 GPU。可用 `nvidia-smi` 检查驱动和显卡。如导入 DLL 失败，请检查 [Microsoft Visual C++ x64 运行库](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)。
 2. 将整个 ZIP 解压到当前账户可写的新目录，例如 `D:\Sandevistan`。避免过长的路径。保留原有 Linux 工作目录及虚拟环境，两个系统分别安装。
@@ -30,7 +34,7 @@ cd D:\SDV\Sandevistan-Windows-x64-offline
 .\studio\start.cmd
 ```
 
-仅需安装或暂时没有可用显卡时可执行 `.\install-windows.cmd --no-check`。本机的 GPU 计算依旧需要 NVIDIA CUDA。Studio 允许离线编辑策略，当前每个回测任务选择一张显卡。多卡参数网格使用下文 Python 接口。
+仅需安装或暂时没有可用显卡时可执行 `.\install-windows.cmd --no-check`。本机的 GPU 计算依旧需要 NVIDIA CUDA。Studio 允许离线编辑策略。运行回测前，在「计算资源」中切换到「多卡并行」，勾选显卡并在确认框检查分工。也可使用下文 Python 接口。
 
 ## 手动安装和排查
 
@@ -123,7 +127,7 @@ for worker in grid.worker_stats:
 
 Use a clean Windows x64 folder, 64-bit Python 3.12 and an NVIDIA driver compatible with CUDA 12.8 PyTorch. SM 8.0 or newer is recommended. The Windows preview allows experimental SM 7.5 execution outside Ray. From PowerShell run `.\install-windows.cmd` followed by `.\studio\start.cmd`, then open [Studio](http://127.0.0.1:8796/). The ZIP includes the built client. A source checkout needs Node.js 24 and npm to build Studio. WSL is optional. Windows and Linux require separate virtual environments.
 
-The offline ZIP supplies the runtime wheels for CPython 3.12 x64. Leave the `wheelhouse` directory in place and run `.\install-offline.cmd` followed by `.\studio\start.cmd`. Both installers validate EMA and IC against NumPy on GPU 0. Run `.\.venv\Scripts\python.exe -m sandevistan.check --devices 0 1` on a two-card machine. The example above uses two local GPUs directly. Add trusted [SSH workers](remote-grid.md) via `remote_gpu` if needed. With neither argument, the original Ray execution path remains available. A Windows 10 RTX 2080 Ti and Linux RTX 4060 ran as both controllers and workers, using a temporary RDP folder to exchange test batches. Cross-host SSH and two physical GPUs in one Windows host remain unverified. Use the same input files on both hosts for comparisons. The built-in simulated market can vary across GPUs.
+The offline ZIP supplies the runtime wheels for CPython 3.12 x64. Leave the `wheelhouse` directory in place and run `.\install-offline.cmd` followed by `.\studio\start.cmd`. Both installers validate EMA and IC against NumPy on GPU 0. Run `.\.venv\Scripts\python.exe -m sandevistan.check --devices 0 1` on a two-card machine. The example above uses two local GPUs directly. Add trusted [SSH workers](remote-grid.md) via `remote_gpu` if needed. With neither argument, the original Ray execution path remains available. A Windows 10 RTX 2080 Ti and Linux RTX 4060 ran as both controllers and workers, using a temporary RDP folder to exchange test batches. On a Windows 10 host with two RTX 2080 Ti cards, direct local scheduling matched each single-GPU reference in both device orders for 52 combinations across seven workloads. This test did not exercise cross-host SSH. Use the same input files on both hosts for comparisons. The built-in simulated market can vary across GPUs.
 
 Use `.\.venv\Scripts\python.exe .\tools\validate_nodes.py --devices 0 1` to compare seven synthetic workloads against the first GPU. Optionally add `--remote user@host --platform windows` for a trusted, key-authenticated Windows worker. The validator checks every result field and reports per-device counts. The four-combination test cases allow up to four GPUs per diagnostic run.
 

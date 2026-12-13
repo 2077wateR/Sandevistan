@@ -7,7 +7,7 @@ from collections import defaultdict
 from contextlib import ExitStack
 from datetime import date
 
-from . import remote_package
+from . import parallel, remote_package
 from .devices import supports_cuda
 from .formula import Formula, number
 from .market import MAX_RANGES, load_market, requested_ranges
@@ -64,10 +64,13 @@ def validate(cfg):
     return Formula(cfg.get("code"), cfg.get("axes"))
 
 
-def batches(formula):
+def batches(formula, assigned=None):
     """Group fixed rolling windows, then batch the remaining axes on device."""
     groups = defaultdict(list)
-    for i, params in enumerate(formula.combos):
+    if assigned is None:
+        assigned = range(len(formula.combos))
+    for i in assigned:
+        params = formula.combos[i]
         key = tuple((k, v) for k, v in params.items() if k in formula.static)
         groups[key].append(i)
     for key, group in groups.items():
@@ -150,9 +153,14 @@ def _rows(result, start, indices, formula, dates):
         }
 
 
-def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None):
+def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None, demo_ordinal=None):
     started = time.monotonic()
     formula = validate(cfg)
+    windows = requested_ranges(cfg)
+    count = len(formula.combos)
+    if shard is not None and (not isinstance(shard, list) or len(shard) != 2):
+        raise ValueError("显卡任务分配无效")
+    plan = parallel.partition(count, len(windows), *(shard or [0, 1]))
     if package and cfg["dataset"] not in {"daily", "demo"}:
         raise ValueError("导入的数据只允许在本机运行")
     import torch
@@ -165,9 +173,7 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None):
     import sandevistan as sdv
 
     with torch.no_grad(), torch.cuda.device(device), ExitStack() as stack:
-        windows = requested_ranges(cfg)
-        count = len(formula.combos)
-        total = count * len(windows)
+        total = sum(map(len, plan))
         progress(0, total, "正在对齐行情")
         portfolio = sdv.PortfolioConfig(
             mode=cfg["mode"],
@@ -178,12 +184,21 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None):
             rebalance_every=cfg["rebalance"],
         )
 
-        results = []
+        results, inputs = [], []
+        completed = 0
         worker = None
-        for i, market in enumerate(load_market(cfg, formula, device)):
+        # Generate the same seeded demo panels on one controller architecture.
+        # _panels transfers them to the selected execution device if necessary.
+        origin = torch.device("cuda", demo_ordinal) if cfg["dataset"] == "demo" and demo_ordinal is not None else device
+        for i, market in enumerate(load_market(cfg, formula, origin)):
+            if shard is not None:
+                inputs.append(parallel.fingerprint(market))
+            if not plan[i]:
+                results.append(None)
+                continue
             label = f"时段 {i + 1}/{len(windows)} · " if len(windows) > 1 else ""
 
-            def report(done, message, offset=i * count, prefix=label):
+            def report(done, message, offset=completed, prefix=label):
                 progress(offset + done, total, prefix + message)
 
             if package and worker is None:
@@ -194,25 +209,25 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None):
                 report(0, "已复用远端运行包" if worker.reused else "已创建远端运行包")
             else:
                 report(0, "正在编译并执行因子")
-            results.append(_evaluate_window(cfg, formula, market, device, portfolio, report, worker))
-        # Existing clients and history summaries use the main window at the top level.
-        return {
+            results.append(_evaluate_window(cfg, formula, market, device, portfolio, report, worker, plan[i]))
+            completed += len(plan[i])
+        result = {
             "config": cfg,
-            **results[0],
-            **(
-                {"extraResults": [w | r for w, r in zip(windows[1:], results[1:])]}
-                if len(windows) > 1
-                else {}
-            ),
             "source": market["dataset"],
             "seconds": round(time.monotonic() - started, 3),
             "device": worker.name if worker else torch.cuda.get_device_name(device),
             "ordinal": package["ordinal"] if worker else ordinal,
             **({"packageReused": worker.reused} if worker else {}),
         }
+        if shard is not None:
+            return dict(result, shard=shard, parts=results, inputs=inputs)
+        # Existing clients and history summaries use the main window at the top level.
+        if len(windows) > 1:
+            result["extraResults"] = [w | r for w, r in zip(windows[1:], results[1:])]
+        return result | results[0]
 
 
-def _evaluate_window(cfg, formula, market, device, portfolio, report, worker=None):
+def _evaluate_window(cfg, formula, market, device, portfolio, report, worker=None, assigned=None):
     """Keep GPU tensors scoped to one fresh portfolio, including its own warmup."""
     import torch
 
@@ -229,7 +244,7 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker=Non
         return getattr(sdv, op)(*args)
 
     rows = []
-    for fixed, indices, vectors in batches(formula):
+    for fixed, indices, vectors in batches(formula, assigned):
         args = fixed | {key: sdv.param(key) for key in vectors}
         expr = formula.build(inputs, args, call)
         if cfg["lag"]:

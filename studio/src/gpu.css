@@ -1,0 +1,222 @@
+/* Shared selection controls on the inventory and the workbench picker. */
+.gpu-mode-panel {
+  margin-block-end: var(--gap);
+  padding: 13px 20px;
+}
+.gpu-mode,
+.gpu-mode-info,
+.gpu-work-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px 16px;
+  flex-wrap: wrap;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+.gpu-mode-info {
+  flex: 1 1 230px;
+  gap: 3px 12px;
+}
+.gpu-mode-info strong,
+.gpu-work-summary strong {
+  color: var(--accent);
+  font-weight: 620;
+}
+.gpu-mode .segmented.prism-segmented-switch {
+  inline-size: min(100%, 206px);
+  flex-shrink: 0;
+}
+.gpu-mode .segmented.prism-segmented-switch label {
+  min-block-size: 32px;
+}
+.gpu-mode .segmented.prism-segmented-switch span {
+  font-size: 0.92rem;
+}
+.gpu-mode > .button {
+  margin-inline-start: auto;
+}
+.gpu-mode-panel .gpu-mode > span {
+  flex: 1 1 220px;
+}
+.gpu-picker .gpu-mode {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 12px;
+}
+.gpu-picker .gpu-mode-info,
+.gpu-picker .gpu-mode > span {
+  grid-column: 1 / -1;
+}
+.gpu-picker .gpu-mode > .button {
+  grid-area: 1 / 2;
+}
+.gpu-picker .modal-body > .row {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.gpu-check.arc-ui.studio-control {
+  --foreground: var(--body);
+  --background: transparent;
+  --control-glyph: var(--surface);
+  --focus-outline: var(--accent);
+  --text-sm: 0.92rem;
+  min-inline-size: 0;
+  margin-inline-start: auto;
+}
+.gpu-check[data-selected='true'].arc-ui.studio-control {
+  --foreground: var(--current);
+}
+.gpu-check label {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.gpu-check button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -3px;
+}
+.gpu-options {
+  display: grid;
+  gap: 8px;
+}
+.gpu-check.gpu-option.arc-ui {
+  margin: 0;
+  padding: 5px 12px 12px 5px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+}
+.gpu-check.gpu-option[data-selected='true'] {
+  background: var(--tint);
+  border-color: var(--accent-line);
+}
+.gpu-check.gpu-option > div > div {
+  flex: 1;
+}
+.gpu-check.gpu-option label {
+  font-size: 1rem;
+}
+.gpu-check.gpu-option label + span {
+  font-size: 0.87rem;
+}
+.gpu-work-summary {
+  margin-block: 0 var(--gap);
+  gap: 6px 12px;
+  padding: 9px 15px;
+  border: 1px solid var(--accent-line);
+  background: var(--tint);
+  border-radius: var(--radius);
+}
+.gpu-work-summary > svg,
+.gpu-targets li > span {
+  color: var(--accent);
+  flex: none;
+}
+.gpu-work-summary > span {
+  overflow-wrap: anywhere;
+}
+.gpu-targets,
+.gpu-progress,
+.gpu-results {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.modal-body .gpu-targets {
+  padding: 0 12px;
+  border: 1px solid var(--rule);
+  background: var(--subtle);
+  border-radius: var(--radius);
+}
+.gpu-targets li,
+.gpu-results li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding-block: 11px;
+  color: var(--body);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.gpu-targets li + li {
+  border-block-start: 1px solid var(--rule);
+}
+.gpu-targets code {
+  display: block;
+  margin-block-start: 3px;
+  font-size: 0.86rem;
+  color: var(--muted);
+}
+.gpu-progress.arc-ui.studio-control {
+  --background: transparent;
+  --surface-muted: var(--soft);
+  --border: var(--rule);
+  --text-sm: 0.85rem;
+  --text-muted: var(--muted);
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
+  gap: 12px 16px;
+  padding: 6px 20px 12px;
+  max-block-size: 230px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.gpu-progress small {
+  display: block;
+  margin-block-start: 5px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.gpu-results {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  gap: 6px 26px;
+  padding: 0 20px 12px;
+  font-size: 0.84rem;
+}
+.gpu-results li {
+  flex-wrap: wrap;
+  border-block-start: 1px solid var(--soft);
+  padding-block: 7px;
+}
+.gpu-results b {
+  font-weight: 500;
+  color: var(--accent);
+}
+@media (max-width: 600px) {
+  .gpu-mode-panel {
+    padding: 12px;
+  }
+  .gpu-mode-panel .gpu-mode {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 9px;
+  }
+  .gpu-mode-panel .gpu-mode > .button {
+    grid-area: 1 / 2;
+  }
+  .gpu-mode-panel .gpu-mode > span,
+  .gpu-mode-panel .gpu-mode-info {
+    grid-column: 1/-1;
+  }
+  .gpu-mode .segmented.prism-segmented-switch span {
+    font-size: 0.85rem;
+    padding-inline: 4px;
+    white-space: nowrap;
+  }
+  .gpu-mode .segmented.prism-segmented-switch label,
+  .gpu-mode > .button {
+    min-block-size: 40px;
+  }
+  .gpu-work-summary {
+    gap: 4px 10px;
+    padding: 8px 12px;
+  }
+  .gpu-work-summary > span {
+    order: 1;
+    flex-basis: 100%;
+  }
+  .gpu-progress.arc-ui.studio-control,
+  .gpu-results {
+    padding-inline: 13px;
+  }
+}

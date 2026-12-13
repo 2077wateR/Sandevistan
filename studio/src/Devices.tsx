@@ -29,19 +29,13 @@ import {
   message,
   cardName,
 } from './model.ts'
+import { GpuCheck, GpuMode, type Picker } from './GpuPicker.tsx'
 import { Modal, IconButton, Actions, Empty } from './ui.tsx'
 
 const ProbeNotice = lazy(() => import('./ProbeNotice.tsx'))
 
-function DeviceCard({
-  item,
-  selected,
-  choose,
-}: {
-  item: Choice
-  selected: boolean
-  choose: (g: Choice) => void
-}) {
+function DeviceCard({ item, picker }: { item: Choice; picker: Picker }) {
+  const selected = picker.selected.some((c) => keyOf(c) === keyOf(item))
   const g = item.gpu
   const usage = g.used != null && g.total ? g.used / g.total : null
   return (
@@ -88,21 +82,25 @@ function DeviceCard({
             </span>
           </>
         )}
-        <button
-          className={'button compact end' + (selected ? ' active' : '')}
-          type="button"
-          disabled={!g.available || selected}
-          onClick={() => choose(item)}
-        >
-          {selected ? (
-            <>
-              <Check size={15} />
-              已选用
-            </>
-          ) : (
-            '选择显卡'
-          )}
-        </button>
+        {picker.parallel ? (
+          <GpuCheck item={item} picker={picker} />
+        ) : (
+          <button
+            className={'button compact end' + (selected ? ' active' : '')}
+            type="button"
+            disabled={!g.available || selected}
+            onClick={() => picker.choose(item)}
+          >
+            {selected ? (
+              <>
+                <Check size={15} />
+                已选用
+              </>
+            ) : (
+              '选择显卡'
+            )}
+          </button>
+        )}
       </div>
     </article>
   )
@@ -111,30 +109,27 @@ function DeviceCard({
 export function DevicePage({
   local,
   nodes,
-  selected,
-  choose,
+  picker,
   refresh,
   busy,
   probes,
-  setProbes,
+  updateProbes,
   save,
   edit,
 }: {
   local: Devices | null
   nodes: NodeConfig[]
-  selected: Choice | undefined
-  choose: (choice: Choice) => void
+  picker: Picker
   refresh: () => void
   busy: boolean
   probes: Record<string, GPU[]>
-  setProbes: (map: Record<string, GPU[]>) => void
+  updateProbes: (id: string, cards: GPU[]) => void
   save: (nodes: NodeConfig[]) => void
   edit: (node?: NodeConfig) => void
 }) {
   const [confirm, setConfirm] = useState<{ node: NodeConfig; remove: boolean } | null>(null)
   const [probing, setProbing] = useState(false),
     [err, setErr] = useState('')
-  const isChosen = (item: Choice) => !!selected && keyOf(item) === keyOf(selected)
   const ask = (node: NodeConfig, remove = false) => {
     setErr('')
     setConfirm({ node, remove })
@@ -152,11 +147,11 @@ export function DevicePage({
           confirmHost: node.host,
           confirmPort: node.port,
         })
-        setProbes({ ...probes, [node.id]: cards })
+        updateProbes(node.id, cards)
       }
       setConfirm(null)
     } catch (e) {
-      if (!remove) setProbes({ ...probes, [node.id]: [] })
+      if (!remove) updateProbes(node.id, [])
       setErr(message(e))
     } finally {
       setProbing(false)
@@ -177,6 +172,9 @@ export function DevicePage({
           </button>
         </div>
       </div>
+      <div className="panel gpu-mode-panel">
+        <GpuMode picker={picker} />
+      </div>
       <section className="panel page-section">
         <div className="panel-head">
           <h2>
@@ -194,12 +192,7 @@ export function DevicePage({
         )}
         <div className="cards">
           {local?.cards.map((g) => (
-            <DeviceCard
-              key={g.uuid || g.index}
-              item={{ gpu: g }}
-              selected={isChosen({ gpu: g })}
-              choose={choose}
-            />
+            <DeviceCard key={g.uuid || g.index} item={{ gpu: g }} picker={picker} />
           ))}
         </div>
       </section>
@@ -261,12 +254,7 @@ export function DevicePage({
             {!!probes[node.id]?.length && (
               <div className="cards">
                 {probes[node.id].map((g) => (
-                  <DeviceCard
-                    key={g.uuid}
-                    item={{ gpu: g, node }}
-                    selected={isChosen({ gpu: g, node })}
-                    choose={choose}
-                  />
+                  <DeviceCard key={g.uuid} item={{ gpu: g, node }} picker={picker} />
                 ))}
               </div>
             )}
@@ -287,8 +275,9 @@ export function DevicePage({
       </section>
       <p className="page-foot">
         <Zap size={15} />
-        {selected
-          ? '当前设备　' + (selected.node?.name || '本机') + ' · ' + cardName(selected.gpu.name)
+        {picker.selected.length
+          ? '当前设备　' +
+            picker.selected.map((c) => (c.node?.name || '本机') + ' · ' + cardName(c.gpu.name)).join('　+　')
           : '请先选择可用的 GPU'}
         　·　仅使用 CUDA 计算
       </p>

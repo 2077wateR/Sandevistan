@@ -1,4 +1,4 @@
-"""One cancellable local or explicitly selected remote GPU job at a time."""
+"""One cancellable backtest at a time, on one or more explicitly selected GPUs."""
 
 import gzip
 import json
@@ -7,11 +7,15 @@ import os
 import re
 import signal
 import subprocess
+import time
 import uuid
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from copy import deepcopy
 from datetime import datetime, timezone
 from threading import Lock, Thread, Timer
 
+from . import parallel
 from .devices import (
     MISSING_PASSWORD,
     auto_prepare,
@@ -90,6 +94,8 @@ def persist(result, identifier, node_name=None):
         key=lambda r: r["metrics"]["sharpe"] if r["metrics"]["sharpe"] is not None else -float("inf"),
     )
     metadata = {key: result[key] for key in ("id", "time", "config", "node", "device", "seconds", "source")}
+    if "devices" in result:
+        metadata["devices"] = result["devices"]
     metadata.update(count=len(result["rows"]), best=best["metrics"], params=best["params"])
     for suffix, content in (
         (".gz", gzip.compress(encode(result), compresslevel=3)),
@@ -102,71 +108,165 @@ def persist(result, identifier, node_name=None):
     return metadata
 
 
+def _target(cfg, payload, cards, controller):
+    ordinal = payload.get("ordinal")
+    if type(ordinal) is not int or not 0 <= ordinal < 256:
+        raise ValueError("请选择有效 GPU")
+    node = None
+    package = None
+    if payload.get("node") is not None:
+        node = profile(payload["node"])
+        if payload.get("confirmHost") != node["host"] or payload.get("confirmPort") != node["port"]:
+            raise ValueError("请确认要使用的远程主机和端口")
+        if node["auth"] == "password" and not node["hasPassword"]:
+            raise ValueError(MISSING_PASSWORD)
+        if cfg["dataset"].startswith("csv-"):
+            raise ValueError("本地导入的 CSV 不会发送到远程，请选择本机 GPU")
+        identity = payload.get("uuid")
+        if not isinstance(identity, str) or not re.fullmatch(
+            r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", identity
+        ):
+            raise ValueError("请先手动检测并选择远程 GPU")
+        # A saved node, a successful probe, and a legacy confirmation are
+        # never permission to cache a program or transfer local panels.
+        if "confirmPackage" in payload:
+            if not auto_prepare(node) or payload["confirmPackage"] != cfg["dataset"]:
+                raise ValueError("请重新检测并确认远端运行包和要发送的数据集")
+            if controller is None:
+                raise ValueError("自动准备需要本机 CUDA 显卡处理行情，请改用远端已有项目")
+            package = {"node": check_profile(node), "ordinal": ordinal, "uuid": identity}
+            ordinal, identity = controller["index"], controller["uuid"]
+        elif not node["root"]:
+            raise ValueError("请确认远端运行包和要发送的数据集")
+    else:
+        if "confirmPackage" in payload:
+            raise ValueError("请先选择远程节点")
+        card = next((c for c in cards if c["available"] and c["index"] == ordinal), None)
+        if card is None:
+            raise ValueError("所选本机 CUDA 显卡不可用，请重新检测")
+        identity = card["uuid"]
+        if payload.get("uuid") is not None and payload["uuid"] != identity:
+            raise ValueError("本机显卡列表已更改，请重新选择显卡")
+    request = {"config": cfg, "ordinal": ordinal, "uuid": identity}
+    if package:
+        request["package"] = package
+    return node, request
+
+
+def _targets(payload, cfg, width, periods):
+    # Legacy clients send a single top-level target. Never mix both contracts.
+    choices = payload.get("devices", [payload])
+    if "devices" in payload and set(payload) - {"devices", "config"}:
+        raise ValueError("请仅提交一份显卡选择")
+    if not isinstance(choices, list) or not choices or not all(isinstance(c, dict) for c in choices):
+        raise ValueError("请选择有效的显卡")
+    if len(choices) > width * periods:
+        raise ValueError("显卡多于可分配的任务，请增加参数组合或时段，或减少显卡")
+    local = [c for c in choices if c.get("node") is None]
+    cards = []
+    if local or any("confirmPackage" in c for c in choices):
+        cards = [c for c in local_devices()["cards"] if c["available"]]
+    controller = next(
+        (card for card in cards if local and card["index"] == local[0].get("ordinal")),
+        cards[0] if cards else None,
+    )
+    targets, slots, identities = [], set(), set()
+    for choice in choices:
+        node, request = _target(cfg, choice, cards, controller)
+        gpu = request.get("package", request)
+        slot = (node["id"] if node else None, gpu["ordinal"])
+        identity = (gpu["uuid"] or "").lower()
+        if slot in slots or (identity and identity in identities):
+            raise ValueError("显卡重复，请勿通过多个节点选择同一张物理显卡")
+        slots.add(slot)
+        identities.add(identity)
+        if len(choices) > 1:
+            request["shard"] = [len(targets), len(choices)]
+            if (
+                cfg["dataset"] == "demo"
+                and (not node or "package" in request)
+                and controller
+                and controller["uuid"] != request["uuid"]
+            ):
+                request["demoUuid"] = controller["uuid"]
+        targets.append((node, request))
+    return targets
+
+
+def _terminate(proc):
+    if proc.poll() is None:
+        try:
+            if os.name == "nt":
+                # A venv's python.exe can be a redirector. Its child owns
+                # the CUDA context and the stdout pipe used by _execute.
+                taskkill = os.path.join(os.environ["SystemRoot"], "System32", "taskkill.exe")
+                try:
+                    subprocess.run(
+                        [taskkill, "/PID", str(proc.pid), "/T", "/F"],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                        check=True,
+                        timeout=5,
+                    )
+                except (OSError, subprocess.SubprocessError):
+                    if proc.poll() is None:
+                        proc.terminate()
+            else:
+                os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+
 class Scheduler:
     def __init__(self):
         self.lock = Lock()
         self.jobs = OrderedDict()
         self.active = None
-        self.process = None
+        self._processes = {}
+
+    @property
+    def process(self):
+        return self._processes.get(0)
 
     def status(self, identifier=None):
         with self.lock:
             job = self.jobs.get(identifier or self.active)
             if identifier and not job:
                 raise ValueError("未找到该任务，服务可能已重启")
-            return job.copy() if job else None
+            return deepcopy(job) if job else None
 
     def submit(self, payload):
-        cfg, ordinal = payload.get("config"), payload.get("ordinal")
+        cfg = payload.get("config")
         formula = validate(cfg)
-        if type(ordinal) is not int or not 0 <= ordinal < 256:
-            raise ValueError("请选择有效 GPU")
-        node = None
-        package = None
-        if payload.get("node") is not None:
-            node = profile(payload["node"])
-            if payload.get("confirmHost") != node["host"] or payload.get("confirmPort") != node["port"]:
-                raise ValueError("请确认要使用的远程主机和端口")
-            if node["auth"] == "password" and not node["hasPassword"]:
-                raise ValueError(MISSING_PASSWORD)
-            if cfg["dataset"].startswith("csv-"):
-                raise ValueError("本地导入的 CSV 不会发送到远程，请选择本机 GPU")
-            identity = payload.get("uuid")
-            if not isinstance(identity, str) or not re.fullmatch(
-                r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", identity
-            ):
-                raise ValueError("请先手动检测并选择远程 GPU")
-            # A saved node, a successful probe, and a legacy confirmation are
-            # never permission to cache a program or transfer local panels.
-            if "confirmPackage" in payload:
-                if not auto_prepare(node) or payload["confirmPackage"] != cfg["dataset"]:
-                    raise ValueError("请重新检测并确认远端运行包和要发送的数据集")
-                controller = next((g for g in local_devices()["cards"] if g["available"]), None)
-                if controller is None:
-                    raise ValueError("自动准备需要本机 CUDA 显卡处理行情，请改用远端已有项目")
-                package = {"node": check_profile(node), "ordinal": ordinal, "uuid": identity}
-                ordinal, identity = controller["index"], controller["uuid"]
-            elif not node["root"]:
-                raise ValueError("请确认远端运行包和要发送的数据集")
-        else:
-            if "confirmPackage" in payload:
-                raise ValueError("请先选择远程节点")
-            cards = local_devices()["cards"]
-            card = next((c for c in cards if c["available"] and c["index"] == ordinal), None)
-            if card is None:
-                raise ValueError("所选本机 CUDA 显卡不可用，请重新检测")
-            identity = card["uuid"]
-            if payload.get("uuid") is not None and payload["uuid"] != identity:
-                raise ValueError("本机显卡列表已更改，请重新选择显卡")
+        width, periods = len(formula.combos), len(requested_ranges(cfg))
+        targets = _targets(payload, cfg, width, periods)
         identifier = uuid.uuid4().hex
         job = {
             "id": identifier,
             "name": cfg["name"],
             "done": 0,
-            "total": len(formula.combos) * len(requested_ranges(cfg)),
+            "total": width * periods,
             "message": "正在启动 GPU 进程",
             "state": "running",
         }
+        if len(targets) == 1:
+            thread = Thread(
+                target=self._execute, args=(identifier, *targets[0], formula.combos), daemon=True
+            )
+        else:
+            job["devices"] = [
+                {
+                    "node": node["name"] if node else None,
+                    "ordinal": request.get("package", request)["ordinal"],
+                    "done": 0,
+                    "total": sum(map(len, parallel.partition(width, periods, i, len(targets)))),
+                    "message": "等待启动",
+                }
+                for i, (node, request) in enumerate(targets)
+            ]
+            thread = Thread(target=self._run_group, args=(identifier, targets, formula.combos), daemon=True)
         with self.lock:
             if self.active:
                 raise ValueError("已有任务运行中，请等待完成或取消")
@@ -174,15 +274,13 @@ class Scheduler:
             self.active = identifier
             while len(self.jobs) > 32:
                 self.jobs.popitem(last=False)
-        request = {"config": cfg, "ordinal": ordinal, "uuid": identity}
-        if package:
-            request["package"] = package
-        Thread(
-            target=self._execute,
-            args=(identifier, node, request, formula.combos),
-            daemon=True,
-        ).start()
-        return job.copy()
+            try:
+                thread.start()
+            except Exception:
+                self.active = None
+                del self.jobs[identifier]
+                raise
+            return deepcopy(job)
 
     def cancel(self, identifier, expired=False):
         with self.lock:
@@ -196,85 +294,134 @@ class Scheduler:
                 message="运行超时，请缩小网格" if expired else "已取消回测",
             )
             self._stop()
-            return job.copy()
+            return deepcopy(job)
 
     def _stop(self):
-        proc = self.process
-        if proc and proc.poll() is None:
+        for proc in self._processes.values():
+            _terminate(proc)
+
+    def _progress(self, job, rank, done, message):
+        with self.lock:
+            if job["state"] != "running":
+                return
+            item = job["devices"][rank] if "devices" in job else job
+            if type(done) is not int or not item["done"] <= done <= item["total"]:
+                raise ValueError("GPU 返回的进度与分配的任务不一致")
+            item.update(done=done, message=str(message)[:200])
+            if "devices" in job:
+                lanes = job["devices"]
+                job.update(done=sum(d["done"] for d in lanes), message=f"{len(lanes)} 张显卡并行回测")
+
+    def _worker(self, job, rank, node, request):
+        with ssh_options(node) as options:
+            command = worker_command(None if "package" in request else node)
+            with self.lock:
+                if job["state"] != "running":
+                    return
+                proc = subprocess.Popen(
+                    command,
+                    cwd=ROOT,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL if node and node["auth"] == "password" else None,
+                    start_new_session=os.name == "posix",
+                    **options,
+                )
+                self._processes[rank] = proc
+            result = None
             try:
-                if os.name == "nt":
-                    # A venv's python.exe can be a redirector. Its child owns
-                    # the CUDA context and the stdout pipe used by _execute.
-                    taskkill = os.path.join(os.environ["SystemRoot"], "System32", "taskkill.exe")
+                with proc:
                     try:
-                        subprocess.run(
-                            [taskkill, "/PID", str(proc.pid), "/T", "/F"],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            creationflags=subprocess.CREATE_NO_WINDOW, check=True, timeout=5,
-                        )
-                    except (OSError, subprocess.SubprocessError):
-                        if proc.poll() is None:
-                            proc.terminate()
-                else:
-                    os.killpg(proc.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
+                        proc.stdin.write(encode(request))
+                        proc.stdin.close()
+                        for line in proc.stdout:
+                            if not line.startswith(b"{"):
+                                continue
+                            event = json.loads(line)
+                            if "error" in event:
+                                raise ValueError(event["error"])
+                            if "result" in event:
+                                if result is not None:
+                                    raise ValueError("显卡重复返回了回测结果")
+                                result = event["result"]
+                            elif "done" in event:
+                                if "devices" in job and event.get("total") != job["devices"][rank]["total"]:
+                                    raise ValueError(
+                                        "任务数量不匹配，请更新远端 Studio 或使用自动准备运行包"
+                                    )
+                                self._progress(job, rank, event["done"], event["message"])
+                    except Exception:
+                        _terminate(proc)
+                        raise
+            finally:
+                with self.lock:
+                    self._processes.pop(rank, None)
+        if proc.returncode or result is None:
+            if node and node["auth"] == "password" and proc.returncode == 255:
+                raise ValueError("SSH 连接中断，请检查主机指纹、账号和密码，再重新检测显卡")
+            if node:
+                raise ValueError("远程任务中断，请检查 SSH、项目路径、远端环境及行情文件")
+            raise ValueError("GPU 进程提前结束，请检查本机驱动、显存和服务日志")
+        if "devices" in job:
+            self._progress(job, rank, job["devices"][rank]["total"], "已完成")
+        return result
 
     def _execute(self, identifier, node, request, combos):
+        self._run_group(identifier, [(node, request)], combos)
+
+    def _fail(self, job, exc, label=""):
+        with self.lock:
+            if job["state"] == "running":
+                job.update(state="error", message=(label + str(exc))[:500])
+                self._stop()
+                logger.warning("Job %s: %s", job["id"], exc, exc_info=not isinstance(exc, ValueError))
+
+    def _run_group(self, identifier, targets, combos):
+        started = time.monotonic()
         job = self.jobs[identifier]
         timer = Timer(1800, self.cancel, args=(identifier, True))
         timer.daemon = True
+        pool = None
+        label = ""
         try:
-            with ssh_options(node) as options:
-                with self.lock:
-                    if job["state"] != "running":
-                        return
-                    proc = subprocess.Popen(
-                        worker_command(None if "package" in request else node),
-                        cwd=ROOT,
-                        stdin=subprocess.PIPE,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.DEVNULL if node and node["auth"] == "password" else None,
-                        start_new_session=os.name == "posix",
-                        **options,
-                    )
-                    self.process = proc
-                timer.start()
-                with proc:
-                    proc.stdin.write(encode(request))
-                    proc.stdin.close()
-                    result = None
-                    for line in proc.stdout:
-                        if not line.startswith(b"{"):
-                            continue
-                        event = json.loads(line)
-                        if "result" in event:
-                            result = event["result"]
-                        elif "error" in event:
-                            raise ValueError(event["error"])
-                        elif "done" in event:
-                            with self.lock:
-                                if job["state"] == "running":
-                                    job.update(done=event["done"], message=event["message"])
-            if proc.returncode or result is None:
-                if node and node["auth"] == "password" and proc.returncode == 255:
-                    raise ValueError("SSH 连接中断，请检查主机指纹、账号和密码，再重新检测显卡")
-                if node:
-                    raise ValueError("远程任务中断，请检查 SSH、项目路径、远端环境及行情文件")
-                raise ValueError("GPU 进程提前结束，请检查本机驱动、显存和服务日志")
-            check_result(result, request["config"], combos)
+            timer.start()
+            node, request = targets[0]
+            cfg = request["config"]
+            if len(targets) == 1:
+                result = self._worker(job, 0, node, request)
+                name = node["name"] if node else None
+            else:
+                results = [None] * len(targets)
+                # Handle errors before shutdown waits for the other processes.
+                pool = ThreadPoolExecutor(max_workers=len(targets), thread_name_prefix="studio-gpu")
+                futures = {
+                    pool.submit(self._worker, job, i, *target): i for i, target in enumerate(targets)
+                }
+                for future in as_completed(futures):
+                    rank = futures[future]
+                    lane = job["devices"][rank]
+                    label = f"{lane['node'] or '本机'} GPU {lane['ordinal']} · "
+                    results[rank] = future.result()
+                    label = ""
+                if job["state"] != "running":
+                    return
+                result = parallel.merge(results, cfg, combos, targets, time.monotonic() - started)
+                names = list(dict.fromkeys(d["node"] or "本机" for d in result["devices"]))
+                name = " + ".join(names) if any(n for n, _ in targets) else None
+            if job["state"] != "running":
+                return
+            check_result(result, cfg, combos)
             with self.lock:
                 if job["state"] == "running":
-                    persist(result, identifier, node["name"] if node else None)
+                    persist(result, identifier, name)
                     job.update(state="done", message="回测完成", done=job["total"])
-        except Exception as exc:
-            with self.lock:
-                if job["state"] == "running":
-                    job.update(state="error", message=str(exc)[:500])
-                    logger.warning("Job %s: %s", identifier, exc, exc_info=not isinstance(exc, ValueError))
+        except Exception as exc:  # noqa: BLE001 - report any worker failure at the job boundary
+            self._fail(job, exc, label)
         finally:
             timer.cancel()
+            if pool is not None:
+                pool.shutdown(cancel_futures=True)
             with self.lock:
                 self._stop()
                 self.active = None
-                self.process = None
+                self._processes.clear()

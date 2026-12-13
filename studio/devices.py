@@ -446,7 +446,10 @@ def probe(node):
         major, _, minor = card["capability"].partition(".")
         capability = (_integer(major) or 0, _integer(minor) or 0)
         windows = bool(node["root"]) and not node["root"].startswith("/")
-        card["available"] = not issue and supports_cuda(capability, windows=windows)
+        # The native worker uses controller-compiled kernels. An installed
+        # project must still satisfy its local PyTorch and Triton requirements.
+        supported = capability >= (7, 5) if package else supports_cuda(capability, windows=windows)
+        card["available"] = not issue and supported
     return cards
 
 
