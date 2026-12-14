@@ -52,7 +52,14 @@
 }
 .db-source-count {
   margin-left: auto;
+  white-space: nowrap;
   font: 0.86rem var(--mono);
+  color: var(--muted);
+}
+.db-version {
+  display: block;
+  font: 0.82rem var(--mono);
+  margin-top: 3px;
   color: var(--muted);
 }
 .db-main {
@@ -148,8 +155,8 @@
   --radius-control: 4px;
 }
 .db-search {
-  flex: 0 1 286px;
-  min-width: 0;
+  flex: 0 1 300px;
+  min-width: min(268px, 100%);
 }
 .db-search label {
   position: absolute;
@@ -202,6 +209,10 @@
 .db-symbol span {
   font-size: 0.85rem;
   color: var(--muted);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }
 .db-instruments tr:is(:hover, :focus-within) :is(strong, .db-more) {
   color: var(--accent);
@@ -321,9 +332,6 @@
   .db-filter {
     font-size: 0.87rem;
   }
-  .db-search {
-    flex-basis: 245px;
-  }
 }
 @container (max-width: 620px) {
   .db-instruments .db-mini {
@@ -336,13 +344,19 @@
     justify-content: space-between;
   }
   .db-search {
-    flex: 1;
+    flex: 1 1 268px;
   }
   .db-symbol {
     max-width: 15ch;
   }
 }
 @container (max-width: 480px) {
+  .db-search {
+    flex-basis: 100%;
+  }
+  .db-filter .db-currency {
+    width: auto;
+  }
   .db-main-head {
     padding-block: 14px;
   }
@@ -350,7 +364,10 @@
     width: 100%;
   }
   .db-actions .button {
-    flex: 1;
+    flex: 1 0 auto;
+  }
+  .db-actions .delete-trigger {
+    flex-basis: 100%;
   }
   .db-instruments .db-more {
     display: none;

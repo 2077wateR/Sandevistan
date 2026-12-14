@@ -1,3 +1,5 @@
+import { serviceText } from './serviceText.ts'
+import { tr } from './i18n.ts'
 import { lazy, Suspense, useState } from 'react'
 import {
   Activity,
@@ -50,37 +52,37 @@ function DeviceCard({ item, picker }: { item: Choice; picker: Picker }) {
           <h3>{g.name}</h3>
           <p>
             GPU {g.index}　·　SM {g.capability}
-            {g.driver ? '　·　驱动 ' + g.driver : ''}
+            {g.driver ? tr('　·　驱动 {0}', g.driver) : ''}
           </p>
         </div>
         <span className={'status end ' + (g.available ? 'completed' : 'stale')}>
           <i className="dot" />
-          {g.projectIssue ? '待配置' : g.available ? '可用' : '不可用'}
+          {g.projectIssue ? tr('待配置') : g.available ? tr('可用') : tr('不可用')}
         </span>
       </div>
       <div className="row memory">
         <HardDrive size={16} />
-        {usage == null ? '显存总量' : '显存占用'}
+        {usage == null ? tr('显存总量') : tr('显存占用')}
         <b className="end">
           {g.used != null && g.total ? (g.used / 1024).toFixed(2) + ' / ' : ''}
           {g.total ? (g.total / 1024).toFixed(2) + ' GiB' : '—'}
         </b>
       </div>
-      {usage != null && <meter value={usage} min={0} max={1} aria-label="显存使用比例" />}
+      {usage != null && <meter value={usage} min={0} max={1} aria-label={tr('显存使用比例')} />}
       <div className="gpu-stats">
         {g.probeWarning ? (
           <span>
-            <Gpu size={16} /> CUDA 已识别
+            <Gpu size={16} /> {tr('CUDA 已识别')}
           </span>
         ) : (
           <>
             <span>
               <Activity size={16} />
-              负载 <b>{g.utilization != null ? g.utilization + '%' : '—'}</b>
+              {tr('负载')} <b>{g.utilization != null ? g.utilization + '%' : '—'}</b>
             </span>
             <span>
               <Thermometer size={16} />
-              温度 <b>{g.temperature != null ? g.temperature + '°C' : '—'}</b>
+              {tr('温度')} <b>{g.temperature != null ? g.temperature + '°C' : '—'}</b>
             </span>
           </>
         )}
@@ -96,10 +98,10 @@ function DeviceCard({ item, picker }: { item: Choice; picker: Picker }) {
             {selected ? (
               <>
                 <Check size={15} />
-                已选用
+                {tr('已选用')}
               </>
             ) : (
-              '选择显卡'
+              tr('选择显卡')
             )}
           </button>
         )}
@@ -163,15 +165,15 @@ export function DevicePage({
   return (
     <>
       <div className="titlebar">
-        <h1>计算资源</h1>
+        <h1>{tr('计算资源')}</h1>
         <div className="row end">
           <button type="button" className="button" disabled={busy} onClick={refresh}>
             <RefreshCw className={busy ? 'spin' : ''} size={16} />
-            刷新本机
+            {tr('刷新本机')}
           </button>
           <button type="button" className="button primary" onClick={() => edit()}>
             <Plus size={17} />
-            添加远程 GPU
+            {tr('添加远程 GPU')}
           </button>
         </div>
       </div>
@@ -182,7 +184,7 @@ export function DevicePage({
         <div className="panel-head">
           <h2>
             <Monitor />
-            本机显卡
+            {tr('本机显卡')}
           </h2>
           <span className="count">{local?.cards.length ?? 0}</span>
           {local?.cuda && <span className="subtle end">CUDA {local.cuda}</span>}
@@ -190,7 +192,7 @@ export function DevicePage({
         {local?.error && (
           <p className="warning">
             <CircleAlert size={16} />
-            {local.error}
+            {serviceText(local.error)}
           </p>
         )}
         <div className="cards">
@@ -203,7 +205,7 @@ export function DevicePage({
         <div className="panel-head">
           <h2>
             <Network />
-            远程节点
+            {tr('远程节点')}
           </h2>
           <span className="count">{nodes.length}</span>
         </div>
@@ -215,34 +217,37 @@ export function DevicePage({
                 <h3>{node.name}</h3>
                 <p>
                   {node.host} · {node.port} · {platformName(node)} ·{' '}
-                  {autoPrepare(node) ? '自动准备' : node.root} ·{' '}
-                  {node.auth === 'password' ? '密码登录' : 'SSH 密钥'}
-                  {node.rememberPassword && node.hasPassword && ' · 密码已保存'}
+                  {autoPrepare(node) ? tr('自动准备') : node.root} ·{' '}
+                  {node.auth === 'password'
+                    ? node.rememberPassword && node.hasPassword
+                      ? tr('密码已保存')
+                      : tr('密码登录')
+                    : tr('SSH 密钥')}
                 </p>
               </div>
               <div className="row end">
                 <span className="subtle" role="status">
                   {needsPassword(node)
-                    ? '需填写密码'
+                    ? tr('需填写密码')
                     : probes[node.id]?.length
-                      ? 'SSH 已连接 · ' + probes[node.id].length + ' 张显卡'
-                      : '未验证'}
+                      ? tr('SSH 已连接 · {0} 张显卡', probes[node.id].length)
+                      : tr('未验证')}
                 </span>
                 {needsPassword(node) ? (
                   <button type="button" className="button compact" onClick={() => edit(node)}>
                     <LockKeyhole size={15} />
-                    填写密码
+                    {tr('填写密码')}
                   </button>
                 ) : (
                   <button type="button" className="button compact" onClick={() => ask(node)}>
                     <Unplug size={15} />
-                    检测显卡
+                    {tr('检测显卡')}
                   </button>
                 )}
-                <IconButton icon={Pencil} label="编辑节点" onClick={() => edit(node)} />
+                <IconButton icon={Pencil} label={tr('编辑节点')} onClick={() => edit(node)} />
                 <IconButton
                   icon={Trash2}
-                  label="移除节点"
+                  label={tr('移除节点')}
                   className="danger-text"
                   onClick={() => ask(node, true)}
                 />
@@ -251,7 +256,7 @@ export function DevicePage({
             {(probes[node.id]?.[0]?.projectIssue ||
               probes[node.id]?.[0]?.probeWarning ||
               probes[node.id]?.[0]?.usePackage) && (
-              <Suspense fallback={<p className="warning">正在加载检测详情…</p>}>
+              <Suspense fallback={<p className="warning">{tr('正在加载检测详情…')}</p>}>
                 <ProbeNotice gpu={probes[node.id][0]} />
               </Suspense>
             )}
@@ -267,43 +272,58 @@ export function DevicePage({
         {nodes.length === 0 && (
           <Empty
             icon={Network}
-            title="尚未添加远程节点"
-            detail="登记 SSH 主机后，手动检测可用的 NVIDIA 显卡。"
+            title={tr('尚未添加远程节点')}
+            detail={tr('登记 SSH 主机后，手动检测可用的 NVIDIA 显卡。')}
           >
             <button type="button" className="button" onClick={() => edit()}>
               <Plus size={15} />
-              添加节点
+              {tr('添加节点')}
             </button>
           </Empty>
         )}
       </section>
       <p className="page-foot">
         <Zap size={15} />
-        {picker.selected.length
-          ? '当前设备　' +
-            picker.selected.map((c) => (c.node?.name || '本机') + ' · ' + cardName(c.gpu.name)).join('　+　')
-          : '请先选择可用的 GPU'}
-        　·　仅使用 CUDA 计算
+        <span>
+          {picker.selected.length
+            ? tr(
+                '当前设备　{0}',
+                picker.selected
+                  .map((c) => (c.node?.name || tr('本机')) + ' · ' + cardName(c.gpu.name))
+                  .join('　+　'),
+              )
+            : tr('请先选择可用的 GPU')}
+        </span>
+        <span className="cuda-only">{tr('仅使用 CUDA 计算')}</span>
       </p>
       {confirm && (
-        <Modal title={confirm.remove ? '移除节点' : '确认检测远端显卡'} close={() => setConfirm(null)}>
+        <Modal
+          title={confirm.remove ? tr('移除节点') : tr('确认检测远端显卡')}
+          close={() => setConfirm(null)}
+        >
           <div className="modal-body">
             <p>
               {confirm.remove
                 ? confirm.node.rememberPassword
-                  ? '移除本机的节点配置和工作台记住的密码，远端运行包会保留。'
-                  : '仅移除本机的节点配置，不会改动远程机器。'
+                  ? tr('移除本机的节点配置和工作台记住的密码，远端运行包会保留。')
+                  : tr('仅移除本机的节点配置，不会改动远程机器。')
                 : !confirm.node.root
                   ? confirm.node.platform === 'windows'
-                    ? '将通过 SSH 检查 Windows x64 和 PowerShell，并运行 nvidia-smi 只读检测显卡。检测不会创建运行包。'
-                    : '将通过 SSH 运行 nvidia-smi，只读检测显卡。必要时用远端 Python 3 查询 CUDA。检测不会创建运行包。'
+                    ? tr(
+                        '将通过 SSH 检查 Windows x64 和 PowerShell，并运行 nvidia-smi 只读检测显卡。检测不会创建运行包。',
+                      )
+                    : tr(
+                        '将通过 SSH 运行 nvidia-smi，只读检测显卡。必要时用远端 Python 3 查询 CUDA。检测不会创建运行包。',
+                      )
                   : confirm.node.root.startsWith('/')
-                    ? '将通过 SSH 检查项目目录和回测环境，并运行 nvidia-smi。若查询失败，将用远端 Python 3 只读查询 CUDA 显卡。'
-                    : '将通过 SSH 连接以下节点并运行 nvidia-smi，读取 GPU 型号、显存和负载。'}
+                    ? tr(
+                        '将通过 SSH 检查项目目录和回测环境，并运行 nvidia-smi。若查询失败，将用远端 Python 3 只读查询 CUDA 显卡。',
+                      )
+                    : tr('将通过 SSH 连接以下节点并运行 nvidia-smi，读取 GPU 型号、显存和负载。')}
             </p>
             <code className="param-summary">
               {confirm.node.host} · {confirm.node.port} ·{' '}
-              {confirm.node.auth === 'password' ? '密码登录' : 'SSH 密钥'}
+              {confirm.node.auth === 'password' ? tr('密码登录') : tr('SSH 密钥')}
               {!confirm.remove && confirm.node.root.startsWith('/') && (
                 <>
                   <br />
@@ -324,7 +344,7 @@ export function DevicePage({
               onClick={act}
               disabled={probing}
             >
-              {probing ? '处理中…' : confirm.remove ? '确认移除' : '连接并检测'}
+              {probing ? tr('处理中…') : confirm.remove ? tr('确认移除') : tr('连接并检测')}
             </button>
           </Actions>
         </Modal>

@@ -1,3 +1,5 @@
+import { strategyName, datasetLabel } from './display.ts'
+import { tr } from './i18n.ts'
 import { lazy, Suspense, type RefObject } from 'react'
 import {
   BookOpen,
@@ -59,42 +61,50 @@ export function WorkHeading({
   rangeDays?: number[]
 }) {
   const data = info.datasets.find((d) => d.id === config.dataset)
+  const market = data ? datasetLabel(data, info.datasets) : tr('选择行情')
   return (
-    <div className="titlebar">
+    <div className="titlebar work-toolbar">
       <div className="work-name">
         <h1>
-          <button type="button" onClick={() => open('pick')} title="切换策略">
-            <span>{config.name}</span>
+          <button type="button" onClick={() => open('pick')} title={tr('切换策略')}>
+            <span>{strategyName(config)}</span>
             <ChevronDown size={18} />
           </button>
         </h1>
-        <IconButton label="重命名策略" icon={Pencil} size={15} onClick={() => open('name')} />
+        <IconButton label={tr('重命名策略')} icon={Pencil} size={15} onClick={() => open('name')} />
         {undo ? (
           <button type="button" className="plain accent small" onClick={undo}>
             <RotateCcw size={14} />
-            撤销修改
+            {tr('撤销修改')}
           </button>
         ) : (
           <span className={'save-state' + (saved ? '' : ' failed')}>
             {saved ? (
               <>
                 <Check size={15} />
-                已保存
+                {tr('已保存')}
               </>
             ) : (
               <>
                 <CircleAlert size={15} />
-                未保存
+                {tr('未保存')}
               </>
             )}
           </span>
         )}
       </div>
       <div className="run-tools">
-        <button className="button market-btn" type="button" onClick={() => open('settings')}>
+        <button
+          className="button market-btn"
+          title={market}
+          type="button"
+          aria-haspopup="dialog"
+          onClick={() => open('settings')}
+        >
           <Database size={15} />
-          {data?.name || '选择行情'}
-          <span>·</span>日线
+          <span className="market-name">{market}</span>
+          <span>·</span>
+          {tr('日线')}
           <ChevronDown size={13} />
         </button>
         <button
@@ -104,7 +114,7 @@ export function WorkHeading({
           title={dateWindows(config)
             .map((range, index) =>
               rangeDays
-                ? rangeLabel(index) + '　' + rangeText(range) + ' · ' + rangeDays[index] + ' 个结算日'
+                ? tr('{0}　{1} · {2} 个结算日', rangeLabel(index), rangeText(range), rangeDays[index])
                 : rangeText(range),
             )
             .join('\n')}
@@ -112,12 +122,12 @@ export function WorkHeading({
           <CalendarDays size={16} />
           {config.extraRanges?.length ? (
             <>
-              {config.extraRanges.length + 1} 个回测时段 <ChevronDown size={13} />
+              {tr('{0} 个回测时段', config.extraRanges.length + 1)} <ChevronDown size={13} />
             </>
           ) : (
             <>
               {config.start}
-              <span>至</span>
+              <span>{tr('至')}</span>
               {config.end}
             </>
           )}
@@ -126,26 +136,34 @@ export function WorkHeading({
           className="button config-btn"
           type="button"
           onClick={() => open('settings')}
-          aria-label="回测配置"
+          aria-label={tr('回测配置')}
         >
           <SlidersHorizontal size={16} />
-          <span>回测配置</span>
+          <span>{tr('回测配置')}</span>
         </button>
         {job ? (
-          <button type="button" className="button cancel-job" onClick={cancel}>
+          <button
+            type="button"
+            className="button cancel-job"
+            onClick={cancel}
+            aria-label={job.kind === 'mining' ? tr('取消研究') : tr('取消回测')}
+          >
             <Square size={13} fill="currentColor" />
-            取消回测
+            <span>{job.kind === 'mining' ? tr('取消研究') : tr('取消回测')}</span>
+            <span className="run-short">{tr('取消')}</span>
           </button>
         ) : (
           <button
             type="button"
             className="button primary run-btn"
+            aria-label={tr('运行回测')}
             onClick={submit}
             disabled={!!disabled}
-            title={disabled || 'Ctrl + Enter 运行回测'}
+            title={disabled || tr('Ctrl + Enter 运行回测')}
           >
             <Play size={15} fill="currentColor" />
-            运行回测
+            <span>{tr('运行回测')}</span>
+            <span className="run-short">{tr('运行')}</span>
           </button>
         )}
       </div>
@@ -159,7 +177,7 @@ export function CodeInfo({ validation, operators }: { validation: string | null;
       {validation === null ? (
         <span className="status">
           <LoaderCircle className="spin" size={13} />
-          正在校验
+          {tr('正在校验')}
         </span>
       ) : validation ? (
         <span className="status error-text" role="alert">
@@ -169,18 +187,18 @@ export function CodeInfo({ validation, operators }: { validation: string | null;
       ) : (
         <span className="status valid">
           <CheckCircle2 size={14} />
-          语法通过
+          {tr('语法通过')}
         </span>
       )}
       <div className="row end">
         <button type="button" className="plain small" onClick={operators}>
           <SquareFunction size={15} />
-          算子库
+          {tr('算子库')}
         </button>
         <i className="divider" />
         <span className="lang">
           <Braces size={13} />
-          Python 表达式
+          {tr('Python 表达式')}
         </span>
       </div>
     </div>
@@ -210,19 +228,24 @@ export function StudioEditor({
         <div className="panel-head">
           <h2>
             <CodeXml />
-            因子编辑器
+            {tr('因子编辑器')}
           </h2>
           <div className="row end editor-tools">
             <button type="button" className="plain small" onClick={() => open('templates')}>
               <BookOpen size={15} />
-              策略模板
+              {tr('策略模板')}
               <ChevronDown size={13} />
             </button>
             <i className="divider" />
-            <IconButton icon={Maximize2} size={16} label="放大因子编辑器" onClick={() => open('editor')} />
+            <IconButton
+              icon={Maximize2}
+              size={16}
+              label={tr('放大因子编辑器')}
+              onClick={() => open('editor')}
+            />
           </div>
         </div>
-        <Suspense fallback={<Loading label="正在加载编辑器" />}>
+        <Suspense fallback={<Loading label={tr('正在加载编辑器')} />}>
           <Editor config={config} info={info} onEdit={change} handle={handle} />
         </Suspense>
         <CodeInfo validation={validation} operators={() => open('operators')} />
@@ -231,12 +254,12 @@ export function StudioEditor({
         <div className="panel-head">
           <h2>
             <Grid2x2 />
-            参数网格
+            {tr('参数网格')}
           </h2>
-          <span className="count">{countGrid(config.axes)} 组</span>
+          <span className="count">{tr('{0} 组', countGrid(config.axes))}</span>
           <button type="button" className="plain small end" onClick={() => grid(0)}>
             <Pencil size={14} />
-            编辑网格
+            {tr('编辑网格')}
           </button>
         </div>
         <div className="param-rows">
@@ -250,7 +273,7 @@ export function StudioEditor({
                     className="param-value"
                     key={value}
                     onClick={() => grid(index)}
-                    aria-label={'编辑 ' + a.name + ' 取值 ' + value}
+                    aria-label={tr('编辑 {0} 取值 {1}', a.name, value)}
                   >
                     {value}
                   </button>
@@ -261,34 +284,34 @@ export function StudioEditor({
                   </button>
                 )}
                 <IconButton
-                  label={'增加 ' + a.name + ' 取值'}
+                  label={tr('增加 {0} 取值', a.name)}
                   size={14}
                   icon={Plus}
                   className="add-value"
                   onClick={() => grid(index)}
                 />
               </div>
-              <span className="param-count">{a.values.length} 个值</span>
+              <span className="param-count">{tr('{0} 个值', a.values.length)}</span>
             </div>
           ))}
           {!config.axes.length && (
             <button type="button" className="button dashed" onClick={() => grid(0)}>
               <Plus size={15} />
-              添加参数
+              {tr('添加参数')}
             </button>
           )}
         </div>
         <div className="period-entry">
           <CalendarDays size={15} />
-          <span>回测时段</span>
+          <span>{tr('回测时段')}</span>
           <span className="subtle">
             {config.extraRanges?.length
-              ? countGrid(config.axes) + ' 组 × ' + (config.extraRanges.length + 1) + ' 段'
-              : '1 段'}
+              ? tr('{0} 组 × {1} 段', countGrid(config.axes), config.extraRanges.length + 1)
+              : tr('1 段')}
           </span>
           <button type="button" className="plain small end" onClick={() => open('dates')}>
             <Pencil size={14} />
-            设置时段
+            {tr('设置时段')}
           </button>
         </div>
       </section>

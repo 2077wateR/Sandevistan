@@ -1,3 +1,6 @@
+import { templateName } from './display.ts'
+import { serviceText } from './serviceText.ts'
+import { tr } from './i18n.ts'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Maximize2, ChartNoAxesCombined, ChartSpline, Clock3, LoaderCircle, CircleAlert } from 'lucide-react'
 import {
@@ -19,16 +22,16 @@ import { Empty, IconButton, Info, Segmented, SelectField } from './ui.tsx'
 import { PeriodSwitch } from './PeriodSwitch.tsx'
 import { Progress } from './prism/shared/arc/free/progress/progress'
 
-const tips: Partial<Record<Field, string>> = {
-  total: '区间内每日扣费收益复合增长后的总收益率。',
-  annual_return: '以每年 252 个交易日将区间收益复合年化。',
-  sharpe: '日均收益 ÷ 日收益标准差 × √252。无风险利率按 0 计算。',
-  max_drawdown: '净值从历史高点到之后低点的最大跌幅，含初始净值 1。',
-  win_rate: '扣费后日收益大于 0 的交易日占比。',
-}
 const mainFields: Field[] = ['total', 'annual_return', 'sharpe', 'max_drawdown', 'win_rate']
 
 export function MetricsStrip({ row }: { row: Row }) {
+  const tips: Partial<Record<Field, string>> = {
+    total: tr('区间内每日扣费收益复合增长后的总收益率。'),
+    annual_return: tr('以每年 252 个交易日将区间收益复合年化。'),
+    sharpe: tr('日均收益 ÷ 日收益标准差 × √252。无风险利率按 0 计算。'),
+    max_drawdown: tr('净值从历史高点到之后低点的最大跌幅，含初始净值 1。'),
+    win_rate: tr('扣费后日收益大于 0 的交易日占比。'),
+  }
   return (
     <dl className="metrics">
       {mainFields.map((k) => (
@@ -130,22 +133,14 @@ function ticks(series: Metric[], count: number) {
   }
 }
 
-const modes = [
-  ['gain', '收益曲线'],
-  ['draw', '回撤'],
-  ['daily', '日收益'],
-  ['ic', 'IC'],
-] as const
-export type ChartMode = (typeof modes)[number][0]
-const names: Record<Mode, string> = {
-  gain: '策略收益',
-  draw: '策略回撤',
-  daily: '日收益',
-  ic: 'IC',
-  rankIc: 'Rank IC',
-  turnover: '换手率',
-}
-
+const chartModes = () =>
+  [
+    ['gain', tr('收益曲线')],
+    ['draw', tr('回撤')],
+    ['daily', tr('日收益')],
+    ['ic', 'IC'],
+  ] as const
+export type ChartMode = ReturnType<typeof chartModes>[number][0]
 export function Plot({
   run,
   row,
@@ -166,7 +161,15 @@ export function Plot({
   const dates = run.dates
   const primary = row.curves[mode],
     secondary = mode === 'ic' ? row.curves.rankIc : run.benchmark[mode]
-  const secondaryName = mode === 'ic' ? 'Rank IC' : '等权基准'
+  const names: Record<Mode, string> = {
+    gain: tr('策略收益'),
+    draw: tr('策略回撤'),
+    daily: tr('日收益'),
+    ic: 'IC',
+    rankIc: 'Rank IC',
+    turnover: tr('换手率'),
+  }
+  const secondaryName = mode === 'ic' ? 'Rank IC' : tr('等权基准')
   const compact = width < 470,
     left = compact ? 42 : 51,
     top = 12,
@@ -216,7 +219,7 @@ export function Plot({
           </span>
           <button
             type="button"
-            title={compare ? '隐藏对照曲线' : '显示对照曲线'}
+            title={compare ? tr('隐藏对照曲线') : tr('显示对照曲线')}
             aria-pressed={compare}
             onClick={() => setCompare(!compare)}
           >
@@ -225,8 +228,8 @@ export function Plot({
           </button>
         </div>
         <Segmented
-          label="图表指标"
-          items={modes}
+          label={tr('图表指标')}
+          items={chartModes()}
           change={(v) => {
             change(v)
             setHover(null)
@@ -238,7 +241,7 @@ export function Plot({
         className="plot"
         ref={ref}
         role="slider"
-        aria-label={names[mode] + '，左右方向键逐日查看，下方提供逐日明细'}
+        aria-label={tr('{0}，左右方向键逐日查看，下方提供逐日明细', names[mode])}
         aria-valuemin={1}
         aria-valuemax={n}
         aria-valuenow={position + 1}
@@ -380,7 +383,7 @@ export function Plot({
             )}
           </div>
         )}
-        {primary.every((v) => v === null) && <span className="no-series">该区间无有效数据</span>}
+        {primary.every((v) => v === null) && <span className="no-series">{tr('该区间无有效数据')}</span>}
       </div>
     </div>
   )
@@ -411,19 +414,22 @@ export function Performance({
   job: Job | null
   revert: () => void
 }) {
+  // A live queue has no fixed per-device target. Show each GPU's contribution
+  // to the entire job so its bar never resets when it receives another batch.
+  const guided = job?.scheduling?.dispatch === 'guided'
   return (
     <section className="panel performance">
       <div className="panel-head">
         <h2>
           <ChartNoAxesCombined />
-          回测概览
+          {tr('回测概览')}
         </h2>
         {run && row && (
           <SelectField
             className="choose-row label-hidden"
-            label="查看参数组合"
+            label={tr('查看参数组合')}
             value={String(row.id)}
-            displayLabel={'组合 #' + idLabel(row.id)}
+            displayLabel={tr('组合 #{0}', idLabel(row.id))}
             onValueChange={(v) => select(+v)}
             options={run.rows.map((r) => ({
               value: String(r.id),
@@ -435,18 +441,18 @@ export function Performance({
           {job ? (
             <span className="status working">
               <LoaderCircle className="spin" size={14} />
-              {job.done}/{job.total} 次
+              {job.kind === 'mining' ? tr('策略研究') : tr('{0}/{1} 次', job.done, job.total)}
             </span>
           ) : run ? (
             stale ? (
               <button className="status stale" onClick={revert}>
                 <CircleAlert size={14} />
-                上次结果 · 恢复
+                {tr('上次结果 · 恢复')}
               </button>
             ) : (
               <span className="status completed">
                 <i className="dot" />
-                已完成{' '}
+                {tr('已完成')}{' '}
                 <span className="elapsed">
                   <Clock3 size={13} />
                   {num(run.seconds)} s
@@ -454,29 +460,40 @@ export function Performance({
               </span>
             )
           ) : null}
-          {run && <IconButton label="放大回测图表" icon={Maximize2} size={16} onClick={expand} />}
+          {run && <IconButton label={tr('放大回测图表')} icon={Maximize2} size={16} onClick={expand} />}
         </div>
       </div>
       {job && (
         <div className="jobprogress">
-          <progress aria-label="回测进度" value={job.done} max={job.total} />
+          <progress
+            aria-label={job.kind === 'mining' ? tr('研究进度') : tr('回测进度')}
+            value={job.done}
+            max={job.total}
+          />
           <span>
-            {job.name} · {job.message}
+            {templateName(job.name)} · {serviceText(job.message)}
           </span>
         </div>
       )}
       {job?.devices && (
-        <ul className="gpu-progress arc-ui studio-control" aria-label="各显卡进度">
+        <ul className="gpu-progress arc-ui studio-control" aria-label={tr('各显卡进度')}>
           {job.devices.map((d, i) => (
             <li key={i}>
               <Progress
-                label={(d.node || '本机') + ' · GPU ' + d.ordinal}
+                label={(d.node || tr('本机')) + ' · GPU ' + d.ordinal}
                 value={d.done}
-                max={d.total}
-                showValue
+                max={guided ? job.total : d.total}
+                showValue={!guided}
               />
               <small>
-                {d.done} / {d.total} 次 · {d.message}
+                {guided ? (
+                  <>
+                    {tr('已完成 {0} 次', d.done)}
+                    {d.message !== '已完成' && <> · {serviceText(d.message)}</>}
+                  </>
+                ) : (
+                  tr('{0} / {1} 次 · {2}', d.done, d.total, serviceText(d.message))
+                )}
               </small>
             </li>
           ))}
@@ -491,8 +508,8 @@ export function Performance({
       ) : (
         <Empty
           icon={ChartSpline}
-          title={job ? '正在执行 GPU 回测' : '尚未运行回测'}
-          detail={job ? '完成后将自动显示结果。' : '编辑因子、选择参数，点击运行回测查看收益与风险。'}
+          title={job ? tr('正在执行 GPU 回测') : tr('尚未运行回测')}
+          detail={job ? tr('完成后将自动显示结果。') : tr('编辑因子、选择参数，点击运行回测查看收益与风险。')}
         />
       )}
     </section>

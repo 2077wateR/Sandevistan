@@ -18,11 +18,15 @@ from . import ai_settings
 from .engine import validate
 from .formula import FIELDS, FUNCTIONS
 from .jobs import encode, run_path
+from .records import file_lock
 from .templates import TEMPLATES
 
 LOCAL = Path(__file__).parent / ".local"
 MODEL = LOCAL / "bge-small-zh-v1.5"
 INTENTS = {
+    # A nearest-neighbour bank needs non-task examples too. The similarity
+    # threshold alone cannot separate short conversation from a report request.
+    "help": ["你好", "在吗", "你能做什么", "你是谁", "谢谢你", "聊聊天", "我需要帮助", "hello"],
     "analysis": [
         "帮我解读本次回测结果",
         "这套策略表现怎么样",
@@ -57,6 +61,40 @@ INTENTS = {
 MODEL_LOCK = Lock()
 
 
+def _social(text):
+    """Only match a complete message. '你好，帮我回测当前策略' still carries a task."""
+    phrase = re.sub(r"[\s，,。.!！?？~～…、]+", "", text.casefold())
+    if re.fullmatch(
+        r"(?:(?:你好|您好|你们好|嗨|哈喽|哈啰|在吗|在不在|早安|早上好|上午好|中午好|下午好|晚上好)[呀啊哇嘛吗]?|"
+        r"hello|hi|hey|こんにちは|こんばんは|안녕하세요|안녕|👋)(?:👋|🙂|😊)?",
+        phrase,
+    ):
+        return "你好！我是 Sandevistan 助手。今天想聊点什么？"
+    if phrase in {
+        "谢谢",
+        "谢谢你",
+        "好的谢谢",
+        "多谢",
+        "辛苦了",
+        "thanks",
+        "thankyou",
+        "ありがとう",
+        "감사합니다",
+    }:
+        return "不客气！"
+    if phrase in {
+        "你是谁",
+        "你能做什么",
+        "你会做什么",
+        "你有什么功能",
+        "你能干什么",
+        "你能帮我做什么",
+        "whoareyou",
+    }:
+        return "我是 Sandevistan 助手。可以聊策略、查看行情、回测公式，也能调用 RD-Agent 研究新策略。输入 /skills 查看技能。"
+    return None
+
+
 def options(profile=None):
     return {
         "local": bool((MODEL / "model.safetensors").is_file()),
@@ -75,9 +113,7 @@ def _model():
     if not torch.cuda.is_available():
         raise ValueError("本地语义模型需要可用的 CUDA 显卡")
     tokenizer = AutoTokenizer.from_pretrained(MODEL, local_files_only=True)
-    encoder = (
-        AutoModel.from_pretrained(MODEL, local_files_only=True, use_safetensors=True).to("cuda").eval()
-    )
+    encoder = AutoModel.from_pretrained(MODEL, local_files_only=True, use_safetensors=True).to("cuda").eval()
 
     @torch.inference_mode()
     def embed(texts):
@@ -108,7 +144,7 @@ def _context(body):
     if not identifier:
         return None, None
     try:
-        with gzip.open(run_path(identifier).with_suffix(".gz"), "rb") as file:
+        with file_lock, gzip.open(run_path(identifier).with_suffix(".gz"), "rb") as file:
             run = json.load(file)
     except FileNotFoundError:
         return None, None
@@ -117,6 +153,7 @@ def _context(body):
         raise ValueError("报告中没有所选时段，请重新选择")
     if index:
         run.update(run["extraResults"][index - 1])
+        run["rangeIndex"] = index
     row = next((r for r in run["rows"] if r["id"] == body.get("rowId")), run["rows"][0])
     return run, row
 
@@ -125,8 +162,8 @@ def _pct(value):
     return f"{value:.2%}" if value is not None else "无有效值"
 
 
-def _num(value):
-    return f"{value:.4f}" if value is not None else "无有效值"
+def _num(value, digits=4):
+    return f"{value:.{digits}f}" if value is not None else "无有效值"
 
 
 def _performance(action, text, run, row):
@@ -137,6 +174,13 @@ def _performance(action, text, run, row):
         }
     period = f"{run['baseDate']} 至 {run['dates'][-1]}，" if run.get("extraResults") else ""
     prefix = f"《{run['config']['name']}》组合 #{row['id'] + 1}，{period}共 {len(run['dates'])} 个结算日。\n"
+    if run.get("mining") and period:
+        number = run.get("rangeIndex")
+        label = f"研究期 {number}" if number else "留出期"
+        prefix = (
+            f"《{run['config']['name']}》研究期排名 #{run['mining']['rank']}，"
+            f"{label} {period}共 {len(run['dates'])} 个结算日。\n"
+        )
     m = row["metrics"]
     if action == "ic":
         return {
@@ -170,8 +214,8 @@ def _performance(action, text, run, row):
     peak_date = run["dates"][peak] if gain[peak] > 0 else run["baseDate"]
     return {
         "text": prefix + f"累计收益 {_pct(m['total'])}，同期等权基准 {_pct(run['benchmark']['gain'][-1])}。"
-        f"年化收益 {_pct(m['annual_return'])}，夏普比率 {_num(m['sharpe'])}。\n"
-        f"最大回撤 {_pct(m['max_drawdown'])}，从 {peak_date} 到 {run['dates'][low]}。"
+        f"年化收益 {_pct(m['annual_return'])}，夏普比率 {_num(m['sharpe'], 2)}。\n"
+        f"最大回撤 {_pct(-m['max_drawdown'] if m['max_drawdown'] else m['max_drawdown'])}，从 {peak_date} 到 {run['dates'][low]}。"
         f"日均双边换手 {_pct(m['avg_turnover'])}。可提高费率做敏感性测试，检查收益对成本的依赖。",
         "target": "draw",
     }
@@ -268,6 +312,20 @@ def _grid(cfg):
 
 
 def local_reply(text, cfg, run, row):
+    edits = _edits(text, cfg.get("axes", []))
+    if (
+        not edits
+        and not re.search(
+            r"因子|策略|回测|组合|收益|风险|回撤|净值|夏普|调仓|持仓|持有|费率|费用|成本|基点|滞后|"
+            r"参数|网格|窗口|代码|表达式|公式|指标|动量|反转|均线|波动|股|信号|成交|量价|"
+            r"显卡|计算|节点|记录|历史|热[力]?图|报告|下载|导出|交易|数据|行情|上传|时段|周期|"
+            r"信息系数|\b(?:bp|gpu|ic|icir|macd|rsi|csv|top|rank)\b",
+            text,
+            re.IGNORECASE,
+        )
+        and not (row and re.search("分析|解读|表现|怎么样", text))
+    ):
+        return {"text": "本机助手可以查询、回测和研究策略。要自由问答，请在输入框下选择 API 模型。"}
     action = classify(text)
     if re.search("显卡|GPU|计算资源|节点", text, re.IGNORECASE):
         action = "devices"
@@ -291,10 +349,8 @@ def local_reply(text, cfg, run, row):
                 break
         if action.startswith("template"):
             return _template_proposal(text, int(action[8:]))
-    if action not in ("devices", "history", "heat", "export"):
-        edits = _edits(text, cfg.get("axes", []))
-        if edits:
-            return {"text": "已按你的要求整理配置。应用后请重新运行，旧报告将继续保留。", "patch": edits}
+    if edits and action not in ("devices", "history", "heat", "export"):
+        return {"text": "已按你的要求整理配置。应用后请重新运行，旧报告将继续保留。", "patch": edits}
     if action.startswith("template"):
         return _template_proposal(text, int(action[8:]))
     if action in ("heat", "export") and row is None:
@@ -349,6 +405,10 @@ class _NoRedirect(HTTPRedirectHandler):
 urlopen = build_opener(_NoRedirect).open
 
 
+class ToolsUnsupported(ValueError):
+    """The provider explicitly rejected the tools parameter before generation."""
+
+
 def _request(profile, path, payload=None, *, timeout=15):
     request = Request(profile.base + path, encode(payload) if payload is not None else None)
     request.add_header("Accept", "application/json")
@@ -360,6 +420,14 @@ def _request(profile, path, payload=None, *, timeout=15):
         with urlopen(request, timeout=timeout) as response:
             raw = response.read(1024 * 1024 + 1)
     except HTTPError as exc:
+        if exc.code in (400, 422) and payload and "tools" in payload:
+            with exc:
+                reason = exc.read(8192).decode("utf-8", errors="replace").lower()
+            if re.search(r"\btools?\b|function.calling|工具调用", reason) and re.search(
+                r"unsupported|not support|not allowed|unknown (?:field|parameter)|unrecognized|not permitted|不支持",
+                reason,
+            ):
+                raise ToolsUnsupported from None
         exc.close()
         if 300 <= exc.code < 400:
             raise ValueError("服务返回重定向，请直接填写最终服务地址") from None
@@ -403,15 +471,23 @@ def list_models(body):
     return {"models": sorted(models)}
 
 
-def _chat(profile, messages, *, timeout):
+def _chat(profile, messages, *, timeout, tools=None):
+    payload = {"model": profile.model, "messages": messages}
+    if tools:
+        payload["tools"] = tools
     data = _request(
         profile,
         "/chat/completions",
-        {"model": profile.model, "messages": messages},
+        payload,
         timeout=timeout,
     )
     try:
-        content = data["choices"][0]["message"]["content"]
+        message = data["choices"][0]["message"]
+        if tools and isinstance(message, dict) and message.get("tool_calls"):
+            if not isinstance(message["tool_calls"], list):
+                raise TypeError
+            return message["tool_calls"]
+        content = message["content"]
     except (KeyError, TypeError, IndexError):
         raise ValueError("返回格式不兼容，请使用支持 Chat Completions 的模型服务") from None
     if not isinstance(content, str) or not content.strip() or (profile.key and profile.key in content):
@@ -436,8 +512,11 @@ def model_reply(body, cfg, run, row):
     }
     if run and run.get("extraResults"):
         context["selectedPeriod"] = [run["baseDate"], run["dates"][-1]]
+    locale = body.get("locale")
+    languages = {"en-US": "英语", "ko-KR": "韩语", "ja-JP": "日语"}
+    language = languages.get(locale, "中文") if isinstance(locale, str) else "中文"
     prompt = (
-        "你是量化研究操作助手，以中文回答。指标是所选历史组合的结果，可能与当前策略不同。不要承诺收益。"
+        f"你是量化研究操作助手，以{language}回答。指标是所选历史组合的结果，可能与当前策略不同。不要承诺收益。"
         '只回复 JSON {"text":"回复","patch":{}}，不修改时省略 patch。仅可建议修改策略字段。'
         "code 使用受限 Python 表达式，最后赋给 score，只允许算术、比较、赋值和白名单函数。"
         f"字段 {FIELDS}。函数签名 x=序列，p=整数周期，v=数值或序列。可用函数 {FUNCTIONS}。"
@@ -451,6 +530,8 @@ def model_reply(body, cfg, run, row):
         ],
         timeout=45,
     )
+    if profile.key and profile.key in raw:
+        raise ValueError("语言模型返回内容包含 API 密钥")
     raw = raw.strip()
     fence = chr(96) * 3
     if raw.startswith(fence) and raw.endswith(fence):
@@ -464,6 +545,8 @@ def model_reply(body, cfg, run, row):
         return {"text": raw[:5000]}
     try:
         answer = json.loads(raw)
+        if profile.key and profile.key in encode(answer).decode():
+            raise ValueError
         if not isinstance(answer["text"], str) or not answer["text"].strip():
             raise ValueError
         reply = {"text": answer["text"].strip()[:5000]}
@@ -483,13 +566,55 @@ def respond(body):
     cfg = body.get("config")
     if not isinstance(cfg, dict):
         raise TypeError("缺少策略上下文")
-    run, row = _context(body)
-    if body.get("useModel") is True:
-        result = model_reply(body, cfg, run, row)
-    elif (MODEL / "model.safetensors").is_file():
-        result = local_reply(text.strip(), cfg, run, row)
-    else:
-        raise ValueError("未安装本地模型，请运行 python -m studio.setup_ai 或配置模型服务")
+    started = monotonic()
+    interactive = body.get("harness") is True
+    external = body.get("useModel") is True
+    social = _social(text)
+    result = {"text": social} if social and not external else None
+    details = {}
+    if interactive:
+        from . import agent_dialogue, agent_skills, harness
+
+        if not social:
+            result = harness.dispatch(body, cfg)
+    planned = result is not None
+    # With skills active, the model must explicitly request the workbench.
+    run, row = (None, None) if planned or (interactive and external) else _context(body)
+    ready = monotonic()
+    if not planned:
+        if external:
+            if interactive:
+                result = agent_dialogue.answer(body, cfg, details, social=bool(social))
+            else:
+                result = model_reply(body, cfg, run, row)
+        elif (MODEL / "model.safetensors").is_file():
+            result = local_reply(text.strip(), cfg, run, row)
+            if interactive and harness.READ_ONLY.search(text):
+                result = {"text": result["text"]}
+        else:
+            raise ValueError("未安装本地模型，请运行 python -m studio.setup_ai 或配置模型服务")
+    answered = monotonic()
     if result.get("patch"):
         validate(cfg | result["patch"])
+    # Only expose measured operations. The model's raw output and request
+    # context are never part of the activity log.
+    if body.get("includeTrace") is True:
+        trace = {
+            "contextMs": round((ready - started) * 1000),
+            "answerMs": round((answered - ready) * 1000),
+        }
+        if interactive:
+            trace.update(details)
+            operation = result.get("tool", {}).get("name")
+            if result.get("patch"):
+                operation = "propose_edit"
+            if operation in agent_skills.OPERATIONS:
+                trace["skill"] = agent_skills.OPERATIONS[operation]
+        if planned:
+            trace["planned"] = True
+        if row is not None:
+            trace["rowId"] = row["id"]
+        if result.get("patch"):
+            trace["validationMs"] = round((monotonic() - answered) * 1000)
+        result = {**result, "trace": trace}
     return result

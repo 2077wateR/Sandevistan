@@ -1,7 +1,8 @@
+import { tr } from './i18n.ts'
 import { useState } from 'react'
 import { ChartCandlestick, Download } from 'lucide-react'
 import { download, type Dataset } from './model.ts'
-import { marketCsv, number, price, priceFields, type Instrument } from './marketData.ts'
+import { instrumentLabel, marketCsv, number, price, priceFields, type Instrument } from './marketData.ts'
 import { Modal } from './ui.tsx'
 import { SegmentedSwitch } from './prism/shared/SegmentedSwitch'
 import { Pagination } from './prism/shared/arc/free/pagination/pagination'
@@ -17,12 +18,6 @@ import {
 } from './prism/shared/dashboardcn/primitives/table'
 
 const pageSize = 10
-const ranges = [
-  { value: '60', label: '近 60 日' },
-  { value: '250', label: '近 250 日' },
-  { value: 'all', label: '全部' },
-]
-
 export function DailyPrices({
   source,
   item,
@@ -32,6 +27,11 @@ export function DailyPrices({
   item: Instrument
   close: () => void
 }) {
+  const ranges = [
+    { value: '60', label: tr('近 60 日') },
+    { value: '250', label: tr('近 250 日') },
+    { value: 'all', label: tr('全部') },
+  ]
   const [period, setPeriod] = useState('all')
   const [page, setPage] = useState(1)
   const [highlight, mark] = useState('')
@@ -44,22 +44,23 @@ export function DailyPrices({
   const current = bars[bars.length - 1]
   const end = bars.length - (page - 1) * pageSize
   const columns = priceFields(source)
-  const caption = item.code + ' 日线明细'
+  const label = instrumentLabel(item, source)
+  const caption = tr('{0} 日线明细', item.code)
   return (
     <Modal
       icon={ChartCandlestick}
-      title={[item.code, item.label].filter(Boolean).join(' · ')}
+      title={label && label !== item.name ? item.code + ' · ' + label : item.code}
       style="db-detail"
       close={close}
     >
       <div className="db-detail-body">
         <div className="db-detail-heading">
           {item.name && <p>{item.name}</p>}
-          {item.benchmark && <p className="subtle">跟踪基准　{item.benchmark}</p>}
+          {item.benchmark && <p className="subtle">{tr('跟踪基准　{0}', item.benchmark)}</p>}
           <div className="db-history-tools">
             {options.length > 1 && (
               <SegmentedSwitch
-                label="查看日线区间"
+                label={tr('查看日线区间')}
                 className="period-segments"
                 options={options}
                 value={period}
@@ -77,7 +78,7 @@ export function DailyPrices({
               }
             >
               <Download size={15} />
-              导出全部日线
+              {tr('导出全部日线')}
             </button>
           </div>
           <div className="arc-ui db-chart">
@@ -85,9 +86,9 @@ export function DailyPrices({
               key={period}
               data={bars.map((bar) => bar[4])}
               labels={bars.map((bar) => bar[0])}
-              label={source.provider ? '收盘价 · USD' : '收盘价'}
-              value={price.format(current[4])}
-              formatValue={(v) => price.format(v)}
+              label={source.provider ? tr('收盘价 · USD') : tr('收盘价')}
+              value={price(current[4])}
+              formatValue={(v) => price(v)}
               change={current[0]}
               width={680}
               height={122}
@@ -100,12 +101,12 @@ export function DailyPrices({
           </div>
           <div className="db-chart-dates">
             <span>{bars[0][0]}</span>
-            <span>{number.format(bars.length)} 条日线</span>
+            <span>{tr('{0} 条日线', number(bars.length))}</span>
             <span>{current[0]}</span>
           </div>
           {bars.length > 1 && (
             <p className="db-locate" role="status">
-              {highlight ? '已定位至 ' + highlight : '点击走势图，定位到对应交易日'}
+              {highlight ? tr('已定位至 {0}', highlight) : tr('点击走势图，定位到对应交易日')}
             </p>
           )}
         </div>
@@ -120,7 +121,7 @@ export function DailyPrices({
             <TableCaption className="sr-only">{caption}</TableCaption>
             <TableHeader>
               <TableRow>
-                <TableHead scope="col">交易日期</TableHead>
+                <TableHead scope="col">{tr('交易日期')}</TableHead>
                 {columns.map((col) => (
                   <TableHead scope="col" key={col.key}>
                     {col.label}
@@ -142,7 +143,7 @@ export function DailyPrices({
                           key={col.key}
                           className={col.key === 'volume' && value === 0 ? 'db-zero' : undefined}
                         >
-                          {value === null ? '—' : col.index < 5 ? price.format(value) : number.format(value)}
+                          {value === null ? '—' : col.index < 5 ? price(value) : number(value)}
                         </TableCell>
                       )
                     })}
@@ -153,11 +154,9 @@ export function DailyPrices({
         </div>
       </div>
       <div className="db-pager arc-ui">
-        <span>
-          第 {page} / {Math.ceil(bars.length / pageSize)} 页
-        </span>
+        <span>{tr('第 {0} / {1} 页', page, Math.ceil(bars.length / pageSize))}</span>
         <Pagination
-          label="日线分页"
+          label={tr('日线分页')}
           page={page}
           pageCount={Math.ceil(bars.length / pageSize)}
           onPageChange={changePage}

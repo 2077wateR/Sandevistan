@@ -5,6 +5,7 @@ import type { KeyboardEvent as ReactKeyboardEvent, CSSProperties, FocusEvent as 
 import { AnimatePresence, animate, motion, useIsPresent, useMotionValue, useReducedMotion, useTransform } from "motion/react";
 import type { Transition, Variants } from "motion/react";
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
+import { Button } from "../button/button";
 import { calendarText } from "../lib/calendar-text";
 import { motionTokens } from "../lib/motion-tokens";
 import { useToday } from "../lib/use-today";
@@ -20,6 +21,8 @@ export interface DateRange {
 export interface DateRangePreset {
   label: string;
   range: (today: Date) => DateRange;
+  /** Use this shortcut for navigation while the other endpoint is still pending. */
+  jumpWhilePicking?: boolean;
 }
 
 /**
@@ -44,11 +47,15 @@ export interface DateRangePickerProps {
   maxDate?: Date;
   /** 0 is Sunday, 1 is Monday. Defaults to 0. */
   weekStartsOn?: 0 | 1;
-  /** Date formatting locale. zh-CN, zh-Hans and zh-SG also localize built-in controls. */
+  /** Date formatting locale. Chinese, Korean and Japanese also localize built-in controls. */
   locale?: string;
+  /** Use the host's date notation in the trigger and footer, keeping localized grid labels. */
+  formatDate?: (date: Date) => string;
+  /** Allow changing just one date of an existing range in the footer. */
+  editableEndpoints?: boolean;
   /** Force one or two months. `auto` picks two when the boundary is wide enough. */
   months?: "auto" | 1 | 2;
-  /** The element the panel should stay inside. Defaults to the viewport. */
+  /** Keep the panel in this column, with the full viewport available vertically. */
   boundary?: () => HTMLElement | null;
   className?: string;
 }
@@ -125,11 +132,12 @@ const slide: Variants = {
 
 /** Words roll one by one: a later date rises from below, an earlier one drops from above; words that stay the same hold still. */
 function Rolling({ text, direction, reduced }: { text: string; direction: number; reduced: boolean }) {
+  // Preserve the spaces in the accessible date in DOM text too. CSS supplies the visual flex gap.
   const words = text.split(/\s+/).filter(Boolean);
   return <span className={styles.rolling} aria-hidden="true">
     {words.map((word, index) => <span key={index} className={styles.word}>
       <AnimatePresence initial={false} mode="popLayout" custom={direction}>
-        <motion.span key={word} className={styles.wordInner} custom={direction} variants={reduced ? fade : roll} initial="enter" animate="center" exit="exit">{word}</motion.span>
+        <motion.span key={word} className={styles.wordInner} custom={direction} variants={reduced ? fade : roll} initial="enter" animate="center" exit="exit">{index ? " " : ""}{word}</motion.span>
       </AnimatePresence>
     </span>)}
   </span>;
@@ -268,7 +276,7 @@ function Months({ children, direction, reduced }: { children: ReactNode; directi
     variants={reduced ? fade : slide} initial="enter" animate="center" exit="exit">{children}</motion.div>;
 }
 
-export function DateRangePicker({ value, defaultValue = null, onChange, label: suppliedLabel, placeholder: hint, presets = defaultDateRangePresets, minDate, maxDate, weekStartsOn = 0, locale = "en-US", months = "auto", boundary, className }: DateRangePickerProps) {
+export function DateRangePicker({ value, defaultValue = null, onChange, label: suppliedLabel, placeholder: hint, presets = defaultDateRangePresets, minDate, maxDate, weekStartsOn = 0, locale = "en-US", formatDate, editableEndpoints = false, months = "auto", boundary, className }: DateRangePickerProps) {
   const copy = calendarText(locale);
   const label = suppliedLabel ?? copy.range;
   const placeholder = hint ?? copy.selectRange;
@@ -284,25 +292,35 @@ export function DateRangePicker({ value, defaultValue = null, onChange, label: s
   const [view, setView] = useState<Date>(() => monthStart(committed?.end ?? new Date(2000, 0, 1)));
   const [direction, setDirection] = useState(1);
   const [draft, setDraft] = useState<DateRange | null>(committed);
-  const [anchor, setAnchor] = useState<Date | null>(null);
+  const [picking, setPicking] = useState<{ fixed: Date; edit?: keyof DateRange } | null>(null);
+  const anchor = picking?.fixed;
+  // A new range accepts either order. Editing a single endpoint locks its counterpart.
+  const firstDay = picking?.edit === "end" ? addDays(picking.fixed, 1) : minDate;
+  const lastDay = picking?.edit === "start" ? addDays(picking.fixed, -1) : maxDate;
   const [hover, setHover] = useState<Date | null>(null);
   const [keyed, setKeyed] = useState(false);
   const [focusKey, setFocusKey] = useState("");
 
   const formatters = useMemo(() => ({
-    label: new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", year: "numeric" }),
+    label: new Intl.DateTimeFormat(locale, { month: /^ko(?:-|$)/i.test(locale) ? "numeric" : "short", day: "numeric", year: "numeric" }),
     title: new Intl.DateTimeFormat(locale, { month: "long", year: "numeric" }),
-    day: new Intl.DateTimeFormat(locale, { weekday: "long", month: "long", day: "numeric", year: "numeric" }),
+    day: new Intl.DateTimeFormat(locale, { weekday: "long", month: /^ko(?:-|$)/i.test(locale) ? "numeric" : "long", day: "numeric", year: "numeric" }),
     weekday: new Intl.DateTimeFormat(locale, { weekday: "short" }),
     weekdayLong: new Intl.DateTimeFormat(locale, { weekday: "long" }),
   }), [locale]);
-  const format = useCallback((range: DateRange | null) => !range ? placeholder : sameDay(range.start, range.end) ? formatters.label.format(range.start) : formatters.label.formatRange(range.start, range.end), [formatters, placeholder]);
+  const format = (range: DateRange | null) => {
+    if (!range) return placeholder;
+    if (sameDay(range.start, range.end)) return (formatDate ?? formatters.label.format)(range.start);
+    return formatDate ? `${formatDate(range.start)} – ${formatDate(range.end)}` : formatters.label.formatRange(range.start, range.end);
+  };
 
   const count = compact ? 1 : 2;
   const visible = useMemo(() => Array.from({ length: count }, (_, index) => addMonths(view, index)), [count, view]);
   const shown = anchor ? ordered(anchor, hover ?? anchor) : draft;
   const activePreset = today && !anchor ? presets.findIndex(preset => sameRange(preset.range(today), draft)) : -1;
   const days = shown ? dayDiff(shown.end, shown.start) + 1 : 0;
+  const canApply = !picking && !!draft && days >= 2 &&
+    (!minDate || dayDiff(draft.start, minDate) >= 0) && (!maxDate || dayDiff(draft.end, maxDate) <= 0);
   const committedDirection = useDirection(committed);
   const shownDirection = useDirection(shown);
 
@@ -329,7 +347,7 @@ export function DateRangePicker({ value, defaultValue = null, onChange, label: s
     const rect = element.getBoundingClientRect();
     return {
       left: Math.max(viewport.left, rect.left), right: Math.min(viewport.right, rect.left + element.clientWidth),
-      top: Math.max(viewport.top, rect.top), bottom: Math.min(viewport.bottom, rect.top + element.clientHeight),
+      top: viewport.top, bottom: viewport.bottom,
     };
   }, []);
 
@@ -345,13 +363,11 @@ export function DateRangePicker({ value, defaultValue = null, onChange, label: s
       offset = Math.min(0, box.right - EDGE - (rect.left + openPanel.w));
       offset = Math.max(offset, box.left + EDGE - rect.left);
       if (boundaryRef.current?.()) {
-        // The trigger stays in flow. Move only the floating surface, inside the
-        // scrollport, so opening it cannot scroll or resize the surrounding form.
-        const bottom = box.bottom - EDGE;
-        const above = Math.min(rect.bottom, bottom) - openPanel.h;
-        const top = Math.max(box.top + EDGE, rect.top + openPanel.h <= bottom ? rect.top : above);
-        rootRef.current.style.setProperty("--picker-top", `${top - rect.top}px`);
-        rootRef.current.style.setProperty("--picker-left", `${offset}px`);
+        // Fixed inside the native dialog: stay in its focus scope without being
+        // clipped by its scrolling form or changing the form's dimensions.
+        const top = Math.max(box.top + EDGE, Math.min(rect.top, box.bottom - EDGE - openPanel.h));
+        rootRef.current.style.setProperty("--picker-top", `${top}px`);
+        rootRef.current.style.setProperty("--picker-left", `${rect.left + offset}px`);
         offset = 0;
       }
     }
@@ -400,12 +416,14 @@ export function DateRangePicker({ value, defaultValue = null, onChange, label: s
     read();
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(read);
     observer?.observe(node);
+    window.addEventListener("resize", read);
     if (container) {
       observer?.observe(container);
       container.addEventListener("scroll", schedule);
     }
     return () => {
       observer?.disconnect();
+      window.removeEventListener("resize", read);
       container?.removeEventListener("scroll", schedule);
     };
   }, [open, schedule, bounds]);
@@ -444,8 +462,11 @@ export function DateRangePicker({ value, defaultValue = null, onChange, label: s
   useEffect(() => {
     if (!open) return;
     const onResize = () => { const next = measureLayout(); setCompact(next.single); setPanelWidth(next.width); schedule(); };
+    const container = boundaryRef.current?.();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(onResize);
+    if (container) observer?.observe(container);
     window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    return () => { observer?.disconnect(); window.removeEventListener("resize", onResize); };
   }, [measureLayout, open, schedule]);
 
   const viewFor = (range: DateRange | null, single: boolean, fallback: Date) => {
@@ -459,7 +480,7 @@ export function DateRangePicker({ value, defaultValue = null, onChange, label: s
     setCompact(layout.single);
     setPanelWidth(layout.width);
     setDraft(committed);
-    setAnchor(null);
+    setPicking(null);
     setHover(null);
     // Historical data may end before today. Focus an enabled, visible date even
     // when the range spans more months than the panel displays.
@@ -475,20 +496,19 @@ export function DateRangePicker({ value, defaultValue = null, onChange, label: s
     if (focus) pendingFocus.current = "trigger";
     setDirection(0);
     setOpen(false);
-    setAnchor(null);
+    setPicking(null);
     setHover(null);
   }, []);
 
   const apply = () => {
-    const next = anchor ? { start: anchor, end: anchor } : draft;
-    if (!next) return;
-    if (value === undefined) setInner(next);
-    onChange?.(next);
+    if (!canApply || !draft) return;
+    if (value === undefined) setInner(draft);
+    onChange?.(draft);
     close(true);
   };
 
   /* ---------- Focus management ---------- */
-  useLayoutEffect(() => {
+  const resolveFocus = useCallback(() => {
     const target = pendingFocus.current;
     if (!target) return;
     if (target === "trigger" && !open) { pendingFocus.current = null; triggerRef.current?.focus({ preventScroll: true }); return; }
@@ -507,7 +527,8 @@ export function DateRangePicker({ value, defaultValue = null, onChange, label: s
         }
       }
     }
-  }, [focusKey, open, view, compact]);
+  }, [focusKey, open]);
+  useLayoutEffect(resolveFocus, [resolveFocus, view, compact, picking]);
 
   useEffect(() => {
     if (!open) return;
@@ -541,17 +562,41 @@ export function DateRangePicker({ value, defaultValue = null, onChange, label: s
 
   const pick = (date: Date) => {
     setFocusKey(keyOf(date));
-    if (!anchor) { setAnchor(date); setHover(date); return; }
+    if (!anchor) { setPicking({ fixed: date }); setHover(date); return; }
+    if (sameDay(anchor, date)) return;
     setDraft(ordered(anchor, date));
-    setAnchor(null);
+    setPicking(null);
     setHover(null);
+  };
+
+  const focusDay = (date: Date) => {
+    const key = keyOf(date);
+    setFocusKey(key);
+    pendingFocus.current = "day";
+    if (monthDiff(date, view) < 0) goTo(monthStart(date));
+    else if (monthDiff(date, view) >= count) goTo(addMonths(date, 1 - count));
+    // Selecting the displayed year can target the existing tab stop without a re-render.
+    else if (key === focusKey) resolveFocus();
+  };
+
+  const editEndpoint = (edit: keyof DateRange) => {
+    if (!draft) return;
+    setPicking({ fixed: edit === "start" ? draft.end : draft.start, edit });
+    setHover(null);
+    focusDay(clampDate(draft[edit], minDate, maxDate));
   };
 
   const choosePreset = (preset: DateRangePreset) => {
     if (!today) return;
     const range = preset.range(today);
+    if (picking && preset.jumpWhilePicking) {
+      const earlier = picking.edit === "start" || dayDiff(range.end, picking.fixed) < 0;
+      setHover(null);
+      focusDay(clampDate(earlier ? range.start : range.end, firstDay, lastDay));
+      return;
+    }
     setDraft(range);
-    setAnchor(null);
+    setPicking(null);
     setHover(null);
     setFocusKey(keyOf(range.end));
     reveal(range);
@@ -567,33 +612,35 @@ export function DateRangePicker({ value, defaultValue = null, onChange, label: s
     const move = moves[event.key];
     if (!move) return;
     event.preventDefault();
-    const next = clampDate(move(), minDate, maxDate);
-    setFocusKey(keyOf(next));
+    const next = clampDate(move(), firstDay, lastDay);
     setKeyed(true);
     if (anchor) setHover(next);
-    pendingFocus.current = "day";
-    const first = view, last = addMonths(view, count - 1);
-    if (monthDiff(next, first) < 0) goTo(monthStart(next));
-    else if (monthDiff(next, last) > 0) goTo(addMonths(monthStart(next), -(count - 1)));
+    focusDay(next);
   };
 
   const onRailKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const keys = compact ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
-    if (!keys.includes(event.key)) return;
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
     const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("[data-preset]"));
     const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
     if (at < 0) return;
     event.preventDefault();
-    buttons[(at + (event.key === keys[1] ? 1 : -1) + buttons.length) % buttons.length]?.focus();
+    const cols = buttons.findIndex(button => button.offsetTop !== buttons[0]?.offsetTop);
+    const step = event.key === "ArrowUp" || event.key === "ArrowDown" ? Math.max(cols, 1) : 1;
+    const direction = event.key === "ArrowUp" || event.key === "ArrowLeft" ? -1 : 1;
+    let index = at;
+    do {
+      index = (index + direction * step + buttons.length) % buttons.length;
+    } while (index !== at && buttons[index]!.disabled);
+    buttons[index]!.focus();
   };
 
-  /** The day that owns the tab stop: the focused day when it is on screen, else the first visible day of the range, else the 1st. */
+  /** Keep a tab stop even if the visible month starts outside the available data. */
   const tabbable = useMemo(() => {
-    const onScreen = (date: Date) => visible.some(month => monthDiff(date, month) === 0);
+    const onScreen = (date: Date) => visible.some(month => monthDiff(date, month) === 0) && sameDay(date, clampDate(date, firstDay, lastDay));
     if (focusKey && onScreen(fromKey(focusKey))) return focusKey;
     if (shown && onScreen(shown.start)) return keyOf(shown.start);
-    return keyOf(visible[0]!);
-  }, [focusKey, shown, visible]);
+    return keyOf(clampDate(visible[0]!, firstDay, lastDay));
+  }, [focusKey, shown, visible, firstDay, lastDay]);
 
   /* ---------- Preset highlight glides between presets ---------- */
   const gx = useMotionValue(0), gy = useMotionValue(0), gw = useMotionValue(0), gh = useMotionValue(0), go = useMotionValue(0);
@@ -614,10 +661,22 @@ export function DateRangePicker({ value, defaultValue = null, onChange, label: s
   const committedText = format(committed);
   const shownText = shown ? format(shown) : copy.empty;
   const countText = shown ? copy.days(days) : "";
-  const status = !open ? "" : anchor ? copy.start(formatters.label.format(anchor)) : shown ? `${shownText}, ${countText}` : "";
-  const layoutId = reduced ? undefined : `${uid}-value`;
+  const pickingStart = picking?.edit === "start";
+  const hintText = anchor && (!hover || sameDay(anchor, hover)) ? (pickingStart ? copy.pickStart : copy.pickEnd) : countText;
+  const status = !open ? "" : anchor ? (pickingStart ? copy.end : copy.start)(formatters.label.format(anchor)) : shown ? `${shownText}, ${countText}` : "";
+  const endpointButton = (range: DateRange, edit: keyof DateRange) => {
+    const date = (formatDate ?? formatters.label.format)(range[edit]);
+    const title = edit === "start" ? copy.editStart : copy.editEnd;
+    const fixed = edit === "start" ? range.end : range.start;
+    return <Button type="button" variant="ghost" size="sm" className={styles.endpoint} title={title}
+      disabled={!sameDay(fixed, clampDate(fixed, minDate, maxDate))}
+      aria-label={`${title} ${date}`} onClick={() => editEndpoint(edit)}>{date}</Button>;
+  };
+  // A value flying from the fixed footer into a scrolling form can move its scroll position.
+  const layoutId = reduced || boundary ? undefined : `${uid}-value`;
 
-  const cellSize = compact && panelWidth ? Math.max(32, Math.min(42, Math.floor((panelWidth - 24) / 7))) : WIDE_CELL;
+  // A narrow dialog with non-overlay scrollbars can leave less than 32px per day.
+  const cellSize = compact && panelWidth ? Math.max(28, Math.min(42, Math.floor((panelWidth - 24) / 7))) : WIDE_CELL;
 
   const quiet = open ? (reduced ? { opacity: 0 } : { opacity: 0, filter: `blur(${blur.subtle}px)` }) : { opacity: 1, filter: "blur(0px)" };
   const quietTransition = open ? { duration: motionTokens.duration.instant, ease: standardEase } : { duration: motionTokens.duration.standard, ease: enterEase, delay: reduced ? 0 : .1 };
@@ -641,24 +700,29 @@ export function DateRangePicker({ value, defaultValue = null, onChange, label: s
     <motion.div className={styles.surface} inert={!open || undefined} style={{ width, height, borderRadius: radius, x }}>
       <AnimatePresence>
         {open && today && <motion.div key="panel" ref={panelRef} id={`${uid}-panel`} className={styles.panel} role="dialog" aria-label={label} data-compact={compact || undefined}
-          style={{ "--cell": `${cellSize}px`, width: compact && panelWidth ? panelWidth : undefined } as CSSProperties} exit={{ opacity: 1, transition: { duration: motionTokens.duration.fast } }}>
+          style={{ "--cell-width": `${cellSize}px`, width: compact && panelWidth ? panelWidth : undefined } as CSSProperties} exit={{ opacity: 1, transition: { duration: motionTokens.duration.fast } }}>
           <motion.div ref={bodyRef} className={styles.body} variants={reduced ? faceFade : faceIn} initial="hidden" animate="shown" exit="gone">
             <div ref={railRef} className={styles.rail} role="group" aria-label={copy.presets} onKeyDown={onRailKey}>
               <motion.span className={styles.railHighlight} style={{ x: gx, y: gy, width: gw, height: gh, opacity: go }} aria-hidden="true" />
-              {presets.map((preset, index) => <button key={preset.label} type="button" className={styles.preset} data-preset={index} aria-pressed={index === activePreset}
-                onClick={() => choosePreset(preset)}>{presets === defaultDateRangePresets ? copy.presetLabels[preset.label] ?? preset.label : preset.label}</button>)}
+              {presets.map((preset, index) => {
+                const jump = picking && preset.jumpWhilePicking ? preset.range(today) : null;
+                const disabled = !!jump && !!((firstDay && jump.end < firstDay) || (lastDay && jump.start > lastDay));
+                return <button key={preset.label} type="button" className={styles.preset} data-preset={index}
+                  aria-pressed={jump ? undefined : index === activePreset} disabled={disabled} title={jump ? copy.jump(preset.label) : undefined}
+                  onClick={() => choosePreset(preset)}>{presets === defaultDateRangePresets ? copy.presetLabels[preset.label] ?? preset.label : preset.label}</button>;
+              })}
             </div>
 
             <div className={styles.calendars} onPointerLeave={() => { if (anchor) setHover(null); }}>
               <button type="button" className={styles.navButton} data-side="prev" aria-label={copy.previous} onClick={() => goTo(addMonths(view, -1))}
-                disabled={Boolean(minDate && monthDiff(view, minDate) <= 0)}><ChevronLeft size={16} strokeWidth={1.75} aria-hidden="true" /></button>
+                disabled={Boolean(firstDay && monthDiff(view, firstDay) <= 0)}><ChevronLeft size={16} strokeWidth={1.75} aria-hidden="true" /></button>
               <button type="button" className={styles.navButton} data-side="next" aria-label={copy.next} onClick={() => goTo(addMonths(view, 1))}
-                disabled={Boolean(maxDate && monthDiff(addMonths(view, count - 1), maxDate) >= 0)}><ChevronRight size={16} strokeWidth={1.75} aria-hidden="true" /></button>
+                disabled={Boolean(lastDay && monthDiff(addMonths(view, count - 1), lastDay) >= 0)}><ChevronRight size={16} strokeWidth={1.75} aria-hidden="true" /></button>
               {/* The viewport keeps a fixed six-week height and stacks the leaving and arriving months in one cell, so the panel never resizes mid-slide. */}
               <div className={styles.viewport}>
                 <AnimatePresence initial={false} custom={direction}>
                   <Months key={`${keyOf(view)}-${count}`} direction={direction} reduced={reduced}>
-                    {visible.map(month => <Month key={keyOf(month)} month={month} range={shown} tabbable={tabbable} today={today} minDate={minDate} maxDate={maxDate}
+                    {visible.map(month => <Month key={keyOf(month)} month={month} range={shown} tabbable={tabbable} today={today} minDate={firstDay} maxDate={lastDay}
                       weekStartsOn={weekStartsOn} reduced={reduced} formatters={formatters} idBase={uid}
                       onPick={pick} instant={keyed} onHover={date => { setKeyed(false); if (anchor) setHover(date); }} onKey={onDayKey} onFocusDay={date => setFocusKey(keyOf(date))} />)}
                   </Months>
@@ -667,19 +731,21 @@ export function DateRangePicker({ value, defaultValue = null, onChange, label: s
             </div>
           </motion.div>
 
-          <div className={styles.footer}>
+          <div className={styles.footer} data-editable={editableEndpoints || undefined}>
             <div className={styles.summary}>
               <motion.span layoutId={layoutId} layout={layoutId ? "position" : undefined} className={styles.summaryValue} transition={GROW}
                 variants={layoutId ? undefined : faceFade} initial={layoutId ? undefined : "hidden"} animate={layoutId ? undefined : "shown"} exit={layoutId ? undefined : "gone"}>
-                <Rolling text={shownText} direction={shownDirection} reduced={reduced} />
+                {editableEndpoints && !picking && draft && days >= 2
+                  ? <>{endpointButton(draft, "start")}<span aria-hidden="true">–</span>{endpointButton(draft, "end")}</>
+                  : <Rolling text={shownText} direction={shownDirection} reduced={reduced} />}
               </motion.span>
               <motion.span className={styles.summaryCount} variants={reduced ? faceFade : faceIn} initial="hidden" animate="shown" exit="gone">
-                {countText && <Rolling text={anchor && sameDay(anchor, hover) ? copy.pickEnd : countText} direction={shownDirection} reduced={reduced} />}
+                {hintText && <Rolling text={hintText} direction={shownDirection} reduced={reduced} />}
               </motion.span>
             </div>
             <motion.div className={styles.actions} variants={reduced ? faceFade : faceIn} initial="hidden" animate="shown" exit="gone">
               <button type="button" className={styles.ghost} onClick={() => close(true)}>{copy.cancel}</button>
-              <button type="button" className={styles.primary} onClick={apply} disabled={!!anchor || days < 2}>{copy.apply}</button>
+              <button type="button" className={styles.primary} onClick={apply} disabled={!canApply}>{copy.apply}</button>
             </motion.div>
           </div>
           <p className={styles.srOnly} aria-live="polite">{status}</p>

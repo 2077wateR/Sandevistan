@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 
 from .formula import FIELDS
+from .records import file_lock, remove_records
 
 ROOT = Path(__file__).resolve().parent.parent
 _DEFAULT_HOME = ROOT / "cache" / "studio"
@@ -54,16 +55,18 @@ def plan_ranges(cfg, formula, dates):
     return plans
 
 
-def calendar_days(cfg, formula):
-    """Local preflight reads only the calendar, including for imported CSV data."""
-    key = cfg["dataset"]
+def calendar_dates(key):
+    """Read the trading calendar without loading any price panels."""
     if key == "daily":
-        dates = daily_data()[0]
-    elif key == "demo":
-        dates = DEMO_DATES
-    else:
-        with np.load(csv_path(key).with_suffix(".npz"), allow_pickle=False) as data:
-            dates = data["dates"]
+        return daily_data()[0]
+    if key == "demo":
+        return DEMO_DATES
+    with np.load(csv_path(key).with_suffix(".npz"), allow_pickle=False) as data:
+        return data["dates"]
+
+
+def calendar_days(cfg, formula):
+    dates = calendar_dates(cfg["dataset"])
     return [last - start for _, start, last in plan_ranges(cfg, formula, dates)]
 
 
@@ -105,9 +108,10 @@ def datasets():
         except (ValueError, OSError):
             pass
     result.append(dataset_meta("demo", "模拟市场", DEMO_DATES, 160, FIELDS))
-    for path in sorted((STATE / "datasets").glob("*.json")):
-        if path.with_suffix(".npz").is_file():
-            result.append(json.loads(path.read_bytes()))
+    with file_lock:
+        for path in sorted((STATE / "datasets").glob("*.json")):
+            if path.with_suffix(".npz").is_file():
+                result.append(json.loads(path.read_bytes()))
     return result
 
 
@@ -171,10 +175,11 @@ def import_csv(payload, name, *, instruments=None):
         raise ValueError("数据集名称应为 1 到 48 个字符")
     key = "csv-" + hashlib.sha256(payload).hexdigest()[:20]
     base = csv_path(key)
-    if instruments is None and all(base.with_suffix(s).is_file() for s in (".json", ".npz", ".bars")):
-        existing = json.loads(base.with_suffix(".json").read_bytes())
-        if existing.get("provider"):
-            return existing
+    with file_lock:
+        if instruments is None and all(base.with_suffix(s).is_file() for s in (".json", ".npz", ".bars")):
+            existing = json.loads(base.with_suffix(".json").read_bytes())
+            if existing.get("provider"):
+                return existing
     try:
         reader = csv.DictReader(io.StringIO(payload.decode("utf-8-sig"), newline=""), strict=True)
     except UnicodeError as exc:
@@ -234,8 +239,9 @@ def store_csv(meta, dates, panels, items):
                 output.write(json.dumps(item, ensure_ascii=False, separators=(",", ":"), allow_nan=False))
             output.write("]")
         temp.with_suffix(".json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
-        for suffix in (".npz", ".bars", ".json"):
-            temp.with_suffix(suffix).replace(base.with_suffix(suffix))
+        with file_lock:
+            for suffix in (".npz", ".bars", ".json"):
+                temp.with_suffix(suffix).replace(base.with_suffix(suffix))
     return meta
 
 
@@ -247,9 +253,14 @@ def csv_path(key):
 
 def csv_bars(key):
     base = csv_path(key)
-    if not base.with_suffix(".json").is_file() or not base.with_suffix(".npz").is_file():
-        raise FileNotFoundError
-    return base.with_suffix(".bars").read_bytes()
+    with file_lock:
+        if not base.with_suffix(".json").is_file() or not base.with_suffix(".npz").is_file():
+            raise FileNotFoundError
+        return base.with_suffix(".bars").read_bytes()
+
+
+def remove_dataset(key):
+    remove_records([csv_path(key)], ".npz", optional=(".bars",))
 
 
 def load_market(cfg, formula, device):

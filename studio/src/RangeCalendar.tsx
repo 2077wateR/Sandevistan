@@ -1,3 +1,4 @@
+import { tr, locale } from './i18n.ts'
 import { useRef } from 'react'
 import { DateRangePicker } from './prism/shared/arc/free/date-range-picker/date-range-picker'
 import './prism/shared/arc/free/foundation.css'
@@ -41,15 +42,21 @@ export default function RangeCalendar({
         className="period-picker"
         value={value.start && value.end && value.start <= value.end ? calendarRange(value) : null}
         onChange={(r) => change({ start: isoDay(r.start), end: isoDay(r.end) })}
-        label={name + '日期范围'}
-        placeholder="选择起止日期"
+        label={tr('{0}日期范围', name)}
+        placeholder={tr('选择起止日期')}
         minDate={localDay(source.start)}
         maxDate={localDay(source.end)}
-        locale="zh-CN"
+        locale={locale}
+        formatDate={isoDay}
+        editableEndpoints
         weekStartsOn={1}
         months="auto"
-        boundary={() => scope.current?.closest('.modal-body') ?? null}
-        presets={years.map((r) => ({ label: r.start.slice(0, 4) + ' 年', range: () => calendarRange(r) }))}
+        boundary={() => scope.current?.closest('.modal-body, .messages') ?? null}
+        presets={years.map((r) => ({
+          label: tr('{0} 年', r.start.slice(0, 4)),
+          jumpWhilePicking: true,
+          range: () => calendarRange(r),
+        }))}
       />
     </div>
   )

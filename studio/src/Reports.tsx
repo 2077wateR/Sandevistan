@@ -1,3 +1,6 @@
+import { strategyName, datasetName, nodeName } from './display.ts'
+import { serviceText } from './serviceText.ts'
+import { tr, locale } from './i18n.ts'
 import {
   Table,
   TableBody,
@@ -51,6 +54,7 @@ import { Empty, IconButton, Pages, SelectField, Modal } from './ui.tsx'
 import { Sparkline } from './Chart.tsx'
 import { Sensitivity } from './Sensitivity.tsx'
 import { PeriodResults } from './PeriodResults.tsx'
+import { TableScroll } from './TableScroll.tsx'
 
 const main: Field[] = ['total', 'annual_return', 'sharpe', 'max_drawdown', 'win_rate', 'ic_mean', 'icir']
 const factor: Field[] = [
@@ -90,21 +94,19 @@ function TransferSummary({ stats }: { stats: TransferStats }) {
   const saved = stats.panelBytes + stats.kernelBytes - stats.panelUploaded - stats.kernelUploaded
   return (
     <div className="gpu-traffic">
-      <span>
-        上传 {byteSize(stats.sent)} · 下载 {byteSize(stats.received)}
-      </span>
+      <span>{tr('上传 {0} · 下载 {1}', byteSize(stats.sent), byteSize(stats.received))}</span>
       {stats.cacheEnabled ? (
         <>
           <span>
-            缓存命中 {stats.hits} 次 · 增量 {stats.patches} 次 · 少传 {byteSize(saved)}
+            {tr('缓存命中 {0} 次 · 增量 {1} 次 · 少传 {2}', stats.hits, stats.patches, byteSize(saved))}
           </span>
           <span>
-            行情与因子 {byteSize(stats.panelUploaded)} · 内核 {byteSize(stats.kernelUploaded)}
+            {tr('行情与因子 {0} · 内核 {1}', byteSize(stats.panelUploaded), byteSize(stats.kernelUploaded))}
           </span>
-          {stats.unsaved > 0 && <span>{stats.unsaved} 个数据块未能写入缓存</span>}
+          {stats.unsaved > 0 && <span>{tr('{0} 个数据块未能写入缓存', stats.unsaved)}</span>}
         </>
       ) : stats.cacheRequested ? (
-        <span>远端缓存不可用，已直接传输</span>
+        <span>{tr('远端缓存不可用，已直接传输')}</span>
       ) : null}
     </div>
   )
@@ -118,9 +120,9 @@ function Daily({ run, row }: { run: Run; row: Row }) {
   if (reverse) indices.reverse()
   return (
     <>
-      <div className="table-scroll" role="region" aria-label="逐日明细" tabIndex={0}>
+      <TableScroll label={tr('逐日明细')}>
         <Table>
-          <TableCaption className="sr-only">组合 {idLabel(row.id)} 逐日明细</TableCaption>
+          <TableCaption className="sr-only">{tr('组合 {0} 逐日明细', idLabel(row.id))}</TableCaption>
           <TableHeader>
             <TableRow>
               <TableHead scope="col" aria-sort={reverse ? 'descending' : 'ascending'}>
@@ -131,16 +133,24 @@ function Daily({ run, row }: { run: Run; row: Row }) {
                     setPage(0)
                   }}
                 >
-                  结算日{reverse ? <ArrowDown /> : <ArrowUp />}
+                  {tr('结算日')}
+                  {reverse ? <ArrowDown /> : <ArrowUp />}
                 </button>
               </TableHead>
-              {['累计收益', '等权基准', '当日收益', '基准当日', '策略回撤', '双边换手', 'IC', 'Rank IC'].map(
-                (title) => (
-                  <TableHead scope="col" key={title}>
-                    {title}
-                  </TableHead>
-                ),
-              )}
+              {[
+                tr('累计收益'),
+                tr('等权基准'),
+                tr('当日收益'),
+                tr('基准当日'),
+                tr('策略回撤'),
+                tr('双边换手'),
+                'IC',
+                'Rank IC',
+              ].map((title) => (
+                <TableHead scope="col" key={title}>
+                  {title}
+                </TableHead>
+              ))}
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -159,11 +169,19 @@ function Daily({ run, row }: { run: Run; row: Row }) {
             ))}
           </TableBody>
         </Table>
-      </div>
-      <Pages count={indices.length} index={page} size={size} change={setPage} label="个交易日" />
+      </TableScroll>
+      <Pages
+        count={indices.length}
+        index={page}
+        size={size}
+        change={setPage}
+        summary={tr('共 {0} 个交易日', indices.length)}
+      />
     </>
   )
 }
+
+const englishMonth = new Intl.DateTimeFormat('en-US', { month: 'short' })
 
 function Monthly({ row }: { row: Row }) {
   const years = Object.keys(row.periods)
@@ -172,60 +190,56 @@ function Monthly({ row }: { row: Row }) {
     .reverse()
   const months = Array.from({ length: 12 }, (_, i) => idLabel(i))
   return (
-    <div className="table-scroll" role="region" aria-label="月度收益" tabIndex={0}>
-      <table className="heatmap">
-        <caption className="sr-only">组合 {idLabel(row.id)} 各月扣费后复合收益</caption>
-        <thead>
-          <tr>
-            <th scope="col">年份</th>
-            {months.map((m) => (
-              <th scope="col" key={m}>
-                {+m} 月
-              </th>
-            ))}
-            <th scope="col">年内累计</th>
-          </tr>
-        </thead>
-        <tbody>
-          {years.map((year) => (
-            <tr key={year}>
-              <th scope="row">{year}</th>
-              {months.map((m) => {
-                const value = row.periods[year + '-' + m]
-                return (
-                  <td key={m}>
-                    {value == null ? (
-                      '—'
-                    ) : (
-                      <span
-                        className={tone(value)}
-                        style={{
-                          background: `color-mix(in srgb, currentColor ${Math.min(20, Math.abs(value) * 130)}%, transparent)`,
-                        }}
-                      >
-                        {pct(value, true)}
-                      </span>
-                    )}
-                  </td>
-                )
-              })}
-              <td className={tone(row.periods[year])}>{pct(row.periods[year], true)}</td>
+    <>
+      <TableScroll label={tr('月度收益')}>
+        <table className="heatmap">
+          <caption className="sr-only">{tr('组合 {0} 各月扣费后复合收益', idLabel(row.id))}</caption>
+          <thead>
+            <tr>
+              <th scope="col">{tr('年份')}</th>
+              {months.map((m) => (
+                <th scope="col" key={m}>
+                  {locale === 'en-US' ? englishMonth.format(new Date(2000, +m - 1, 1)) : tr('{0} 月', +m)}
+                </th>
+              ))}
+              <th scope="col">{tr('年内累计')}</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
-      <p className="table-note">按收益结算日归入月份，年内累计仅涵盖回测区间。横线代表没有数据。</p>
-    </div>
+          </thead>
+          <tbody>
+            {years.map((year) => (
+              <tr key={year}>
+                <th scope="row">{year}</th>
+                {months.map((m) => {
+                  const value = row.periods[year + '-' + m]
+                  return (
+                    <td key={m}>
+                      {value == null ? (
+                        '—'
+                      ) : (
+                        <span
+                          className={tone(value)}
+                          style={{
+                            background: `color-mix(in srgb, currentColor ${Math.min(20, Math.abs(value) * 130)}%, transparent)`,
+                          }}
+                        >
+                          {pct(value, true)}
+                        </span>
+                      )}
+                    </td>
+                  )
+                })}
+                <td className={tone(row.periods[year])}>{pct(row.periods[year], true)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </TableScroll>
+      <p className="table-note">{tr('按收益结算日归入月份，年内累计仅涵盖回测区间。横线代表没有数据。')}</p>
+    </>
   )
 }
 
-type GridSort = { field: string; title: string; direction: 'ascending' | 'descending' }
-
-const sortActions = {
-  default: { Icon: ArrowUpDown, next: 'ascending', description: '升序排列' },
-  ascending: { Icon: ArrowUp, next: 'descending', description: '降序排列' },
-  descending: { Icon: ArrowDown, next: null, description: '恢复默认排序' },
-} as const
+type GridSort = { field: string; direction: 'ascending' | 'descending' }
 
 function GridTable({
   run,
@@ -244,12 +258,16 @@ function GridTable({
   reset: () => void
   onApply: (row: Row) => void
 }) {
+  const sortActions = {
+    default: { Icon: ArrowUpDown, next: 'ascending', description: tr('升序排列') },
+    ascending: { Icon: ArrowUp, next: 'descending', description: tr('降序排列') },
+    descending: { Icon: ArrowDown, next: null, description: tr('恢复默认排序') },
+  } as const
   const cols = isIC ? factor : main
   const defaultField = isIC ? 'ic_mean' : 'sharpe'
   const [sort, setSort] = useState<GridSort | null>(null)
   const order: GridSort = sort ?? {
     field: defaultField,
-    title: metricLabels[defaultField],
     direction: 'descending',
   }
   const [detail, setDetail] = useState<Row | null>(null)
@@ -281,7 +299,7 @@ function GridTable({
           type="button"
           aria-description={description}
           onClick={() => {
-            setSort(next ? { field, title, direction: next } : null)
+            setSort(next ? { field, direction: next } : null)
             setPage(0)
           }}
         >
@@ -298,28 +316,30 @@ function GridTable({
   )
   return (
     <>
-      <div
-        className="table-scroll"
-        role="region"
-        aria-label={isIC ? '因子表现' : '参数组合表现'}
-        tabIndex={0}
-      >
+      <TableScroll label={isIC ? tr('因子表现') : tr('参数组合表现')}>
         <span role="status" className="sr-only">
-          {sort ? '按' : '默认按'}
-          {order.title}
-          {order.direction === 'ascending' ? '升序' : '降序'}排列
+          {tr(
+            sort ? '按{0}{1}排列' : '默认按{0}{1}排列',
+            order.field === 'id'
+              ? tr('组合')
+              : order.field.startsWith('p:')
+                ? order.field.slice(2)
+                : metricLabels[order.field as Field],
+            order.direction === 'ascending' ? tr('升序') : tr('降序'),
+          )}
         </span>
         <Table className="grid-table">
           <TableCaption className="sr-only">
-            {isIC ? '因子分析' : '网格回测结果'}，选择组合可同步切换曲线
+            {isIC ? tr('因子分析') : tr('网格回测结果')}
+            {tr('，选择组合可同步切换曲线')}
           </TableCaption>
           <TableHeader>
             <TableRow>
-              {header('id', '组合')}
+              {header('id', tr('组合'))}
               {axes.map((a) => header('p:' + a.name, a.name))}
               {cols.map((key) => header(key, metricLabels[key]))}
-              {!isIC && <TableHead scope="col">收益走势</TableHead>}
-              <TableHead scope="col">操作</TableHead>
+              {!isIC && <TableHead scope="col">{tr('收益走势')}</TableHead>}
+              <TableHead scope="col">{tr('操作')}</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -334,7 +354,7 @@ function GridTable({
                   <button
                     type="button"
                     className="choose"
-                    aria-label={'查看组合 ' + idLabel(r.id)}
+                    aria-label={tr('查看组合 {0}', idLabel(r.id))}
                     aria-pressed={r.id === row.id}
                     onClick={(e) => {
                       e.stopPropagation()
@@ -363,26 +383,26 @@ function GridTable({
                       setDetail(r)
                     }}
                   >
-                    详情
+                    {tr('详情')}
                   </button>
                 </TableCell>
               </TableRow>
             ))}
           </TableBody>
         </Table>
-      </div>
+      </TableScroll>
       {!rows.length ? (
-        <Empty title="没有符合条件的组合" icon={ScanSearch}>
+        <Empty title={tr('没有符合条件的组合')} icon={ScanSearch}>
           <button type="button" className="button" onClick={reset}>
-            清空筛选
+            {tr('清空筛选')}
           </button>
         </Empty>
       ) : (
-        <Pages count={rows.length} label="组" index={page} size={size} change={setPage} />
+        <Pages count={rows.length} index={page} size={size} change={setPage} />
       )}
       {detail && (
         <Modal
-          title={'组合 #' + idLabel(detail.id) + '  ·  ' + run.config.name}
+          title={tr('组合 #{0}  ·  {1}', idLabel(detail.id), strategyName(run.config))}
           close={() => setDetail(null)}
           icon={ChartNoAxesColumn}
         >
@@ -399,11 +419,22 @@ function GridTable({
               )}
             </dl>
             <p className="subtle">
-              {run.source.name} · {run.baseDate} 至 {run.dates.at(-1)} · {run.dates.length} 个结算日
+              {tr(
+                '{0} · {1} 至 {2} · {3} 个结算日',
+                datasetName(run.source),
+                run.baseDate,
+                run.dates.at(-1),
+                run.dates.length,
+              )}
             </p>
             <p className="subtle">
-              {run.config.mode === 'long_short' ? '五分组多空' : 'Top ' + run.config.topK} · 每{' '}
-              {run.config.rebalance} 日调仓 · 单边 {run.config.feeBps} bp · 滞后 {run.config.lag} 日
+              {run.config.mode === 'long_short' ? tr('五分组多空') : 'Top ' + run.config.topK}{' '}
+              {tr(
+                '· 每 {0} 日调仓 · 单边 {1} bp · 滞后 {2} 日',
+                run.config.rebalance,
+                run.config.feeBps,
+                run.config.lag,
+              )}
             </p>
           </div>
           <div className="actions">
@@ -415,7 +446,7 @@ function GridTable({
                 setDetail(null)
               }}
             >
-              查看曲线
+              {tr('查看曲线')}
             </button>
             <button
               type="button"
@@ -425,7 +456,7 @@ function GridTable({
                 setDetail(null)
               }}
             >
-              用此组合新建策略
+              {tr('用此组合新建策略')}
             </button>
           </div>
         </Modal>
@@ -464,15 +495,15 @@ export function Reports({
       <section className="panel reports">
         <div className="reports-bar">
           <div className="arc-ui studio-control report-tabs">
-            <TabsList className="tabs" aria-label="回测报表">
+            <TabsList className="tabs" aria-label={tr('回测报表')}>
               <TabsTrigger value="grid">
-                网格结果 <span className="count">{run?.rows.length ?? 0}</span>
+                {tr('网格结果')} <span className="count">{run?.rows.length ?? 0}</span>
               </TabsTrigger>
-              {!!report?.extraResults?.length && <TabsTrigger value="ranges">时段对比</TabsTrigger>}
-              <TabsTrigger value="heat">参数热图</TabsTrigger>
-              <TabsTrigger value="ic">因子分析</TabsTrigger>
-              <TabsTrigger value="months">月度收益</TabsTrigger>
-              <TabsTrigger value="days">逐日明细</TabsTrigger>
+              {!!report?.extraResults?.length && <TabsTrigger value="ranges">{tr('时段对比')}</TabsTrigger>}
+              <TabsTrigger value="heat">{tr('参数热图')}</TabsTrigger>
+              <TabsTrigger value="ic">{tr('因子分析')}</TabsTrigger>
+              <TabsTrigger value="months">{tr('月度收益')}</TabsTrigger>
+              <TabsTrigger value="days">{tr('逐日明细')}</TabsTrigger>
             </TabsList>
           </div>
           {report && row && (
@@ -485,11 +516,12 @@ export function Reports({
                   onClick={() => setShow(!show)}
                 >
                   <ListFilter size={15} />
-                  筛选{filters > 0 ? ' ' + filters : ''}
+                  {tr('筛选')}
+                  {filters > 0 ? ' ' + filters : ''}
                   {show ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
                 </button>
               ) : tab !== 'ranges' ? (
-                <span className="subtle">组合 #{idLabel(row.id)}</span>
+                <span className="subtle">{tr('组合 #{0}', idLabel(row.id))}</span>
               ) : null}
               <button
                 className="button compact"
@@ -497,7 +529,7 @@ export function Reports({
                 onClick={() => exportCsv(report, row, tab, rangeIndex)}
               >
                 <Download size={15} />
-                导出 CSV
+                {tr('导出 CSV')}
               </button>
             </div>
           )}
@@ -506,7 +538,7 @@ export function Reports({
           <div className="filters period-toolbar">
             <SelectField
               className="inline-select"
-              label="报表时段"
+              label={tr('报表时段')}
               value={String(rangeIndex)}
               onValueChange={(v) => changeRange(+v)}
               options={dateWindows(run.config).map((r, i) => ({
@@ -514,25 +546,25 @@ export function Reports({
                 label: rangeLabel(i) + '　' + rangeText(r),
               }))}
             />
-            <span className="subtle">导出当前时段 · 全部时段请在「时段对比」中导出</span>
+            <span className="subtle">{tr('导出当前时段 · 全部时段请在「时段对比」中导出')}</span>
           </div>
         ) : null}
         {run && row && show && canFilter && (
           <div className="filters">
             <div className="arc-ui studio-control report-checks">
               <Checkbox
-                label="仅正收益"
+                label={tr('仅正收益')}
                 checked={filter.profit}
                 onCheckedChange={(checked) => setFilter({ ...filter, profit: checked === true })}
               />
               <Checkbox
-                label="仅正 IC"
+                label={tr('仅正 IC')}
                 checked={filter.ic}
                 onCheckedChange={(checked) => setFilter({ ...filter, ic: checked === true })}
               />
             </div>
             <label>
-              最低夏普{' '}
+              {tr('最低夏普')}{' '}
               <Input
                 type="number"
                 step="0.1"
@@ -541,10 +573,10 @@ export function Reports({
               />
             </label>
             <button type="button" className="plain accent" onClick={() => setFilter(clean)}>
-              清空筛选
+              {tr('清空筛选')}
             </button>
-            <span className="subtle">导出包含全部组合</span>
-            <IconButton icon={X} label="收起筛选" className="end" onClick={() => setShow(false)} />
+            <span className="subtle">{tr('导出包含全部组合')}</span>
+            <IconButton icon={X} label={tr('收起筛选')} className="end" onClick={() => setShow(false)} />
           </div>
         )}
         <TabsContent forceMount value={tab} className="report-body">
@@ -576,31 +608,47 @@ export function Reports({
               />
             )
           ) : (
-            <Empty title="暂无报告" detail="完成首次回测后，所有参数组合的结果将在这里列出。" icon={Table2} />
+            <Empty
+              title={tr('暂无报告')}
+              detail={tr('完成首次回测后，所有参数组合的结果将在这里列出。')}
+              icon={Table2}
+            />
           )}
         </TabsContent>
         {run && (
           <div className="report-source">
-            <Check size={13} /> {run.source.name} · {run.source.count.toLocaleString()} 个标的 ·{' '}
-            {run.baseDate} 至 {run.dates.at(-1)} · {run.node || '本机'} · {run.device}
+            <Check size={13} />{' '}
+            {tr(
+              '{0} · {1} 个标的 · {2} 至 {3} ·',
+              datasetName(run.source),
+              run.source.count.toLocaleString(locale),
+              run.baseDate,
+              run.dates.at(-1),
+            )}{' '}
+            {nodeName(run.node)} · {serviceText(run.device)}
           </div>
         )}
         {run?.scheduling && (
           <div className="gpu-routing" role="status">
-            智能调度 · {run.scheduling.reason} · 使用 {run.scheduling.used}/{run.scheduling.selected} 张
+            {tr(
+              run.scheduling.dispatch === 'guided'
+                ? '动态分配 · {0} · 使用 {1}/{2} 张'
+                : '智能调度 · {0} · 使用 {1}/{2} 张',
+              serviceText(run.scheduling.reason),
+              run.scheduling.used,
+              run.scheduling.selected,
+            )}
           </div>
         )}
         {run?.transfer && !run.devices && <TransferSummary stats={run.transfer} />}
         {run?.devices && (
-          <ul className="gpu-results" aria-label="本次回测显卡分工">
+          <ul className="gpu-results" aria-label={tr('本次回测显卡分工')}>
             {run.devices.map((d, i) => (
               <li key={i}>
                 <span>
-                  {d.node || '本机'} · GPU {d.ordinal} · {cardName(d.device)}
+                  {d.node || tr('本机')} · GPU {d.ordinal} · {cardName(d.device)}
                 </span>
-                <b>
-                  {d.total} 次 · {d.seconds.toFixed(2)} s
-                </b>
+                <b>{tr('{0} 次 · {1} s', d.total, d.seconds.toFixed(2))}</b>
                 {d.transfer && <TransferSummary stats={d.transfer} />}
               </li>
             ))}

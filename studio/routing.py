@@ -116,6 +116,34 @@ def _assign(costs, windows, width):
     return allocation, max(elapsed)
 
 
+def schedule(directory, cfg, formula, targets, policy):
+    """Only estimate remote admission when the controller has the data locally.
+
+    'manual' remains an explicit API compatibility mode. The Studio UI always
+    requests automatic scheduling. 'guided' forces the confirmed devices into
+    the live queue, including for small jobs and reproducible benchmarks.
+    """
+    if policy == "manual":
+        return targets, None
+    if policy not in ("auto", "guided") or len(targets) < 2:
+        raise ValueError("智能调度需要多张显卡和有效的调度方式")
+    remote = sum(node is not None for node, _ in targets)
+    if (
+        policy == "auto" and 0 < remote < len(targets)
+        and all(node is None or "package" in req for node, req in targets)
+    ):
+        return choose(directory, cfg, formula, targets)
+    return targets, {
+        "mode": policy,
+        "dispatch": "guided",
+        "selected": len(targets),
+        "used": len(targets),
+        "remote": remote,
+        "measured": 0,
+        "reason": "按显卡实际处理速度分批执行",
+    }
+
+
 def choose(directory, cfg, formula, targets):
     locals_ = [i for i, (node, _) in enumerate(targets) if node is None]
     if (
@@ -165,29 +193,33 @@ def choose(directory, cfg, formula, targets):
                 unit[-1] += payload * (groups - 1) / width / link
             if "rate" not in row:
                 unit[-1] += days * 24 / link + 0.012 * groups / width
+        if node and not req["package"].get("cache") and row.get("probeWorkload") == signature:
+            # A worker that only finished its probe has no steady-state rate.
+            # Its observed latency already includes connection and upload.
+            # Apply it once, as a floor on the first predicted completion.
+            earliest = min(f + u for f, u in zip(first, unit))
+            initial = max(initial, _value(row, "probeSeconds", 0) - earliest)
         costs.append((initial, first, unit))
     local_plan, local_time = _assign([costs[i] for i in locals_], windows, width)
     plan, predicted = _assign(costs, windows, width)
-    # Hysteresis prevents marginal speedups from paying an extra process
-    # startup. Explicit manual selections always bypass this decision.
+    # The predicted split is only used to select GPUs. Once admitted, workers
+    # pull real batches as they finish rather than running that split.
     if local_time - predicted < max(0.25, 0.1 * local_time):
-        active = [i for i in range(len(locals_)) if any(row[i] for row in local_plan)]
-        plan = [[row[i] for i in active] for row in local_plan]
-        active = [locals_[i] for i in active]
+        active = [index for i, index in enumerate(locals_) if any(row[i] for row in local_plan)]
         predicted = local_time
     else:
         active = [i for i in range(len(targets)) if any(row[i] for row in plan)]
-        plan = [[row[i] for i in active] for row in plan]
     chosen = []
     for rank, index in enumerate(active):
         node, old = targets[index]
         req = {k: v for k, v in old.items() if k != "shard"}
         if len(active) > 1:
-            req.update(shard=[rank, len(active)], allocation=plan)
+            req["shard"] = [rank, len(active)]
         chosen.append((node, req))
     remote = sum(node is not None for node, _ in chosen)
     return chosen, {
         "mode": "auto",
+        "dispatch": "guided" if len(active) > 1 else "single",
         "selected": len(targets),
         "used": len(active),
         "remote": remote,
@@ -223,6 +255,15 @@ def observe(directory, targets, result):
         if not node:
             continue
         transfer = lane.get("transfer", {})
+        if (
+            result.get("scheduling", {}).get("dispatch") == "guided"
+            and lane.get("workCells") == 0 and not transfer.get("cacheRequested")
+            and _value(lane, "seconds", None) is not None
+        ):
+            item.update(probeWorkload=_workload(cfg), probeSeconds=lane["seconds"])
+        else:
+            item.pop("probeWorkload", None)
+            item.pop("probeSeconds", None)
         upload = transfer.get("panelUploaded", 0) + transfer.get("kernelUploaded", 0)
         _smooth(item, "connect", _value(transfer, "connectSeconds", 0.4))
         if upload >= 256 * 1024 and transfer.get("uploadSeconds", 0) > 0:

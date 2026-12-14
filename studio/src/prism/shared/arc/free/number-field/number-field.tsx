@@ -1,4 +1,5 @@
 "use client";
+import { tr } from "../../../../../i18n.ts";
 
 import { AnimatePresence, animate, motion, useMotionValue, useReducedMotion, useTransform, type MotionValue, type Variants } from "motion/react";
 import { Minus, Plus } from "lucide-react";
@@ -221,7 +222,7 @@ function StepButton({ toward, label, disabled, controls, limit, pressed, iconRef
   const Icon = toward > 0 ? Plus : Minus;
   // A limit dims the button but keeps it focusable, so a press there strains the value instead of dropping focus.
   // Mouse presses keep focus where it was: an open draft commits with the step, and the stepper never steals the ring.
-  return <button type="button" className={styles.step} disabled={disabled} aria-controls={controls} aria-label={`${toward > 0 ? "增加" : "减少"} ${label}`} aria-disabled={limit || undefined} data-pressed={pressed || undefined}
+  return <button type="button" className={styles.step} disabled={disabled} aria-controls={controls} aria-label={tr(toward > 0 ? "增加 {0}" : "减少 {0}", label)} aria-disabled={limit || undefined} data-pressed={pressed || undefined}
     onPointerDown={event => { if (event.button === 0) onPress(); }} onPointerUp={onRelease} onPointerLeave={onRelease} onPointerCancel={onRelease}
     onMouseDown={event => event.preventDefault()} onClick={event => { if (event.detail === 0) onActivate(); }} onContextMenu={event => event.preventDefault()}>
     <span ref={iconRef} className={styles.icon}><Icon size={16} strokeWidth={1.75} aria-hidden="true" /></span>
@@ -332,7 +333,7 @@ export function NumberField({ label, value, defaultValue = 0, onValueChange, val
     if (draftError && source !== "type") setEditing(false);
     const clamped = clamp(next);
     const limit = Math.sign(next - clamped);
-    if (limit && source !== "scrub") { strain(limit > 0 ? 1 : -1, source); setAnnouncement(`${spoken(clamped)}, ${limit > 0 ? "上限" : "下限"}`); }
+    if (limit && source !== "scrub") { strain(limit > 0 ? 1 : -1, source); setAnnouncement(`${spoken(clamped)}, ${limit > 0 ? tr("上限") : tr("下限")}`); }
     else if (source === "button" && clamped !== latest.current) setAnnouncement(spoken(clamped));
     if (clamped === latest.current) return false;
     latest.current = clamped;
@@ -452,7 +453,7 @@ export function NumberField({ label, value, defaultValue = 0, onValueChange, val
   const outside: 1 | -1 | 0 = typed === null ? 0 : typed > max ? 1 : typed < min && underWarn ? -1 : 0;
   const noteEdge = limitHint ? outside || pushed : 0;
   const noteLimit = noteEdge > 0 ? max : min;
-  const noteText = !noteEdge ? "" : typeof limitHint === "function" ? limitHint(noteEdge > 0 ? "max" : "min", noteLimit) : `${noteEdge > 0 ? "上限" : "下限"} ${spoken(noteLimit)}`;
+  const noteText = !noteEdge ? "" : typeof limitHint === "function" ? limitHint(noteEdge > 0 ? "max" : "min", noteLimit) : `${noteEdge > 0 ? tr("上限") : tr("下限")} ${spoken(noteLimit)}`;
   const describedBy = [hintId, draftError ? inputId + "-error" : undefined, outside && limitHint ? limitId : undefined].filter(Boolean).join(" ") || undefined;
 
   return <div className={styles.field} data-size={size}>

@@ -8,7 +8,7 @@ import { motionTokens } from "../lib/motion-tokens";
 import styles from "./tooltip.module.css";
 
 export interface TooltipProps {
-  /** Allow an explanation button to be tapped on touch screens without disabling hover or focus. */
+  /** Let a click, tap or keyboard activation pin an explanation independently of hover. */
   tapToToggle?: boolean;
   portalContainer?: HTMLElement | null;
   contentClassName?: string;
@@ -66,8 +66,11 @@ function TooltipText({ text }: { text: string }) {
 export function Tooltip({ content, children, tapToToggle, portalContainer, contentClassName, side = "top", defaultOpen = false }: TooltipProps) {
   const isWarm = useSyncExternalStore(warmth.subscribe, warmth.get, () => false);
   // Controlled so the instant flag lands in the same render that mounts the content (Radix reports uncontrolled changes a frame late).
-  const [open, setOpen] = useState(defaultOpen);
-  const tap = useRef<boolean | null>(null);
+  const [preview, setPreview] = useState(defaultOpen);
+  const [pinned, setPinned] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const open = preview || pinned;
+  const dismiss = () => { setPreview(false); setPinned(false); };
   const [instant, setInstant] = useState(false);
   useEffect(() => {
     if (!open) return;
@@ -75,18 +78,25 @@ export function Tooltip({ content, children, tapToToggle, portalContainer, conte
     return warmth.closed;
   }, [open]);
   return <TooltipPrimitive.Provider delayDuration={DELAY} skipDelayDuration={0}>
-    <TooltipPrimitive.Root open={open} delayDuration={isWarm ? 0 : DELAY} onOpenChange={next => { if (next) setInstant(warmth.get()); setOpen(next); }}>
-      <TooltipPrimitive.Trigger asChild
-        onPointerDown={event => { tap.current = tapToToggle && event.pointerType === "touch" ? open : null; }}
+    <TooltipPrimitive.Root open={open} delayDuration={isWarm ? 0 : DELAY} onOpenChange={next => { if (next) setInstant(warmth.get()); setPreview(next); }}>
+      <TooltipPrimitive.Trigger asChild ref={trigger}
+        onBlur={dismiss}
         onClick={event => {
-          if (tap.current === null || event.detail === 0) return;
+          if (!tapToToggle) return;
           event.preventDefault();
-          setOpen(!tap.current);
-          tap.current = null;
+          setInstant(true);
+          setPreview(false);
+          setPinned(value => !value);
         }}
       >{children}</TooltipPrimitive.Trigger>
       <TooltipPrimitive.Portal container={portalContainer}>
-        <TooltipPrimitive.Content className={[styles.tooltip, contentClassName].filter(Boolean).join(" ")} collisionBoundary={portalContainer ?? undefined} data-instant={instant || undefined} side={side} sideOffset={8} collisionPadding={12}>
+        <TooltipPrimitive.Content className={[styles.tooltip, contentClassName].filter(Boolean).join(" ")} collisionBoundary={portalContainer ?? undefined} data-instant={instant || undefined} side={side} sideOffset={8} collisionPadding={12}
+          onEscapeKeyDown={dismiss}
+          onPointerDownOutside={event => {
+            const target = event.target;
+            if (target instanceof Node && trigger.current?.contains(target)) return;
+            dismiss();
+          }}>
           {typeof content === "string" || typeof content === "number" ? <TooltipText text={String(content)}/> : content}
         </TooltipPrimitive.Content>
       </TooltipPrimitive.Portal>

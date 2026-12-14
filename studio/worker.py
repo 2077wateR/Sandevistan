@@ -12,29 +12,34 @@ def send(**data):
     sys.stdout.buffer.flush()
 
 
-def main():
-    request = json.load(sys.stdin.buffer)
+def resolve_devices(request):
+    ordinal = request["ordinal"]
+    demo_ordinal = None
+    if request.get("uuid") or request.get("demoUuid"):
+        import torch
+
+        ids = [
+            str(getattr(torch.cuda.get_device_properties(i), "uuid", "")).lower()
+            for i in range(torch.cuda.device_count())
+        ]
+
+        def resolve(key):
+            identity = request[key].lower()
+            if identity not in ids:
+                raise ValueError("CUDA 设备列表已变化，请重新检测并选择显卡")
+            return ids.index(identity)
+
+        if request.get("uuid"):
+            ordinal = resolve("uuid")
+        if request.get("demoUuid"):
+            demo_ordinal = resolve("demoUuid")
+    return ordinal, demo_ordinal
+
+
+def main(*, pull=None):
     try:
-        ordinal = request["ordinal"]
-        demo_ordinal = None
-        if request.get("uuid") or request.get("demoUuid"):
-            import torch
-
-            ids = [
-                str(getattr(torch.cuda.get_device_properties(i), "uuid", "")).lower()
-                for i in range(torch.cuda.device_count())
-            ]
-
-            def resolve(key):
-                identity = request[key].lower()
-                if identity not in ids:
-                    raise ValueError("CUDA 设备列表已变化，请重新检测并选择显卡")
-                return ids.index(identity)
-
-            if request.get("uuid"):
-                ordinal = resolve("uuid")
-            if request.get("demoUuid"):
-                demo_ordinal = resolve("demoUuid")
+        request = json.loads(sys.stdin.buffer.readline()) if pull else json.load(sys.stdin.buffer)
+        ordinal, demo_ordinal = resolve_devices(request)
 
         def progress(done, total, message):
             send(done=done, total=total, message=message)
@@ -46,6 +51,7 @@ def main():
             package=request.get("package"),
             shard=request.get("shard"),
             allocation=request.get("allocation"),
+            pull=pull,
             demo_ordinal=demo_ordinal,
         )
         send(result=result)

@@ -13,7 +13,10 @@ from urllib.parse import unquote, urlsplit
 from . import ai_settings, assistant, devices, market
 from .engine import validate
 from .formula import FIELDS, FUNCTIONS, MAX_GRID
-from .jobs import Scheduler, encode, history, remove_run, run_path
+from .jobs import Scheduler, encode, history, remove_runs, run_path
+from .plugins.rdagent import research, runtime
+from .plugins.rdagent import service as mining
+from .records import file_lock
 from .templates import TEMPLATES, default_config
 
 WEB = Path(__file__).parent / "dist"
@@ -83,8 +86,18 @@ def post(path, obj):
         return SCHEDULER.submit(obj)
     if path == "/api/jobs/cancel":
         return SCHEDULER.cancel(obj["id"])
+    if path == "/api/mining/preview":
+        return research.preview(obj)
+    if path == "/api/mining/install":
+        return runtime.start_install()
+    if path == "/api/mining":
+        return mining.submit(SCHEDULER, obj)
+    if path == "/api/mining/remove":
+        return mining.remove(SCHEDULER, obj.get("id"))
     if path == "/api/runs/remove":
-        remove_run(obj["id"])
+        if ("id" in obj) == ("ids" in obj):
+            raise ValueError("请求格式无效")
+        remove_runs([obj["id"]] if "id" in obj else obj["ids"])
         return history()
     if path == "/api/assistant":
         return assistant.respond(obj)
@@ -97,10 +110,11 @@ def post(path, obj):
     if path == "/api/assistant/models":
         return assistant.list_models(obj)
     if path == "/api/datasets/remove":
-        base = market.csv_path(obj["id"])
-        base.with_suffix(".json").unlink()
-        base.with_suffix(".npz").unlink(missing_ok=True)
-        base.with_suffix(".bars").unlink(missing_ok=True)
+        with SCHEDULER.lock:
+            active = SCHEDULER.jobs.get(SCHEDULER.active)
+            if active and active.get("dataset") == obj["id"]:
+                raise ValueError("任务正在使用这份行情，请在任务结束后删除")
+            market.remove_dataset(obj["id"])
         return market.datasets()
     raise FileNotFoundError
 
@@ -159,7 +173,10 @@ class Handler(BaseHTTPRequestHandler):
             if method == "POST":
                 csv_upload = path == "/api/datasets"
                 size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= (16 * 1024**2 if csv_upload else 65536):
+                limit = 16 * 1024**2 if csv_upload else 65536
+                if path == "/api/runs/remove":
+                    limit = 1024**2  # One selection can contain thousands of 32-character IDs.
+                if not 0 < size <= limit:
                     raise ValueError("请求为空或超过大小限制")
                 content = self.rfile.read(size)
                 if csv_upload:
@@ -182,9 +199,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(devices.local_devices())
             if path == "/api/runs":
                 return self.respond(history())
+            if path == "/api/mining/runtime":
+                return self.respond(runtime.status())
+            if path == "/api/mining":
+                return self.respond(mining.index(SCHEDULER))
+            if path.startswith("/api/mining/"):
+                return self.respond(mining.detail(SCHEDULER, path.removeprefix("/api/mining/")))
             if path.startswith("/api/runs/"):
                 file = run_path(path.removeprefix("/api/runs/")).with_suffix(".gz")
-                return self.respond(file.read_bytes(), compressed=True)
+                with file_lock:
+                    content = file.read_bytes()
+                return self.respond(content, compressed=True)
             if path.startswith("/api/jobs/"):
                 return self.respond(SCHEDULER.status(path.removeprefix("/api/jobs/")))
             if "\\" in path or ":" in path:
@@ -201,7 +226,10 @@ class Handler(BaseHTTPRequestHandler):
             mime = _WEB_TYPES.get(file.suffix.lower()) or mimetypes.guess_type(file.name)[0]
             return self.respond(file.read_bytes(), mime or "application/octet-stream")
         except FileNotFoundError:
-            self.respond({"error": "未找到所请求的资源或数据集"}, status=404)
+            error = "未找到所请求的资源或数据集"
+            if method == "POST" and path in ("/api/runs/remove", "/api/datasets/remove"):
+                error = "所选数据已不存在或文件不完整，请刷新后重新选择。"
+            self.respond({"error": error}, status=404)
         except (KeyError, TypeError, ValueError, csv.Error, RecursionError, OverflowError) as exc:
             self.respond({"error": str(exc)[:600]}, status=400)
         except Exception:

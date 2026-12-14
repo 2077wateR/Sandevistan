@@ -1,5 +1,7 @@
+import { description, templateCode } from './display.ts'
+import { tr, locale } from './i18n.ts'
 import { useEffect, useRef } from 'react'
-import { EditorState } from '@codemirror/state'
+import { Compartment, EditorState, Transaction } from '@codemirror/state'
 import {
   EditorView,
   keymap,
@@ -44,11 +46,20 @@ type Props = {
   full?: boolean
   wrap?: boolean
 }
+const languageAttributes = new Compartment()
+const editorAttributes = () =>
+  EditorView.contentAttributes.of({
+    'aria-label': tr('因子策略代码'),
+    spellcheck: 'false',
+    tabindex: '0',
+  })
+
 export default function Editor(props: Props) {
+  const displayed = templateCode(props.config.code, props.info.templates)
   const root = useRef<HTMLDivElement>(null)
   const view = useRef<EditorView | null>(null)
-  const current = useRef(props)
-  current.current = props
+  const current = useRef({ ...props, displayed })
+  current.current = { ...props, displayed }
   useEffect(() => {
     function suggest(ctx: CompletionContext) {
       const token = ctx.matchBefore(/\w*/)
@@ -57,12 +68,12 @@ export default function Editor(props: Props) {
       return {
         from: token.from,
         options: [
-          ...config.axes.map((a) => ({ label: a.name, type: 'variable', detail: '网格参数' })),
-          ...info.fields.map((f) => ({ label: f, type: 'property', detail: '行情字段' })),
-          ...Object.entries(info.functions).map(([label, [, description]]) => ({
+          ...config.axes.map((a) => ({ label: a.name, type: 'variable', detail: tr('网格参数') })),
+          ...info.fields.map((f) => ({ label: f, type: 'property', detail: tr('行情字段') })),
+          ...Object.entries(info.functions).map(([label, [, detail]]) => ({
             label,
             type: 'function',
-            detail: description,
+            detail: description(detail),
             apply: (v: EditorView, _: unknown, from: number, to: number) =>
               v.dispatch({
                 changes: { from, to, insert: label + '()' },
@@ -75,7 +86,7 @@ export default function Editor(props: Props) {
     const v = new EditorView({
       parent: root.current!,
       state: EditorState.create({
-        doc: current.current.config.code,
+        doc: current.current.displayed,
         extensions: [
           lineNumbers(),
           current.current.wrap ? EditorView.lineWrapping : [],
@@ -84,11 +95,7 @@ export default function Editor(props: Props) {
           highlightActiveLine(),
           highlightActiveLineGutter(),
           // Keep the editable surface as the keyboard target when the code pane scrolls horizontally.
-          EditorView.contentAttributes.of({
-            'aria-label': '因子策略代码',
-            spellcheck: 'false',
-            tabindex: '0',
-          }),
+          languageAttributes.of(editorAttributes()),
           python(),
           bracketMatching(),
           closeBrackets(),
@@ -100,7 +107,7 @@ export default function Editor(props: Props) {
           EditorView.updateListener.of((u) => {
             if (u.docChanged) {
               const text = u.state.doc.toString()
-              if (current.current.config.code !== text) current.current.onEdit(text)
+              if (current.current.displayed !== text) current.current.onEdit(text)
             }
           }),
         ],
@@ -124,8 +131,14 @@ export default function Editor(props: Props) {
   }, [])
   useEffect(() => {
     const v = view.current
-    if (v && v.state.doc.toString() !== props.config.code)
-      v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: props.config.code } })
-  }, [props.config.code])
+    if (v && v.state.doc.toString() !== displayed)
+      v.dispatch({
+        changes: { from: 0, to: v.state.doc.length, insert: displayed },
+        annotations: Transaction.addToHistory.of(false),
+      })
+  }, [displayed])
+  useEffect(() => {
+    view.current?.dispatch({ effects: languageAttributes.reconfigure(editorAttributes()) })
+  }, [locale])
   return <div ref={root} className={'editor' + (props.full ? ' full' : '')} />
 }

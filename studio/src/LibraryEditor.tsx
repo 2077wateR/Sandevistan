@@ -1,3 +1,5 @@
+import { strategyName } from './display.ts'
+import { tr } from './i18n.ts'
 import { Suspense, useRef, useState } from 'react'
 import { Grid2x2, Pencil, SlidersHorizontal } from 'lucide-react'
 import { Input } from './prism/shared/dashboardcn/primitives/input'
@@ -35,7 +37,7 @@ export default function LibraryEditor({
 
   return (
     <>
-      <Modal title="编辑策略" style="library-editor" icon={Pencil} close={close}>
+      <Modal title={tr('编辑策略')} style="library-editor" icon={Pencil} close={close}>
         <form
           onSubmit={(e) => {
             e.preventDefault()
@@ -52,17 +54,17 @@ export default function LibraryEditor({
         >
           <div className="modal-body">
             <label className="field">
-              策略名称
+              {tr('策略名称')}
               <Input
                 required
                 data-focus
                 maxLength={60}
-                value={draft.name}
+                value={draft.name === config.name ? strategyName(config) : draft.name}
                 onChange={(e) => change({ name: e.target.value })}
               />
             </label>
             <div className="library-code">
-              <Suspense fallback={<Loading label="正在加载编辑器" />}>
+              <Suspense fallback={<Loading label={tr('正在加载编辑器')} />}>
                 <Editor wrap config={draft} info={info} handle={editor} onEdit={(code) => change({ code })} />
               </Suspense>
               <CodeInfo validation={check?.error ?? null} operators={() => setTool('operators')} />
@@ -75,9 +77,9 @@ export default function LibraryEditor({
                 onClick={() => setTool('grid')}
               >
                 <Grid2x2 size={15} />
-                编辑网格
+                {tr('编辑网格')}
               </button>
-              <span className="subtle">{countGrid(draft.axes)} 组参数</span>
+              <span className="subtle">{tr('{0} 组参数', countGrid(draft.axes))}</span>
               <button
                 type="button"
                 className="button compact end"
@@ -85,13 +87,13 @@ export default function LibraryEditor({
                 onClick={() => setTool('settings')}
               >
                 <SlidersHorizontal size={15} />
-                回测配置
+                {tr('回测配置')}
               </button>
             </div>
           </div>
           <Actions close={close}>
             <Button type="submit" className="arc-ui button primary" disabled={!name}>
-              保存
+              {tr('保存')}
             </Button>
           </Actions>
         </form>

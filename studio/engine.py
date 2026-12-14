@@ -6,6 +6,7 @@ import time
 from collections import defaultdict
 from contextlib import ExitStack
 from datetime import date
+from itertools import pairwise
 
 from . import parallel, remote_package
 from .devices import supports_cuda
@@ -154,15 +155,24 @@ def _rows(result, start, indices, formula, dates):
 
 
 def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None, demo_ordinal=None,
-             allocation=None):
+             allocation=None, pull=None, mining_session=None):
     started = time.monotonic()
     formula = validate(cfg)
     windows = requested_ranges(cfg)
     count = len(formula.combos)
     if shard is not None and (not isinstance(shard, list) or len(shard) != 2):
         raise ValueError("显卡任务分配无效")
-    plan = parallel.partition(count, len(windows), *(shard or [0, 1]), allocation=allocation)
-    if package and cfg["dataset"] not in {"daily", "demo"}:
+    if pull is not None:
+        if not shard or allocation is not None:
+            raise ValueError("显卡任务分配无效")
+        parallel.validate_shard(count, len(windows), *shard)
+        plan = None
+    else:
+        plan = parallel.partition(count, len(windows), *(shard or [0, 1]), allocation=allocation)
+    if mining_session is not None:
+        if not package or mining_session[0] != cfg["dataset"] or package.get("cache"):
+            raise ValueError("请确认挖掘节点和要发送的数据集")
+    elif package and cfg["dataset"] not in {"daily", "demo"}:
         raise ValueError("导入的数据只允许在本机运行")
     import torch
 
@@ -174,7 +184,7 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
     import sandevistan as sdv
 
     with torch.no_grad(), torch.cuda.device(device), ExitStack() as stack:
-        total = sum(map(len, plan))
+        total = 0 if plan is None else sum(map(len, plan))
         progress(0, total, "正在对齐行情")
         portfolio = sdv.PortfolioConfig(
             mode=cfg["mode"],
@@ -189,13 +199,34 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
         completed = 0
         samples = []
         worker = None
+
+        def claim(window):
+            nonlocal total
+            ids = pull(window)
+            if not (
+                isinstance(ids, list) and len(ids) <= 32
+                and all(type(k) is int and 0 <= k < count for k in ids)
+                and all(a < b for a, b in pairwise(ids))
+            ):
+                raise ValueError("显卡任务分配无效")
+            total += len(ids)
+            return ids
+
+        def groups(window, ids):
+            # Keep the GPU panels, native SSH session and context alive across
+            # batches. A worker only asks for more after reporting the last one.
+            while ids:
+                yield from batches(formula, ids)
+                ids = claim(window) if pull is not None else None
+
         # Generate the same seeded demo panels on one controller architecture.
         # _panels transfers them to the selected execution device if necessary.
         origin = torch.device("cuda", demo_ordinal) if cfg["dataset"] == "demo" and demo_ordinal is not None else device
         for i, market in enumerate(load_market(cfg, formula, origin)):
             if shard is not None:
                 inputs.append(parallel.fingerprint(market))
-            if not plan[i]:
+            assigned = claim(i) if plan is None else plan[i]
+            if not assigned:
                 results.append(None)
                 continue
             label = f"时段 {i + 1}/{len(windows)} · " if len(windows) > 1 else ""
@@ -207,12 +238,13 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
                 if market["dataset"]["count"] > 8192:
                     raise ValueError("轻量运行包最多支持 8192 个标的，请改用已有项目")
                 report(0, "正在校验或创建远端运行包")
-                worker = stack.enter_context(remote_package.session(package))
+                worker = mining_session[1] if mining_session else stack.enter_context(remote_package.session(package))
                 report(0, "已复用远端运行包" if worker.reused else "已创建远端运行包")
             else:
                 report(0, "正在编译并执行因子")
-            results.append(_evaluate_window(cfg, formula, market, device, portfolio, report, worker, plan[i], samples))
-            completed += len(plan[i])
+            part = _evaluate_window(cfg, formula, market, device, portfolio, report, worker, groups(i, assigned), samples)
+            results.append(part)
+            completed += len(part["rows"])
         # A new Python worker pays CUDA and Triton initialization on its first
         # batch regardless of the number of rows assigned. Only subsequent
         # batches can teach us how much an extra combination costs.
@@ -235,7 +267,7 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
         return result | results[0]
 
 
-def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, assigned, samples):
+def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, groups, samples):
     """Keep GPU tensors scoped to one fresh portfolio, including its own warmup."""
     import torch
 
@@ -252,7 +284,7 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, as
         return getattr(sdv, op)(*args)
 
     rows = []
-    for fixed, indices, vectors in batches(formula, assigned):
+    for fixed, indices, vectors in groups:
         begin = time.monotonic()
         previous_sync = worker.transfer_stats()["syncSeconds"] if worker else 0.
         args = fixed | {key: sdv.param(key) for key in vectors}

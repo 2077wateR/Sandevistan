@@ -1,0 +1,422 @@
+.tool-card {
+  width: 100%;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 11px;
+  padding: 13px 15px;
+  background: var(--raised);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  color: var(--body);
+  line-height: 1.5;
+}
+.tool-card p {
+  margin: 0;
+  line-height: 1.55;
+}
+.tool-card .fine {
+  font-size: 0.86rem;
+  color: var(--muted);
+}
+.tool-card .error-text,
+.tool-card h3.error-text {
+  color: var(--danger);
+}
+.tool-card h2,
+.tool-card h3 {
+  min-width: 0;
+  margin: 0;
+  color: var(--text);
+  font-size: 1rem;
+  font-weight: 610;
+  line-height: 1.45;
+}
+.tool-card > .button,
+.tool-card .studio-select {
+  min-width: 0;
+}
+.tool-card .research-line {
+  flex-wrap: wrap;
+}
+.tool-disclosure {
+  min-width: 0;
+}
+.tool-disclosure > div:not([hidden]):last-child {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding-block: 10px;
+}
+.tool-card .tool-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.tool-card .tool-list li + li {
+  border-top: 1px solid var(--rule);
+  padding-block-start: 9px;
+}
+.tool-card .plan-summary {
+  display: grid;
+  gap: 4px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.tool-card .research-goal {
+  white-space: pre-wrap;
+  margin-bottom: 5px;
+}
+.tool-card .tool-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 0;
+}
+.tool-metrics div {
+  padding: 7px;
+  background: var(--subtle);
+  border-radius: 4px;
+}
+.tool-metrics dt {
+  font-size: 0.83rem;
+  color: var(--muted);
+}
+.tool-metrics dd {
+  font-size: 1.05rem;
+  font-weight: 620;
+  margin: 0;
+  color: var(--text);
+}
+.tool-card .research-metrics button {
+  white-space: normal;
+  text-align: start;
+  padding: 0;
+  height: auto;
+  color: var(--accent);
+}
+.tool-card .research-metrics button span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.tool-card .gpu-option {
+  min-inline-size: 0;
+}
+.tool-card .gpu-option label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.chat-history .study-history,
+.assistant .composer .active-task {
+  color: var(--accent);
+  gap: 6px;
+}
+.modal .research-plan,
+.mining-overview,
+.mining-factor,
+.research-submit,
+.research-confirm,
+.research-outcome,
+.mining-range {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+}
+.modal .research-plan {
+  gap: 14px;
+  align-items: stretch;
+}
+.research-line,
+.research-actions,
+.mining-provider h2,
+.mining-status {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.research-line {
+  justify-content: space-between;
+}
+.research-line > :first-child {
+  min-width: 0;
+}
+.research-line > .button,
+.mining-provider h2 svg {
+  flex: none;
+}
+.mining-provider h2 svg,
+.research-outcome svg {
+  color: var(--up);
+}
+.mining-provider small {
+  color: var(--muted);
+  font-size: 0.86rem;
+  font-weight: 450;
+}
+.tool-card .mining-provider p {
+  margin-top: 3px;
+}
+.mining-question label,
+.mining-range > span {
+  color: var(--body);
+  font-size: 0.92rem;
+  font-weight: 530;
+}
+.mining-question textarea {
+  width: 100%;
+  font: inherit;
+  line-height: 1.55;
+  padding: 9px 11px;
+  resize: vertical;
+  min-height: 65px;
+  max-height: 35vh;
+  border: 1px solid var(--input-border);
+  border-radius: 4px;
+  color: var(--text);
+  background: var(--subtle);
+}
+.mining-question textarea:focus {
+  outline: 1px solid var(--up);
+  outline-offset: 0;
+}
+.research-pair,
+.research-numbers,
+.research-dates {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.research-numbers,
+.research-dates {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.research-numbers .studio-number {
+  min-width: 0;
+}
+.mining-range {
+  gap: 7px;
+}
+.mining-range .period-picker,
+.mining-range .period-picker > button {
+  width: 100% !important;
+}
+.mining-range .period-picker > button > :last-child {
+  margin-inline-start: auto;
+}
+.research-dates {
+  list-style: none;
+  padding: 0;
+  margin: 3px 0 0;
+  gap: 3px;
+  color: var(--body);
+  font-size: 0.84rem;
+}
+.research-dates li {
+  display: grid;
+  gap: 3px;
+  padding: 6px 8px;
+  border-block-start: 2px solid var(--accent-line);
+  background-color: var(--subtle);
+  text-align: center;
+}
+.research-dates li:last-child {
+  border-color: var(--up);
+  background-color: var(--tint);
+}
+.research-dates li span {
+  font-weight: 580;
+  margin-block-end: 1px;
+}
+.research-dates li:last-child span {
+  color: var(--up);
+}
+.research-dates time {
+  font-size: 0.84rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.research-submit {
+  border-top: 1px solid var(--rule);
+  padding-top: 12px;
+}
+.research-submit .research-line {
+  flex-wrap: wrap;
+  font-size: 0.91rem;
+}
+.research-submit .button.primary {
+  width: 100%;
+  min-height: 41px;
+}
+.mining-status {
+  padding-block-end: 12px;
+  border-bottom: 1px solid var(--rule);
+  align-items: stretch;
+  flex-direction: column;
+}
+.mining-status strong {
+  color: var(--accent);
+}
+.research-goal,
+.mining-factor p {
+  white-space: pre-wrap;
+}
+.research-confirm,
+.research-outcome {
+  background: var(--subtle);
+  padding: 11px;
+  border-radius: 5px;
+  border: 1px solid var(--rule);
+  justify-items: start;
+}
+.research-outcome .row svg {
+  flex: none;
+}
+.research-outcome > span {
+  font-weight: 600;
+}
+.research-actions,
+.research-submit .research-line {
+  flex-wrap: wrap;
+}
+.research-actions {
+  flex: none;
+  justify-content: start;
+}
+.research-actions .button {
+  flex: none;
+  min-width: 0;
+}
+.mining-factor {
+  background: var(--raised);
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  padding: 13px;
+}
+.mining-factor .research-line {
+  flex-wrap: wrap;
+}
+.mining-factor .research-line > span {
+  font-size: 0.86rem;
+}
+.mining-factor .factor-rank {
+  font-family: JetBrains, monospace;
+  color: var(--accent);
+  margin-right: 3px;
+}
+.tool-card pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.9rem;
+  line-height: 1.6;
+  margin: 0;
+  background: var(--bg);
+  padding: 10px;
+  border-radius: 4px;
+  color: var(--text);
+}
+.research-metrics {
+  table-layout: fixed;
+  width: 100%;
+  border-spacing: 0;
+  font-size: 0.855rem;
+}
+.research-metrics th,
+.research-metrics td {
+  background: none;
+  position: static;
+  padding: 5px 1px;
+  text-align: right;
+  white-space: normal;
+  height: auto;
+  border-bottom: 1px solid var(--rule);
+  line-height: 1.4;
+}
+.research-metrics th {
+  color: var(--muted);
+  font-weight: 510;
+}
+.research-metrics th:first-child {
+  width: 29%;
+  text-align: left;
+}
+.research-metrics tbody tr:first-child th {
+  color: var(--text);
+}
+.research-metrics tbody tr:first-child td {
+  font-weight: 610;
+}
+@container assistant (max-width:385px) {
+  .tool-card {
+    padding: 10px;
+  }
+  .tool-metrics div {
+    padding: 5px;
+  }
+  .research-pair {
+    gap: 8px;
+  }
+  .research-numbers {
+    gap: 5px;
+  }
+  .research-dates li {
+    padding-inline: 2px;
+  }
+  .research-dates time {
+    font-size: 0.8rem;
+  }
+  .mining-factor {
+    padding: 10px;
+  }
+  .research-metrics {
+    font-size: 0.79rem;
+  }
+  .research-actions {
+    gap: 6px;
+  }
+}
+@container assistant (max-width:359px) {
+  .research-numbers {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 9px;
+  }
+  .research-numbers .studio-number > div {
+    grid-template-columns: minmax(0, 1fr) minmax(130px, 1fr);
+    align-items: center;
+  }
+  .research-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.mining-caption {
+  position: absolute;
+  overflow: hidden;
+  white-space: nowrap;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+}
+.mining-factor [data-slot='table-container'] {
+  min-inline-size: 0;
+}
+.mining-devices {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.mining-devices legend {
+  padding: 0 0 6px;
+  font-weight: 600;
+}
+/* Keep the closing calendar's animated surface inside the trigger in the chat log. */
+.tool-card .period-picker:not([data-open]) {
+  overflow: clip;
+}
+.assistant.drawer:has(.research-plan) {
+  animation: none;
+}

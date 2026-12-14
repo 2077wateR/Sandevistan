@@ -1,3 +1,5 @@
+import { serviceText } from './serviceText.ts'
+import { tr } from './i18n.ts'
 import { Button } from './prism/shared/arc/free/button/button'
 import { PasswordField } from './prism/shared/arc/free/password-field/password-field'
 import { Input } from './prism/shared/dashboardcn/primitives/input'
@@ -37,16 +39,16 @@ function checkAddress(value: string) {
   try {
     const address = new URL(value)
     if (address.username || address.password || /[?#\s\\]/.test(value)) {
-      return '地址中不能包含账号、密钥、空格或查询参数。'
+      return tr('地址中不能包含账号、密钥、空格或查询参数。')
     }
     if (
       address.protocol === 'https:' ||
       (address.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(address.hostname))
     )
       return ''
-    return '请使用 HTTPS 地址，只有本机回环地址可使用 HTTP。'
+    return tr('请使用 HTTPS 地址，只有本机回环地址可使用 HTTP。')
   } catch {
-    return '请填写完整的 API 服务地址，包含 https:// 或 http://。'
+    return tr('请填写完整的 API 服务地址，包含 https:// 或 http://。')
   }
 }
 
@@ -65,14 +67,14 @@ export function ApiSettings({ close, saved }: Props) {
   }, [])
   if (!initial)
     return (
-      <Modal title="API 设置" icon={Settings2} close={() => close()}>
+      <Modal title={tr('API 设置')} icon={Settings2} close={() => close()}>
         <div className="modal-body">
           {error ? (
             <p role="alert" className="error-text">
               {error}
             </p>
           ) : (
-            <Loading label="正在读取本机设置" />
+            <Loading label={tr('正在读取本机设置')} />
           )}
         </div>
       </Modal>
@@ -90,7 +92,7 @@ function SettingsForm({ initial, close, saved }: Props & { initial: AiOptions })
   const [models, setModels] = useState<string[]>([])
   const [busy, setBusy] = useState<Action>()
   const [feedback, setFeedback] = useState<Feedback | undefined>(
-    initial.error ? { text: initial.error, bad: true } : undefined,
+    initial.error ? { text: serviceText(initial.error), bad: true } : undefined,
   )
   const [confirm, setConfirm] = useState(false)
   const form = useRef<HTMLFormElement>(null)
@@ -117,8 +119,8 @@ function SettingsForm({ initial, close, saved }: Props & { initial: AiOptions })
     if (action !== 'reset') {
       const error = checkAddress(baseUrl.trim())
       if (error) return fail('baseUrl', error)
-      if (!/^[!-~]*$/.test(key.trim())) return fail('key', '请直接填写密钥，不要包含空格或 Bearer 前缀。')
-      if (action !== 'models' && !model.trim()) return fail('model', '请填写模型 ID，或从服务获取模型。')
+      if (!/^[!-~]*$/.test(key.trim())) return fail('key', tr('请直接填写密钥，不要包含空格或 Bearer 前缀。'))
+      if (action !== 'models' && !model.trim()) return fail('model', tr('请填写模型 ID，或从服务获取模型。'))
     }
     const controller = new AbortController()
     request.current = controller
@@ -136,10 +138,10 @@ function SettingsForm({ initial, close, saved }: Props & { initial: AiOptions })
       if (action === 'models') {
         const result = await api<{ models: string[] }>('assistant/models', data, signal)
         setModels(result.models)
-        setFeedback({ text: `已获取 ${result.models.length} 个模型，请选择模型 ID。` })
+        setFeedback({ text: tr('已获取 {0} 个模型，请选择模型 ID。', result.models.length) })
       } else if (action === 'test') {
         const result = await api<{ latencyMs: number }>('assistant/test', data, signal)
-        setFeedback({ text: `连接成功 · ${result.latencyMs} ms，模型已响应。` })
+        setFeedback({ text: tr('连接成功 · {0} ms，模型已响应。', result.latencyMs) })
       } else {
         const result =
           action === 'save'
@@ -179,11 +181,16 @@ function SettingsForm({ initial, close, saved }: Props & { initial: AiOptions })
   )
   if (confirm)
     return (
-      <Modal key="confirm" title="移除 API 配置" icon={Trash2} close={() => !saving && toggleConfirm(false)}>
+      <Modal
+        key="confirm"
+        title={tr('移除 API 配置')}
+        icon={Trash2}
+        close={() => !saving && toggleConfirm(false)}
+      >
         <div className="modal-body">
           <p>
-            将移除本机保存的服务地址、模型和密钥。
-            {initial.hasEnv ? '移除后可重新使用环境变量中的配置。' : '本机 GPU 助手不受影响。'}
+            {tr('将移除本机保存的服务地址、模型和密钥。')}
+            {initial.hasEnv ? tr('移除后可重新使用环境变量中的配置。') : tr('本机 GPU 助手不受影响。')}
           </p>
           {result}
         </div>
@@ -196,24 +203,33 @@ function SettingsForm({ initial, close, saved }: Props & { initial: AiOptions })
             loading={saving}
             onClick={() => run('reset')}
           >
-            确认移除
+            {tr('确认移除')}
           </Button>
         </Actions>
       </Modal>
     )
   return (
-    <Modal title="API 设置" style="api-settings" icon={Settings2} close={() => !saving && close(initial)}>
+    <Modal
+      title={tr('API 设置')}
+      style="api-settings"
+      icon={Settings2}
+      close={() => !saving && close(initial)}
+    >
       <form onSubmit={submit} ref={form} noValidate autoComplete="off">
         <div className="modal-body">
           <div className="api-summary">
             <Server size={18} />
             <strong>Chat Completions</strong>
             <span className="end">
-              {initial.source === 'saved' ? '本机配置' : initial.source === 'env' ? '环境变量' : '未配置'}
+              {initial.source === 'saved'
+                ? tr('本机配置')
+                : initial.source === 'env'
+                  ? tr('环境变量')
+                  : tr('未配置')}
             </span>
           </div>
           <div className="field">
-            <label htmlFor="api-base">服务地址</label>
+            <label htmlFor="api-base">{tr('服务地址')}</label>
             <Input
               id="api-base"
               type="url"
@@ -239,12 +255,14 @@ function SettingsForm({ initial, close, saved }: Props & { initial: AiOptions })
                 editService()
               }}
             />
-            <small id="api-base-hint">填写 API 基址或完整的 /chat/completions 地址。本机可用 HTTP。</small>
+            <small id="api-base-hint">
+              {tr('填写 API 基址或完整的 /chat/completions 地址。本机可用 HTTP。')}
+            </small>
           </div>
           <div className="field">
             <div className="row">
-              <label htmlFor="api-secret">API 密钥</label>
-              <span className="subtle">可选</span>
+              <label htmlFor="api-secret">{tr('API 密钥')}</label>
+              <span className="subtle">{tr('可选')}</span>
               {initial.hasKey && sameEndpoint && !key && (
                 <button
                   type="button"
@@ -255,18 +273,18 @@ function SettingsForm({ initial, close, saved }: Props & { initial: AiOptions })
                     editService()
                   }}
                 >
-                  {removeKey ? '保留原密钥' : '移除密钥'}
+                  {removeKey ? tr('保留原密钥') : tr('移除密钥')}
                 </button>
               )}
             </div>
             <div className="arc-ui studio-control api-secret">
               <PasswordField
-                label="API 密钥"
+                label={tr('API 密钥')}
                 externalLabel
                 revealed={visible}
                 onRevealedChange={reveal}
                 disableReveal={!key}
-                messages={{ showPassword: '显示密钥', hidePassword: '隐藏密钥' }}
+                messages={{ showPassword: tr('显示密钥'), hidePassword: tr('隐藏密钥') }}
                 id="api-secret"
                 name="key"
                 autoComplete="off"
@@ -277,7 +295,7 @@ function SettingsForm({ initial, close, saved }: Props & { initial: AiOptions })
                 maxLength={4096}
                 aria-invalid={invalid('key')}
                 aria-describedby={invalid('key') ? 'api-result' : 'api-key-hint'}
-                placeholder={retain ? '已配置，留空沿用原密钥' : '无需认证时可留空'}
+                placeholder={retain ? tr('已配置，留空沿用原密钥') : tr('无需认证时可留空')}
                 onChange={(e) => {
                   setKey(e.target.value)
                   setKeyCleared(false)
@@ -288,27 +306,31 @@ function SettingsForm({ initial, close, saved }: Props & { initial: AiOptions })
             </div>
             <small id="api-key-hint" aria-live="polite">
               {keyCleared && !retain
-                ? '地址已更改，已清空刚输入的密钥。'
+                ? tr('地址已更改，已清空刚输入的密钥。')
                 : initial.hasKey && !sameEndpoint
-                  ? '地址已更改，不会沿用原密钥。'
+                  ? tr('地址已更改，不会沿用原密钥。')
                   : removeKey && !key
-                    ? '保存后将使用无密钥连接。'
-                    : '只填写密钥内容，无需 Bearer 前缀。'}
+                    ? tr('保存后将使用无密钥连接。')
+                    : tr('只填写密钥内容，无需 Bearer 前缀。')}
             </small>
           </div>
           <div className="field">
-            {models.length ? <span>模型 ID</span> : <label htmlFor="api-model">模型 ID</label>}
+            {models.length ? (
+              <span>{tr('模型 ID')}</span>
+            ) : (
+              <label htmlFor="api-model">{tr('模型 ID')}</label>
+            )}
             <div className="row api-model">
               {models.length ? (
                 <SelectField
-                  label="模型 ID"
+                  label={tr('模型 ID')}
                   className="label-hidden"
                   id="api-model"
                   name="model"
                   value={model}
                   required
                   disabled={!!busy}
-                  placeholder="请选择模型"
+                  placeholder={tr('请选择模型')}
                   aria-invalid={invalid('model')}
                   aria-describedby={invalid('model') ? 'api-result' : undefined}
                   options={Array.from(new Set([model, ...models].filter(Boolean))).map((id) => ({
@@ -326,7 +348,7 @@ function SettingsForm({ initial, close, saved }: Props & { initial: AiOptions })
                   name="model"
                   spellCheck={false}
                   autoCapitalize="none"
-                  placeholder="填写服务商提供的模型 ID"
+                  placeholder={tr('填写服务商提供的模型 ID')}
                   required
                   value={model}
                   disabled={!!busy}
@@ -352,15 +374,16 @@ function SettingsForm({ initial, close, saved }: Props & { initial: AiOptions })
                 ) : (
                   <List size={16} />
                 )}
-                {models.length ? '手动输入' : '获取模型'}
+                {models.length ? tr('手动输入') : tr('获取模型')}
               </button>
             </div>
           </div>
           <div className="api-note">
             <LockKeyhole size={15} />
             <p>
-              手动填写的密钥保存在本机。Windows 使用当前用户加密，Linux
-              使用仅本人可读写的明文文件。测试只发送固定短消息，可能消耗少量额度。
+              {tr(
+                '手动填写的密钥保存在本机。Windows 使用当前用户加密，Linux 使用仅本人可读写的明文文件。测试只发送固定短消息，可能消耗少量额度。',
+              )}
             </p>
           </div>
         </div>
@@ -374,7 +397,7 @@ function SettingsForm({ initial, close, saved }: Props & { initial: AiOptions })
               onClick={() => toggleConfirm(true)}
             >
               <Trash2 size={15} />
-              移除配置
+              {tr('移除配置')}
             </button>
           )}
           <Button
@@ -386,7 +409,7 @@ function SettingsForm({ initial, close, saved }: Props & { initial: AiOptions })
             onClick={() => run('test')}
           >
             <PlugZap size={16} />
-            测试连接
+            {tr('测试连接')}
           </Button>
           <Button
             variant="primary"
@@ -395,7 +418,7 @@ function SettingsForm({ initial, close, saved }: Props & { initial: AiOptions })
             loading={saving}
             type="submit"
           >
-            保存并使用
+            {tr('保存并使用')}
           </Button>
         </div>
       </form>

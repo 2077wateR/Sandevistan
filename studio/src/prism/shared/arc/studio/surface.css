@@ -1,0 +1,117 @@
+.arc-studio {
+  width: 100%;
+  min-width: 0;
+  position: relative;
+  isolation: isolate;
+}
+.arc-studio :is(input,textarea) { min-width: 0; }
+:where(.arc-studio) textarea { resize: none; }
+.arc-studio [hidden] { display: none !important; }
+.arc-studio :where([data-event]) { -webkit-tap-highlight-color: transparent; }
+.arc-studio :where([role=button],[role=menuitem],[role=option],[role=slider]) { cursor: pointer; }
+.arc-studio :where([aria-disabled=true]) { cursor: not-allowed; }
+.arc-studio [data-changed=true] { background-color: var(--accent-subtle); color: var(--foreground); }
+.arc-studio [role=switch][data-changed=true] { background-color: var(--control-on); }
+.arc-studio [role=switch][data-changed=false] { background-color: var(--control-track); }
+.arc-studio [role=switch][data-changed=true] > span:last-child { translate: 100% 0; }
+.arc-studio [role=switch][data-changed=false] > span:last-child { translate: 0 0; }
+.arc-studio-notice, .arc-studio-messages {
+  position: absolute;
+  bottom: 24px;
+  right: 24px;
+  z-index: 12;
+  font-size: var(--text-sm);
+  pointer-events: none;
+}
+.arc-studio-notice, .arc-studio-messages p {
+  max-width: min(320px, 80vw);
+  background: var(--foreground);
+  color: var(--background);
+  padding: 10px 16px;
+  border-radius: var(--radius-control);
+  box-shadow: var(--shadow-floating);
+  overflow-wrap: anywhere;
+}
+.arc-studio-messages { display: grid; gap: 8px; bottom: 130px; }
+@media (hover: hover) {
+  .arc-studio :where(button:not(:disabled,[aria-disabled=true]), [role=option], [role=menuitem]):hover { filter: brightness(.95); }
+  [data-theme=dark] .arc-studio :where(button:not(:disabled,[aria-disabled=true]), [role=option], [role=menuitem]):hover { filter: brightness(1.2); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .arc-studio :where(button,[role=button],[role=option],[role=menuitem], [role=switch] > span) {
+    transition: color .15s var(--ease-standard), background-color .15s var(--ease-standard), filter .15s var(--ease-standard),
+      scale .2s var(--ease-spring), translate .3s var(--ease-spring);
+  }
+  .arc-studio :where(button:not([aria-haspopup],:disabled,[aria-disabled=true]),[role=button]):active { scale: .97; }
+  .arc-studio [data-view] :is([role=menu],[role=dialog],[role=listbox]) { animation: arc-appear .2s var(--ease-enter); }
+  .arc-studio[data-view] :is([role=menu],[role=dialog],[role=listbox]) { animation: arc-appear .2s var(--ease-enter); }
+  @keyframes arc-appear { from { opacity: 0; scale: .975; translate: 0 4px; } }
+}
+.arc-studio [aria-roledescription="Draggable card"] { cursor: grab; }
+.arc-studio [data-dragging] { opacity: .52; cursor: grabbing; }
+.arc-studio [data-drop] { box-shadow: 0 -3px var(--series-1); }
+.arc-studio [role="slider"] { touch-action: none; }
+.arc-studio [role="application"] canvas { touch-action: none; }
+.arc-studio [data-arc-chart-hint] {
+  position: absolute;
+  z-index: 40;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  border-radius: 10px;
+  padding: 8px 11px;
+  background-color: var(--foreground);
+  color: var(--background);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-line;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
+}
+
+.arc-plot-frame {
+  width: auto;
+  flex: 1 1 auto;
+  min-width: 0;
+  position: relative;
+}
+.arc-plot-frame > div {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  transform: var(--plot-transform, none);
+}
+.arc-plot-frame > div > [data-arc-plane] {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+[data-arc-surface=agent-orchestrator] svg[preserveAspectRatio=none] {max-width: 100%;}
+
+.arc-studio [data-scroll-origin] { overflow-anchor: none; }
+@supports not (mask-composite:exclude) {
+  [data-arc-surface=hero-aurora] :where(div)::before { background-image: none; }
+}
+
+/* A label must not forward the same click twice when its checkmark changes. */
+.arc-studio label button[role=checkbox] > * {pointer-events:none}
+.arc-studio aside > [role=separator][aria-valuenow] {
+  touch-action:none;user-select:none;-webkit-user-select:none;
+}
+.arc-studio aside > [role=separator][aria-valuenow]:is(:hover,:focus-visible,[data-resizing])::after {
+  background-color:var(--foreground);opacity:.45;
+}
+
+/* The active segment glides across its neighbours. It is decoration and
+   must never receive the second click during a fast change of direction. */
+.arc-native-segments button > [aria-hidden=true] {
+  pointer-events: none !important;
+}
+
+@media (forced-colors: none) {
+  .arc-studio :is(input,textarea,[contenteditable])::selection {
+    background-color: var(--surface-muted);
+    color: var(--foreground);
+  }
+}

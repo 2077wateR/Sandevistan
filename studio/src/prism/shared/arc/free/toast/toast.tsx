@@ -4,7 +4,7 @@ import { AnimatePresence, animate, motion, useIsPresent, useMotionValue, useRedu
 import { X } from "lucide-react";
 import { motionTokens } from "../lib/motion-tokens";
 import styles from "./toast.module.css";
-export interface ToastProps { icon?: ReactNode; closeLabel?: string; title: string; description?: string; open?: boolean; onOpenChange?: (open: boolean) => void; duration?: number; }
+export interface ToastProps { icon?: ReactNode; action?: ReactNode; closeLabel?: string; title: string; description?: string; open?: boolean; onOpenChange?: (open: boolean) => void; duration?: number; }
 
 const subscribeHydration = () => () => {};
 const exitFast: Transition = { duration: motionTokens.duration.fast, ease: [...motionTokens.ease.standard] };
@@ -55,7 +55,7 @@ function HeightFrame({ reduce, morphKey, children }: { reduce: boolean | null; m
   </motion.div>;
 }
 
-export default function Toast({ icon, closeLabel = "Dismiss notification", title, description, open = true, onOpenChange, duration = 4500 }: ToastProps) {
+export default function Toast({ icon, action, closeLabel = "Dismiss notification", title, description, open = true, onOpenChange, duration = 4500 }: ToastProps) {
   const reduce = useReducedMotion();
   // Toasts that mount after hydration rise in from their edge; server-rendered ones start settled.
   const hydrated = useSyncExternalStore(subscribeHydration, () => true, () => false);
@@ -141,6 +141,7 @@ export default function Toast({ icon, closeLabel = "Dismiss notification", title
           <strong className={styles.title}><AnimatePresence mode="popLayout" initial={false}><Swap key={title} className={styles.line} {...swap}>{title}</Swap></AnimatePresence></strong>
           <AnimatePresence mode="popLayout" initial={false}>{description ? <Swap key={description} className={styles.description} {...swap}>{description}</Swap> : null}</AnimatePresence>
         </HeightFrame>
+        {action}
         <button
           className={styles.close}
           type="button"

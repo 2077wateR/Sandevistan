@@ -42,7 +42,9 @@ https://github.com/user-attachments/assets/db204672-33ae-4ddd-afaf-be81d5ebc6ab
 <a id="studio"></a>
 ## Sandevistan Studio
 
-在本机浏览器中打开策略工作台，编写因子、选择 GPU 并运行回测。下面用 `main` 开发版和内置「模拟市场」中的 160 个标的，比较同一组参数在不同年份的表现。
+在本机浏览器中打开策略工作台，编写因子、选择 GPU 并运行回测。界面支持简体中文、英语、日语和韩语。下面用内置「模拟市场」中的 160 个标的，比较同一组参数在不同年份的表现。
+
+从 `main` 源码启动新版 Studio，打开 [AI 助手](./studio/README.md#ai-助手)，输入 `/skills` 查看可用技能。输入 `/backtest` 可预览当前策略的回测设置，确认后再运行。要用 [RD-Agent 研究新策略](./studio/README.md#聊天里的-rd-agent-工具)，请先配置模型 API，再核对研究时段、预算和显卡。确认后，Studio 会回测候选因子，并用独立的留出期检验入围策略。
 
 [从源码启动](#install) · [工作台指南](./studio/README.md) · [Windows 和 Linux 预览版安装包](https://github.com/2077wateR/Sandevistan/releases/tag/v1.7.0-preview.1) · [多卡并行设置](./studio/README.md#本机和远程显卡一起回测)
 

@@ -1,65 +1,48 @@
+import { lazy, Suspense, useCallback, useLayoutEffect, useRef, useState } from 'react'
+import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpRight,
+  Braces,
+  ChartSpline,
+  Cpu,
+  FileCode2,
+  FlaskConical,
+  Play,
+  Grid2x2,
+  Sparkles,
+  Square,
+} from 'lucide-react'
+import { strategyName } from './display.ts'
+import { locale, tr } from './i18n.ts'
 import { Button } from './prism/shared/arc/free/button/button'
 import { Textarea } from './prism/shared/arc/free/textarea/textarea'
-import { useState, useRef, useEffect, type FormEvent } from 'react'
+import { Modal, IconButton, SelectField, Loading } from './ui.tsx'
+import type { ToolControls } from './ChatTools.tsx'
+import type { TaskReference } from './mining.ts'
+import { AssistantDrawer } from './AssistantDrawer.tsx'
+import { AssistantReply } from './AssistantReply.tsx'
+import { ChatHistory, ChatNavigation, RecentChats } from './ChatHistory.tsx'
 import {
-  Sparkles,
-  SendHorizontal,
-  ArrowUpRight,
-  Trash2,
-  LoaderCircle,
-  FileCode2,
-  Grid2x2,
-  ChartSpline,
-  Braces,
-  Settings2,
-} from 'lucide-react'
-import { Modal, IconButton, SelectField } from './ui.tsx'
-import { type Config, type Bootstrap, type Proposal, type Run, api, message, idLabel } from './model.ts'
+  askAssistant,
+  chatTitle,
+  conversation,
+  editDraft,
+  openTask,
+  pending,
+  selectChat,
+  stopWaiting,
+  useChats,
+  type Chat,
+  type Turn,
+} from './assistantChats.ts'
+import { type Config, type Bootstrap, type Run, idLabel } from './model.ts'
+import './assistant.css'
 
-export type Turn = {
-  id: string
-  ask: string
-  model?: string
-  reply?: Proposal
-  error?: string
-  config: Config
-  runId?: string
-  rangeIndex: number
-  rowId?: number
-  applied?: boolean
-}
-const suggestions = [
-  { name: '解读本次回测', q: '帮我解读本次回测结果', icon: ChartSpline },
-  { name: '检查因子代码', q: '检查并解释当前策略代码', icon: Braces },
-  { name: '优化参数网格', q: '帮我优化参数网格', icon: Grid2x2 },
-  { name: '生成新策略', q: '写一个低波动因子', icon: FileCode2 },
-]
-const targets = {
-  heat: '查看参数热图',
-  history: '查看回测记录',
-  devices: '管理计算资源',
-  run: '核对并运行',
-  draw: '查看回撤曲线',
-  operators: '打开算子库',
-  export: '导出网格结果',
-  select: '查看该组合',
-  grid: '编辑参数网格',
-  settings: '打开回测配置',
-  ic: '查看因子分析',
-}
-const names: Partial<Record<keyof Config, string>> = {
-  name: '策略',
-  dataset: '数据集',
-  topK: '持仓数量',
-  rebalance: '调仓周期（天）',
-  feeBps: '单边费率（bp）',
-  lag: '信号滞后',
-  mode: '组合构建',
-  start: '开始日期',
-  end: '结束日期',
-}
+const ChatTools = lazy(() => import('./ChatTools.tsx'))
 
 export function Assistant({
+  tools,
   config,
   info,
   external,
@@ -70,9 +53,8 @@ export function Assistant({
   rowId,
   close,
   act,
-  turns,
-  update,
 }: {
+  tools: ToolControls
   config: Config
   info: Bootstrap
   external: boolean
@@ -83,189 +65,292 @@ export function Assistant({
   rowId?: number
   close: () => void
   act: (turn: Turn) => void
-  turns: Turn[]
-  update: React.Dispatch<React.SetStateAction<Turn[]>>
 }) {
-  const [text, set] = useState('')
-  const busy = turns.some((t) => !t.reply && !t.error)
-  const box = useRef<HTMLDivElement>(null)
+  const suggestions = [
+    { name: tr('研究并回测'), q: '研究并回测低换手的反转策略', icon: FlaskConical },
+    { name: tr('回测当前策略'), q: '回测当前策略', icon: Play },
+    { name: tr('解读本次回测'), q: '帮我解读本次回测结果', icon: ChartSpline },
+    { name: tr('检查因子代码'), q: '检查并解释当前策略代码', icon: Braces },
+    { name: tr('优化参数网格'), q: '帮我优化参数网格', icon: Grid2x2 },
+    { name: tr('生成新策略'), q: '写一个低波动因子', icon: FileCode2 },
+  ] as const
+  const { current, items, unavailable } = useChats()
+  const { turns, draft: text } = current
+  const [history, showHistory] = useState(false)
+  const [replacement, setReplacement] = useState<string | null>(null)
+  const [jump, setJump] = useState(false)
+  const activeRequest = turns.find(pending)
+  const busy = !!activeRequest
+  const newest = [...turns]
+    .reverse()
+    .find(
+      (t) => t.task || t.reportId || t.reply?.patch || (t.reply?.tool && 'requestedCards' in t.reply.tool),
+    )
+  const activeJob = tools.job
+  const orphan = activeJob && !turns.some((t) => t.task?.id === activeJob.id)
   const input = useRef<HTMLTextAreaElement>(null)
-  const send = async (q: string) => {
-    if (!q.trim() || busy) return
-    const turn = {
+  const box = useRef<HTMLDivElement>(null)
+
+  function backToChat() {
+    showHistory(false)
+    requestAnimationFrame(() => input.current?.focus())
+  }
+
+  function openChat(next?: Chat) {
+    // The history pane replaces the conversation only in a narrow drawer.
+    const sideBySide = history && !!box.current?.clientWidth
+    selectChat(next)
+    if (sideBySide) input.current?.focus()
+    else backToChat()
+  }
+
+  const hasDraft = text.length > 0
+  const edit = useCallback(
+    (question: string) => {
+      if (hasDraft) {
+        setReplacement(question)
+        return
+      }
+      editDraft(question)
+      input.current?.focus()
+    },
+    [hasDraft],
+  )
+
+  function send(q: string, shortcut?: string, reference?: TaskReference) {
+    const ask = q.trim()
+    if (!ask || busy) return
+    const turn: Turn = {
       id: crypto.randomUUID(),
-      ask: q.trim(),
+      started: Date.now(),
+      ask,
+      strategy: strategyName(config),
+      activeJobId: activeJob?.id,
       config,
       runId: run?.id,
       rangeIndex,
       rowId,
       model: external ? info.ai.model : undefined,
+      profileId: external ? info.ai.version : undefined,
     }
-    update((old) => [...old, turn])
-    set('')
-    const finish = (data: Partial<Turn>) =>
-      update((old) => old.map((t) => (t.id === turn.id ? { ...t, ...data } : t)))
-    try {
-      const reply = await api<Proposal>('assistant', {
-        text: q.trim(),
+    // Follow-ups stay within this chat. Only live drafts can be edited, and
+    // only a server-issued task reference can retrieve a previous report.
+    const live =
+      !reference &&
+      !newest?.task &&
+      !newest?.applied &&
+      JSON.stringify(newest?.config) === JSON.stringify(config)
+        ? newest?.reply
+        : undefined
+    const plan = live?.tool
+    const report = newest?.reportId && info.history.find((r) => r.id === newest.reportId)
+    const selected: TaskReference | undefined =
+      report && report.mining
+        ? { kind: 'research', id: report.mining.studyId, factor: report.mining.factor }
+        : newest?.reportId
+          ? { kind: 'backtest', id: newest.reportId }
+          : newest?.task
+    const localShortcut =
+      shortcut &&
+      ['研究并回测低换手的反转策略', '回测当前策略', '查看研究记录', '继续优化这个策略'].includes(shortcut)
+    void askAssistant(
+      turn,
+      {
+        harness: true,
+        text: external && !localShortcut ? ask : (shortcut ?? ask),
+        locale,
+        reference: reference ?? (plan?.name === 'run_research' ? plan.reference : selected),
+        proposal: live?.patch ?? (plan && 'config' in plan ? plan.config : undefined),
+        researchDraft: plan?.name === 'run_research' ? plan.draft : undefined,
         config,
         runId: run?.id,
         rangeIndex,
         rowId,
         useModel: external,
+        conversation:
+          external && !localShortcut && !ask.startsWith('/')
+            ? conversation(turns, info.ai.version)
+            : undefined,
         version: external ? info.ai.version : undefined,
-      })
-      finish({ reply })
-    } catch (e) {
-      finish({ error: message(e) })
-    }
+        includeTrace: true,
+      },
+      !!shortcut,
+    )
     input.current?.focus()
   }
-  useEffect(() => {
-    if (box.current) box.current.scrollTop = box.current.scrollHeight
-  }, [turns])
-  const composer = (e: FormEvent) => {
-    e.preventDefault()
-    void send(text)
-  }
-  return (
-    <Modal title="AI 助手" icon={Sparkles} style="assistant" drawer close={close}>
-      <div className="assistant-tools">
-        {info.ai.model ? (
-          <SelectField
-            className="model-picker label-hidden"
-            label="AI 模型"
-            disabled={busy}
-            value={external ? 'external' : 'local'}
-            onValueChange={(v) => chooseModel(v === 'external')}
-            options={[
-              { value: 'local', label: info.ai.local ? '本地语义模型' : '未安装本地模型' },
-              { value: 'external', label: 'API · ' + info.ai.model },
-            ]}
-          />
-        ) : (
-          <span className="subtle">{info.ai.local ? 'BGE 中文语义模型 · 本机 GPU' : '尚未安装本地模型'}</span>
-        )}
-        <button type="button" className="button compact api-trigger" disabled={busy} onClick={configure}>
-          <Settings2 size={15} />
-          API 设置
-        </button>
-        <IconButton
-          label="清除对话"
-          disabled={busy || !turns.length}
-          icon={Trash2}
-          onClick={() => update([])}
-        />
-      </div>
-      <div ref={box} className="messages" role="log" aria-label="助手对话">
-        {!turns.length && (
-          <div className="welcome">
-            <span className="ai-glyph">
-              <Sparkles size={28} />
-            </span>
-            <h2>想研究什么策略？</h2>
-            <p>我可以写因子、调参数、解读回测。修改前会先给你预览。</p>
-            <div className="suggestions">
-              {suggestions.map(({ name, q, icon: Icon }) => (
-                <button key={name} type="button" onClick={() => send(q)}>
-                  <Icon size={17} />
-                  {name}
-                  <ArrowUpRight size={14} className="end" />
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-        {turns.map((t) => {
-          const r = t.reply
-          const expired =
-            (r?.patch && JSON.stringify(config) !== JSON.stringify(t.config)) ||
-            (['select', 'ic', 'draw', 'export', 'heat'].includes(r?.target ?? '') &&
-              (run?.id !== t.runId || rangeIndex !== t.rangeIndex))
-          return (
-            <div key={t.id} className="exchange">
-              <p className="question">{t.ask}</p>
-              <div className="row ai-head">
-                <Sparkles size={16} />
-                {t.model || 'Sandevistan'}
+
+  useLayoutEffect(() => {
+    const log = box.current
+    setJump(false)
+    if (!log || !turns.length) return
+    let pinned = true
+    let followedTop = 0
+    const onScroll = () => {
+      // A scroll event from follow() can arrive after an async tool card has
+      // grown again, before ResizeObserver. Only a changed position is a scroll away.
+      if (pinned && log.scrollTop === followedTop) return
+      const gap = log.scrollHeight - log.scrollTop - log.clientHeight
+      pinned = gap < 2
+      if (pinned) followedTop = log.scrollTop
+      setJump(gap > 80)
+    }
+    const follow = () => {
+      if (!pinned) return
+      log.scrollTop = log.scrollHeight
+      followedTop = log.scrollTop
+    }
+    follow()
+    const observer = new ResizeObserver(follow)
+    observer.observe(log)
+    if (log.firstElementChild) observer.observe(log.firstElementChild)
+    log.addEventListener('scroll', onScroll)
+    return () => {
+      observer.disconnect()
+      log.removeEventListener('scroll', onScroll)
+    }
+  }, [turns.length, current.id])
+
+  const chat = (
+    <>
+      <div className="chat-body">
+        <div ref={box} className="messages" role="log" aria-label={tr('助手对话')} key={current.id}>
+          {!turns.length ? (
+            <div className="welcome">
+              <span className="ai-glyph">
+                <Sparkles size={25} />
+              </span>
+              <h2>{tr('今天想聊点什么？')}</h2>
+              <p>{tr('可以先讨论想法，再让我调用 RD-Agent 研究策略，或用工作台回测。')}</p>
+              <div className="suggestions">
+                {suggestions.map(({ name, q, icon: Icon }) => (
+                  <Button variant="secondary" key={q} type="button" onClick={() => send(tr(q), q)}>
+                    <Icon size={17} />
+                    <span className="suggestion-label">{name}</span>
+                    <ArrowUpRight size={14} className="end" />
+                  </Button>
+                ))}
               </div>
-              {t.error ? (
-                <p className="error-text">{t.error}</p>
-              ) : !r ? (
-                <span className="row subtle">
-                  <LoaderCircle size={15} className="spin" />
-                  正在分析…
-                </span>
-              ) : (
-                <>
-                  <p className="answer">{r.text}</p>
-                  {r.patch && (
-                    <div className="patch">
-                      {Object.entries(r.patch).map(([k, v]) => {
-                        if (k === 'code')
-                          return (
-                            <pre tabIndex={0} key={k}>
-                              {String(v)}
-                            </pre>
-                          )
-                        if (k === 'axes')
-                          return r.patch?.axes?.map((a) => (
-                            <p key={'p' + a.name}>
-                              <code>{a.name}</code> {a.values.join('，')}
-                            </p>
-                          ))
-                        return (
-                          <p key={k}>
-                            {names[k as keyof Config]}　
-                            {v === 'top_k' ? 'Top K 多头' : v === 'long_short' ? '五分组多空' : String(v)}
-                          </p>
-                        )
-                      })}
-                    </div>
-                  )}
-                  {(r.target || r.patch) && (
-                    <button
-                      type="button"
-                      className="button compact active"
-                      disabled={!!expired || t.applied}
-                      onClick={() => act(t)}
-                    >
-                      {t.applied
-                        ? '已应用'
-                        : expired
-                          ? '上下文已更改，请重新提问'
-                          : r.target
-                            ? targets[r.target]
-                            : r.new
-                              ? '创建策略副本'
-                              : '应用修改'}
-                      <ArrowUpRight size={15} />
-                    </button>
-                  )}
-                </>
+              {!history && (
+                <RecentChats
+                  items={items.filter((c) => c.id !== current.id)}
+                  open={openChat}
+                  all={() => showHistory(true)}
+                />
               )}
             </div>
-          )
-        })}
+          ) : (
+            <div className="chat-transcript">
+              {current.title && <h2 className="chat-title">{chatTitle(current)}</h2>}
+              {turns.map((turn, index) => (
+                <AssistantReply
+                  key={turn.id}
+                  turn={turn}
+                  config={config}
+                  templates={info.templates}
+                  runId={run?.id}
+                  rangeIndex={rangeIndex}
+                  act={act}
+                  locale={locale}
+                  edit={busy ? undefined : edit}
+                >
+                  {(turn.task || turn.reportId || turn.reply?.tool) && (
+                    <Suspense fallback={<Loading />}>
+                      <ChatTools
+                        turn={turn}
+                        turns={
+                          turn.reply?.tool?.name === 'compare_strategies' ||
+                          turn.reply?.tool?.name === 'get_backtest_result'
+                            ? turns.slice(0, index)
+                            : []
+                        }
+                        info={info}
+                        tools={tools}
+                        busy={busy}
+                        edit={edit}
+                        configure={configure}
+                        expired={
+                          !turn.task &&
+                          (JSON.stringify(turn.config) !== JSON.stringify(config) ||
+                            (!!turn.reply?.tool &&
+                              'requestedCards' in turn.reply.tool &&
+                              newest?.id !== turn.id))
+                        }
+                        follow={(ref) => send(tr('继续优化这个策略'), '继续优化这个策略', ref)}
+                      />
+                    </Suspense>
+                  )}
+                </AssistantReply>
+              ))}
+            </div>
+          )}
+        </div>
+        {jump && (
+          <IconButton
+            label={tr('回到最新消息')}
+            className="jump-to-end"
+            icon={ArrowDown}
+            onClick={() => {
+              if (box.current) box.current.scrollTop = box.current.scrollHeight
+              input.current?.focus()
+            }}
+          />
+        )}
       </div>
-      <form className="composer" onSubmit={composer}>
-        <p className="chat-context">
+      <form
+        className="composer"
+        onSubmit={(e) => {
+          e.preventDefault()
+          send(text)
+        }}
+      >
+        {orphan && activeJob && (
+          <Button
+            type="button"
+            className="active-task"
+            variant="ghost"
+            onClick={() =>
+              openTask(
+                { kind: activeJob.kind === 'mining' ? 'research' : 'backtest', id: activeJob.id },
+                activeJob.name,
+              )
+            }
+          >
+            {tr('查看运行中的任务')} · {activeJob.done}/{activeJob.total}
+          </Button>
+        )}
+        <div className="chat-context">
           <FileCode2 size={15} />
-          {config.name}
-          {rowId != null ? ' · 组合 #' + idLabel(rowId) : ''}
-          {run?.extraResults?.length ? ' · ' + run.baseDate + ' 至 ' + run.dates.at(-1) : ''}
-        </p>
+          <span>
+            {strategyName(config)}
+            {rowId != null ? tr(' · 组合 #{0}', idLabel(rowId)) : ''}
+            {run?.extraResults?.length ? tr(' · {0} 至 {1}', run.baseDate, run.dates.at(-1)) : ''}
+          </span>
+          <Button
+            variant="ghost"
+            type="button"
+            className="skill-menu"
+            title={tr('查看技能')}
+            disabled={busy}
+            onClick={() => send('/skills', '/skills')}
+          >
+            /skills
+          </Button>
+        </div>
         <div className="compose-input">
           <Textarea
             inline
-            label="向 AI 提问"
+            label={tr('向 AI 提问')}
             ref={input}
             data-focus
-            rows={3}
+            rows={2}
             maxLength={1500}
             value={text}
-            placeholder="例如，把调仓周期改为 10 天"
-            onChange={(e) => set(e.target.value)}
+            placeholder={
+              external || locale === 'zh-CN'
+                ? tr('例如，研究一个低换手策略，回测两轮')
+                : tr('请选择快捷操作或使用中文提问')
+            }
+            onChange={(e) => editDraft(e.target.value)}
             onKeyDown={(e) => {
               if (
                 e.key === 'Enter' &&
@@ -274,28 +359,144 @@ export function Assistant({
                 e.nativeEvent.keyCode !== 229
               ) {
                 e.preventDefault()
-                void send(text)
+                send(text)
               }
             }}
           />
-          <Button
-            variant="primary"
-            type="submit"
-            className="arc-ui studio-control button primary"
-            disabled={!text.trim() || busy}
-            aria-label="发送"
-          >
-            <SendHorizontal size={17} />
-          </Button>
+          <div className="assistant-tools">
+            {info.ai.model ? (
+              <SelectField
+                className="model-picker label-hidden"
+                label={tr('AI 模型')}
+                disabled={busy}
+                value={external ? 'external' : 'local'}
+                onValueChange={(v) => chooseModel(v === 'external')}
+                options={[
+                  { value: 'local', label: info.ai.local ? tr('本地语义模型') : tr('未安装本地模型') },
+                  { value: 'external', label: 'API · ' + info.ai.model },
+                ]}
+              />
+            ) : (
+              <span className="local-indicator">
+                <Cpu size={15} />
+                {info.ai.local ? tr('BGE 中文语义模型 · 本机 GPU') : tr('尚未安装本地模型')}
+              </span>
+            )}
+            {activeRequest ? (
+              <Button
+                key="stop"
+                variant="secondary"
+                type="button"
+                className="button studio-control arc-ui"
+                aria-label={tr('停止等待')}
+                title={tr('停止等待')}
+                onClick={() => {
+                  stopWaiting(activeRequest)
+                  input.current?.focus()
+                }}
+              >
+                <Square size={13} fill="currentColor" />
+              </Button>
+            ) : (
+              <Button
+                key="send"
+                variant="primary"
+                type="submit"
+                className="arc-ui studio-control button primary"
+                disabled={!text.trim()}
+                title={tr('发送')}
+                aria-label={tr('发送')}
+              >
+                <ArrowUp size={18} />
+              </Button>
+            )}
+          </div>
         </div>
         <p className="fine" role="status">
-          {external
-            ? `发送时将把问题、策略代码、参数与所选组合指标交给 ${new URL(info.ai.baseUrl).host}。`
-            : !info.ai.local
-              ? '请配置 API 并选择模型，或安装本机 GPU 语义模型。'
-              : '本地识别操作意图，基于模板和当前报告回答。'}
+          {external ? (
+            tr(
+              '向 {0} 发送问题和本对话最近 6 轮问答，按需读取策略和指标。每条最多请求 3 次。',
+              new URL(info.ai.baseUrl).host,
+            )
+          ) : !info.ai.local ? (
+            tr('请配置 API 并选择模型，或安装本机 GPU 语义模型。')
+          ) : (
+            <>
+              {locale !== 'zh-CN' && <>{tr('本机模型支持中文提问，也可使用快捷操作。')} </>}
+              {tr('本机支持常用指令。自由问答请选 API 模型。')}
+            </>
+          )}
         </p>
       </form>
+    </>
+  )
+
+  return (
+    <Modal
+      title={tr('AI 助手')}
+      icon={Sparkles}
+      drawer={AssistantDrawer}
+      close={close}
+      cancel={history ? backToChat : undefined}
+      tools={
+        <ChatNavigation
+          history={history}
+          busy={busy}
+          configure={configure}
+          newChat={() => openChat()}
+          toggle={() => (history ? backToChat() : showHistory(true))}
+        />
+      }
+    >
+      {unavailable && (
+        <p className="chat-warning" role="alert">
+          {tr('无法访问聊天记录。新消息可能在刷新后丢失。')}
+        </p>
+      )}
+      <div className="chat-workspace">
+        {history && (
+          <ChatHistory
+            open={openChat}
+            back={backToChat}
+            busy={busy}
+            studies={() => {
+              backToChat()
+              send(tr('查看研究记录'), '查看研究记录')
+            }}
+          />
+        )}
+        <div className="current-chat">{chat}</div>
+      </div>
+      {replacement !== null && (
+        <Modal title={tr('替换当前草稿')} close={() => setReplacement(null)}>
+          <div className="modal-body">
+            <p>{tr('输入框中有未发送的内容。用之前的问题替换后，当前草稿将丢失。')}</p>
+          </div>
+          <div className="actions">
+            <Button
+              data-focus=""
+              variant="secondary"
+              type="button"
+              className="arc-ui studio-control button"
+              onClick={() => setReplacement(null)}
+            >
+              {tr('保留草稿')}
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              className="arc-ui studio-control button"
+              onClick={() => {
+                editDraft(replacement)
+                setReplacement(null)
+                requestAnimationFrame(() => input.current?.focus())
+              }}
+            >
+              {tr('替换当前草稿')}
+            </Button>
+          </div>
+        </Modal>
+      )}
     </Modal>
   )
 }

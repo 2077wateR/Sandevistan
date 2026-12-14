@@ -1,3 +1,5 @@
+import { tr } from './i18n.ts'
+import { message } from './model.ts'
 import {
   createContext,
   useContext,
@@ -6,12 +8,14 @@ import {
   useRef,
   useState,
   type ComponentProps,
+  type ComponentType,
   type ReactNode,
 } from 'react'
 import { Select } from './prism/shared/arc/free/select/select'
 import { Tooltip } from './prism/shared/arc/free/tooltip/tooltip'
 import { EmptyState } from './prism/shared/arc/free/empty-state/empty-state'
 import { Button } from './prism/shared/arc/free/button/button'
+import { Alert } from './prism/shared/arc/free/alert/alert'
 import { SegmentedSwitch } from './prism/shared/SegmentedSwitch'
 import { Pagination } from './prism/shared/arc/free/pagination/pagination'
 import { CircleHelp, LoaderCircle, X, type LucideIcon } from 'lucide-react'
@@ -24,9 +28,30 @@ export function SelectField({
   ...props
 }: Omit<ComponentProps<typeof Select>, 'portalContainer' | 'contentClassName'>) {
   const host = useContext(ModalHost)
+  const [expanded, setExpanded] = useState(props.defaultOpen ?? false)
+  const open = props.open ?? expanded
+  useLayoutEffect(() => {
+    // Outside dialogs, Radix portals the list to body and hides the page from
+    // screen readers. Keep the same background out of the keyboard tab order.
+    if (host || !open) return
+    const root = document.getElementById('root')
+    if (!root || root.inert) return
+    root.inert = true
+    return () => {
+      root.inert = false
+    }
+  }, [host, open])
   return (
     <div className={'arc-ui studio-control studio-select ' + className}>
-      <Select {...props} portalContainer={host} contentClassName="arc-ui studio-control studio-menu" />
+      <Select
+        {...props}
+        portalContainer={host}
+        contentClassName="arc-ui studio-control studio-menu"
+        onOpenChange={(next) => {
+          setExpanded(next)
+          props.onOpenChange?.(next)
+        }}
+      />
     </div>
   )
 }
@@ -60,17 +85,23 @@ export function IconButton({
 export function Modal({
   title,
   icon: Icon,
+  tools,
+  cancel,
   children,
   close,
   style = '',
-  drawer = false,
+  drawer: Drawer,
+  busy = false,
 }: {
   title: string
   icon?: LucideIcon
+  tools?: ReactNode
+  cancel?: () => void
   children: ReactNode
   close: () => void
   style?: string
-  drawer?: boolean
+  drawer?: ComponentType<{ children: ReactNode; close: () => void }>
+  busy?: boolean
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   const id = useId()
@@ -85,29 +116,38 @@ export function Modal({
       el.close()
     }
   }, [])
+  const content = (
+    <>
+      <div className="modal-title">
+        <h2 id={id}>
+          {Icon && <Icon size={19} />}
+          {title}
+        </h2>
+        {tools}
+        <IconButton label={tr('关闭')} icon={X} onClick={close} size={19} disabled={busy} />
+      </div>
+      <ModalHost.Provider value={host}>{children}</ModalHost.Provider>
+    </>
+  )
   return (
     <dialog
       ref={ref}
-      className={'modal ' + style + (drawer ? ' drawer' : '')}
+      className={Drawer ? 'drawer-layer' : 'modal ' + style}
       aria-labelledby={id}
       onCancel={(e) => {
+        if (e.target !== e.currentTarget) return
         e.preventDefault()
-        close()
+        if (busy) return
+        if (cancel) cancel()
+        else close()
       }}
       onClick={(e) => {
-        if (e.target !== e.currentTarget) return
+        if (busy || e.target !== e.currentTarget) return
         const r = e.currentTarget.getBoundingClientRect()
         if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) close()
       }}
     >
-      <div className="modal-title">
-        <h1 id={id}>
-          {Icon && <Icon size={19} />}
-          {title}
-        </h1>
-        <IconButton label="关闭" icon={X} onClick={close} size={19} />
-      </div>
-      <ModalHost.Provider value={host}>{children}</ModalHost.Provider>
+      {Drawer ? <Drawer close={close}>{content}</Drawer> : content}
     </dialog>
   )
 }
@@ -115,7 +155,7 @@ export function Modal({
 export function Actions({
   close,
   children,
-  cancel = '取消',
+  cancel = tr('取消'),
 }: {
   close: () => void
   children: ReactNode
@@ -128,6 +168,73 @@ export function Actions({
       </Button>
       {children}
     </div>
+  )
+}
+
+export function ConfirmDelete({
+  title,
+  detail,
+  children,
+  close,
+  remove,
+  confirmLabel = tr('确认删除'),
+}: {
+  title: string
+  detail: string
+  children?: ReactNode
+  close: () => void
+  remove: () => void | Promise<void>
+  confirmLabel?: string
+}) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const errorBox = useRef<HTMLDivElement>(null)
+  async function confirm() {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await remove()
+      close()
+    } catch (e) {
+      setError(message(e))
+      setBusy(false)
+      requestAnimationFrame(() => errorBox.current?.focus())
+    }
+  }
+  return (
+    <Modal title={title} close={close} busy={busy} style="confirm-delete">
+      <div className="modal-body">
+        <p>{detail}</p>
+        {children}
+        {error && (
+          <div ref={errorBox} tabIndex={-1}>
+            <Alert className="arc-ui studio-control studio-alert" tone="danger" title={error} />
+          </div>
+        )}
+      </div>
+      <div className="actions">
+        <Button
+          data-focus
+          type="button"
+          variant="secondary"
+          className="arc-ui studio-control button"
+          disabled={busy}
+          onClick={close}
+        >
+          {tr('取消')}
+        </Button>
+        <Button
+          className="arc-ui studio-control button destructive"
+          type="button"
+          variant="danger"
+          loading={busy}
+          onClick={confirm}
+        >
+          {confirmLabel}
+        </Button>
+      </div>
+    </Modal>
   )
 }
 
@@ -160,22 +267,25 @@ export function Pages({
   size,
   index,
   change,
-  label = '条',
+  summary = tr('共 {0} 组', count),
 }: {
   count: number
   size: number
   index: number
   change: (n: number) => void
-  label?: string
+  summary?: string
 }) {
   const pages = Math.max(1, Math.ceil(count / size))
   return (
     <div className="pages">
-      <span>
-        共 {count} {label}
-      </span>
+      <span>{summary}</span>
       <div className="arc-ui studio-control studio-pager">
-        <Pagination label="报表分页" page={index + 1} pageCount={pages} onPageChange={(n) => change(n - 1)} />
+        <Pagination
+          label={tr('报表分页')}
+          page={index + 1}
+          pageCount={pages}
+          onPageChange={(n) => change(n - 1)}
+        />
       </div>
     </div>
   )
@@ -190,7 +300,7 @@ export function Info({ label, text }: { label: string; text: string }) {
       portalContainer={host}
       contentClassName="arc-ui studio-control metric-tip"
     >
-      <button type="button" className="help-tip" aria-label={label + '说明'}>
+      <button type="button" className="help-tip" aria-label={tr('{0}说明', label)}>
         {label}
         <CircleHelp size={13} aria-hidden="true" />
       </button>
@@ -218,7 +328,7 @@ export function Empty({
     />
   )
 }
-export const Loading = ({ label = '正在加载' }: { label?: string }) => (
+export const Loading = ({ label = tr('正在加载') }: { label?: string }) => (
   <div className="loading" role="status">
     <LoaderCircle size={19} className="spin" />
     {label}

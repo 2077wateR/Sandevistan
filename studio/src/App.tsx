@@ -1,4 +1,8 @@
+import { strategyName, datasetName, templateName } from './display.ts'
+import { serviceText } from './serviceText.ts'
+import { tr, getLocale, languages, setLanguage, subscribeLanguage, type Locale } from './i18n.ts'
 import Toast from './prism/shared/arc/free/toast/toast'
+import { Alert } from './prism/shared/arc/free/alert/alert'
 import {
   lazy,
   Suspense,
@@ -23,6 +27,7 @@ import {
   History as HistoryIcon,
   Layers3,
   LayoutDashboard,
+  Languages,
   Menu,
   Moon,
   PanelTop,
@@ -63,18 +68,20 @@ import {
   noTransferOptions,
   distinctCards,
   message,
+  errorText,
   periodView,
   rangeText,
 } from './model.ts'
-import { Empty, IconButton, Loading, Modal, Actions, Segmented } from './ui.tsx'
+import { Empty, IconButton, Loading, Modal, Actions, Segmented, SelectField } from './ui.tsx'
 import { GpuPicker, RunTargets, type Picker } from './GpuPicker.tsx'
 import { Performance, Plot, type ChartMode, MetricsStrip } from './Chart.tsx'
 import { Reports } from './Reports.tsx'
 import { PeriodSwitch } from './PeriodSwitch.tsx'
 import { Editor, StudioEditor, WorkHeading } from './Workspace.tsx'
 import { useStrategyCheck } from './useStrategyCheck.ts'
-import type { Turn } from './Assistant.tsx'
+import type { Turn } from './assistantChats.ts'
 import type { EditorMethods } from './Editor.tsx'
+import { getStorage, setStorage } from './storage.ts'
 
 const GridForm = lazy(() => import('./Forms.tsx').then((m) => ({ default: m.GridForm })))
 const NameForm = lazy(() => import('./Forms.tsx').then((m) => ({ default: m.NameForm })))
@@ -89,13 +96,14 @@ const ApiSettings = lazy(() => import('./ApiSettings.tsx').then((m) => ({ defaul
 const NodeForm = lazy(() => import('./NodeForm.tsx'))
 const DatabasePage = lazy(() => import('./Database.tsx'))
 
-const pages = [
-  ['work', '策略工作台', LayoutDashboard],
-  ['library', '策略库', Layers3],
-  ['database', '数据库', Database],
-  ['history', '回测记录', HistoryIcon],
-  ['devices', '计算资源', Gpu],
-] as const
+const pages = () =>
+  [
+    ['work', tr('策略工作台'), LayoutDashboard],
+    ['library', tr('策略库'), Layers3],
+    ['database', tr('数据库'), Database],
+    ['history', tr('回测记录'), HistoryIcon],
+    ['devices', tr('计算资源'), Gpu],
+  ] as const
 
 const systemScheme = matchMedia('(prefers-color-scheme: dark)')
 function subscribeToSystemScheme(change: () => void) {
@@ -104,22 +112,7 @@ function subscribeToSystemScheme(change: () => void) {
 }
 
 function currentPage(): Page {
-  return pages.find(([key]) => location.hash === '#' + key)?.[0] ?? 'work'
-}
-function getStorage<T>(key: string, initial: T) {
-  try {
-    return (JSON.parse(localStorage.getItem(key) ?? 'null') as T) ?? initial
-  } catch {
-    return initial
-  }
-}
-function setStorage(key: string, data: unknown) {
-  try {
-    localStorage.setItem(key, JSON.stringify(data))
-    return true
-  } catch {
-    return false
-  }
+  return pages().find(([key]) => location.hash === '#' + key)?.[0] ?? 'work'
 }
 const draft = (config: Config, runId?: string): Saved => ({
   id: crypto.randomUUID(),
@@ -129,13 +122,50 @@ const draft = (config: Config, runId?: string): Saved => ({
 })
 function initialize(info: Bootstrap) {
   const previous = getStorage<{ list: Saved[]; id: string } | null>('sdv-studio-1', null)
-  if (previous?.list?.some((s) => s.id === previous.id)) return previous
-  const latest = info.history[0]
+  if (previous?.list?.some((s) => s.id === previous.id)) {
+    // A report may have been deleted in a different tab or browser.
+    const available = new Set(info.history.map((s) => s.id))
+    return {
+      ...previous,
+      list: previous.list.map((s) => (s.runId && !available.has(s.runId) ? { ...s, runId: undefined } : s)),
+    }
+  }
+  // A fresh browser should not adopt an automatically generated research candidate as its draft.
+  const latest = info.history.find((item) => !item.mining)
   const item = draft(latest?.config ?? info.defaults, latest?.id)
   return { list: [item], id: item.id }
 }
 
+function LanguagePicker({
+  language,
+  compact = false,
+  onFailure,
+}: {
+  language: Locale
+  compact?: boolean
+  onFailure?: (message: string) => void
+}) {
+  return (
+    <div className={compact ? 'language-picker compact' : 'language-picker'}>
+      {compact && <Languages size={17} aria-hidden="true" />}
+      <SelectField
+        label={tr('界面语言')}
+        className={compact ? 'label-hidden' : ''}
+        value={language}
+        options={languages.map(({ value, label }) => ({ value, label, lang: value }))}
+        onValueChange={(next) => {
+          if (!setLanguage(next)) onFailure?.(tr('语言设置仅对当前页面生效'))
+        }}
+      />
+    </div>
+  )
+}
+
 export default function App() {
+  const language = useSyncExternalStore(subscribeLanguage, getLocale)
+  useLayoutEffect(() => {
+    document.documentElement.lang = language
+  }, [language])
   const [info, setInfo] = useState<Bootstrap | null>(null),
     [error, setError] = useState('')
   const load = useCallback(async () => {
@@ -143,37 +173,44 @@ export default function App() {
     try {
       setInfo(await api<Bootstrap>('bootstrap'))
     } catch (e) {
-      setError(message(e))
+      setError(errorText(e))
     }
   }, [])
   useEffect(() => {
     void load()
   }, [load])
+  useLayoutEffect(() => {
+    if (!info) document.title = tr('策略工作台') + ' · Sandevistan'
+  }, [info, language])
   if (!info)
     return (
       <div className="start-page">
         <img src="/mark.svg" alt="" width={46} height={46} />
         <h1>Sandevistan</h1>
+        {error && <LanguagePicker language={language} />}
         {error ? (
           <Empty
-            title="本机服务连接失败"
-            detail={error + '。可在项目根目录运行 ./studio/start.sh。'}
+            title={tr('本机服务连接失败')}
+            detail={tr(
+              '{0}。可在项目根目录运行 ./studio/start.sh。',
+              serviceText(error).replace(/[。.]$/, ''),
+            )}
             icon={CircleAlert}
           >
             <button className="button" type="button" onClick={load}>
               <RefreshCw size={15} />
-              重试
+              {tr('重试')}
             </button>
           </Empty>
         ) : (
-          <Loading label="正在打开策略工作台" />
+          <Loading label={tr('正在打开策略工作台')} />
         )}
       </div>
     )
-  return <Studio initial={info} />
+  return <Studio initial={info} language={language} />
 }
 
-function Studio({ initial }: { initial: Bootstrap }) {
+function Studio({ initial, language }: { initial: Bootstrap; language: Locale }) {
   const [info, setInfo] = useState(initial)
   const [page, navigate] = useState(currentPage)
   const [store, save] = useState(() => initialize(initial))
@@ -211,11 +248,27 @@ function Studio({ initial }: { initial: Bootstrap }) {
   const check = useStrategyCheck(cfg)
   const validation = check?.error ?? null
   const checked = check?.result ?? null
-  const [notice, notify] = useState<{ text: string; bad: boolean } | null>(null)
-  const [turns, setTurns] = useState<Turn[]>([])
+  const [notice, notify] = useState<{ text: string; bad: boolean; copyId?: string } | null>(null)
+  const copied =
+    notice?.copyId && page === 'library' ? store.list.find((s) => s.id === notice.copyId) : undefined
   const [apiSettings, showApiSettings] = useState(false)
   // Consent to use an API is scoped to this tab and this exact saved configuration.
-  const [apiVersion, selectApi] = useState<string | null>(null)
+  const [apiVersion, selectApi] = useState<string | null>(() => {
+    try {
+      const saved = sessionStorage.getItem('sdv-chat-api')
+      return saved === initial.ai.version && initial.ai.model && !initial.ai.error ? saved : null
+    } catch {
+      return null
+    }
+  })
+  useEffect(() => {
+    try {
+      if (apiVersion) sessionStorage.setItem('sdv-chat-api', apiVersion)
+      else sessionStorage.removeItem('sdv-chat-api')
+    } catch {
+      // Without tab storage a reload returns to local mode.
+    }
+  }, [apiVersion])
   const [theme, setTheme] = useState(document.documentElement.dataset.preference ?? 'dark')
   const prefersDark = useSyncExternalStore(subscribeToSystemScheme, () => systemScheme.matches)
   const dark = theme === 'dark' || (theme === 'system' && prefersDark)
@@ -242,7 +295,7 @@ function Studio({ initial }: { initial: Bootstrap }) {
     try {
       localStorage.setItem('sdv-theme', value)
     } catch {
-      toast('主题将仅用于当前页面')
+      toast(tr('主题将仅用于当前页面'))
     }
     setTheme(value)
   }
@@ -266,11 +319,11 @@ function Studio({ initial }: { initial: Bootstrap }) {
     }
   }, [])
   useEffect(() => {
-    document.title = pages.find(([p]) => page === p)?.[1] + ' · Sandevistan'
-  }, [page])
+    document.title = pages().find(([p]) => page === p)?.[1] + ' · Sandevistan'
+  }, [page, language])
   useEffect(() => {
     if (!notice) return
-    const tid = setTimeout(() => notify(null), notice.bad ? 9000 : 3400)
+    const tid = setTimeout(() => notify(null), notice.bad || notice.copyId ? 9000 : 3400)
     return () => clearTimeout(tid)
   }, [notice])
   useEffect(() => {
@@ -283,7 +336,7 @@ function Studio({ initial }: { initial: Bootstrap }) {
       const reply = await api<Devices>('devices', force ? {} : undefined)
       if (index === deviceRequest.current) local(reply)
     } catch (e) {
-      if (index === deviceRequest.current) local({ cards: [], error: message(e), cuda: null })
+      if (index === deviceRequest.current) local({ cards: [], error: errorText(e), cuda: null })
     } finally {
       if (index === deviceRequest.current) refresh(false)
     }
@@ -347,7 +400,7 @@ function Studio({ initial }: { initial: Bootstrap }) {
       }
       chooseSingle(c)
       close()
-      toast('已选择 ' + (c.node?.name ?? '本机') + ' · ' + cardName(c.gpu.name))
+      toast(tr('已选择 {0} · {1}', c.node?.name ?? tr('本机'), cardName(c.gpu.name)))
     },
   }
   const updateProbes = (id: string, cards: GPU[]) => {
@@ -380,6 +433,15 @@ function Studio({ initial }: { initial: Bootstrap }) {
     go('work')
   }
   const fromTemplate = (t: Template) => create({ ...cfg, name: t.name, code: t.code, axes: t.axes })
+  const duplicate = (source: Saved) => {
+    const names = new Set(store.list.map((item) => strategyName(item.config)))
+    const base = tr('{0} · 副本', strategyName(source.config).slice(0, 48))
+    let name = base
+    for (let n = 2; names.has(name); n++) name = base + ' ' + n
+    const item = { ...draft({ ...source.config, name }, source.runId), star: source.star }
+    save((s) => ({ ...s, list: [item, ...s.list] }))
+    notify({ text: tr('已复制策略“{0}”', name), bad: false, copyId: item.id })
+  }
   const pick = (item: Saved) => {
     save((s) => ({ ...s, id: item.id }))
     setUndo(null)
@@ -409,14 +471,16 @@ function Studio({ initial }: { initial: Bootstrap }) {
     close()
   }
   const updateHistory = (history: Summary[]) => setInfo((i) => ({ ...i, history }))
-  const removeSummary = async (id: string) => {
-    try {
-      updateHistory(await api<Summary[]>('runs/remove', { id }))
-      save((s) => ({ ...s, list: s.list.map((d) => (d.runId === id ? { ...d, runId: undefined } : d)) }))
-      toast('已移除回测记录')
-    } catch (e) {
-      fail(e)
-    }
+  const datasetReferences = (id: string) => store.list.filter((s) => s.config.dataset === id).length
+  const removeSummaries = async (ids: string[]) => {
+    const history = await api<Summary[]>('runs/remove', ids.length === 1 ? { id: ids[0] } : { ids })
+    const removed = new Set(ids)
+    updateHistory(history)
+    save((s) => ({
+      ...s,
+      list: s.list.map((d) => (d.runId && removed.has(d.runId) ? { ...d, runId: undefined } : d)),
+    }))
+    toast(ids.length === 1 ? tr('已移除回测记录') : tr('已删除 {0} 条回测记录', ids.length))
   }
   useEffect(() => {
     const controller = new AbortController()
@@ -443,17 +507,17 @@ function Studio({ initial }: { initial: Bootstrap }) {
   const source = info.datasets.find((d) => d.id === cfg.dataset)
   const inputIssue =
     usePackage && hardware && !hardware.cards.some((g) => g.available)
-      ? '自动准备需要本机 CUDA 显卡处理行情，请改用远端已有项目。'
+      ? tr('自动准备需要本机 CUDA 显卡处理行情，请改用远端已有项目。')
       : dataIssue(cfg, source, checked, hasRemote, usePackage, localData || !hasRemote)
   const disabled = starting
-    ? '正在提交任务'
+    ? tr('正在提交任务')
     : !hardware
-      ? '正在检测 GPU'
+      ? tr('正在检测 GPU')
       : staleCards
-        ? '已选显卡不可用，请重新选择'
+        ? tr('已选显卡不可用，请重新选择')
         : !participating.length
-          ? '需要可用的 CUDA 显卡'
-          : inputIssue || (validation ?? '正在校验策略')
+          ? tr('需要可用的 CUDA 显卡')
+          : inputIssue || (validation ?? tr('正在校验策略'))
   const [pending] = useState(() => getStorage<{ job: string; strategy: string } | null>('sdv-job', null))
   const owner = useRef(pending)
   useEffect(() => {
@@ -471,7 +535,7 @@ function Studio({ initial }: { initial: Bootstrap }) {
   async function submit(confirmed = false) {
     if (job || starting) return
     if (!participating.length || disabled) {
-      toast(disabled || '请选择可用显卡', true)
+      toast(disabled || tr('请选择可用显卡'), true)
       return
     }
     if ((hasRemote || selected.length > 1) && !confirmed) {
@@ -506,14 +570,22 @@ function Studio({ initial }: { initial: Bootstrap }) {
   useEffect(() => {
     if (!job?.id) return
     let stop = false,
-      tid: number
+      tid: number,
+      failures = 0
     const poll = async () => {
       try {
         const next = await api<Job>('jobs/' + job.id)
         if (stop) return
+        failures = 0
         if (next.state === 'running') {
           setJob(next)
           tid = window.setTimeout(poll, 450)
+          return
+        }
+        if (next.kind === 'mining') {
+          toast(serviceText(next.message), next.state === 'error')
+          api<Summary[]>('runs').then(updateHistory).catch(fail)
+          setJob(null)
           return
         }
         if (next.state === 'done') {
@@ -524,14 +596,18 @@ function Studio({ initial }: { initial: Bootstrap }) {
               list: s.list.map((x) => (x.id === state.strategy ? { ...x, runId: next.id } : x)),
             }))
           }
-          toast(next.name + ' · ' + next.total + ' 次回测已完成')
+          toast(tr('{0} · {1} 次回测已完成', templateName(next.name), next.total))
           api<Summary[]>('runs').then(updateHistory).catch(fail)
-        } else toast(next.message, next.state === 'error')
+        } else toast(serviceText(next.message), next.state === 'error')
         setJob(null)
         owner.current = null
         setStorage('sdv-job', null)
       } catch (e) {
         if (!stop) {
+          if (job.kind === 'mining' && ++failures <= 3) {
+            tid = window.setTimeout(poll, failures * 800)
+            return
+          }
           setJob(null)
           fail(e)
         }
@@ -548,8 +624,7 @@ function Studio({ initial }: { initial: Bootstrap }) {
     if (a.patch) {
       if (a.new) create({ ...cfg, ...a.patch })
       else apply(a.patch)
-      setTurns((list) => list.map((item) => (item.id === t.id ? { ...item, applied: true } : item)))
-      toast('已应用助手建议')
+      toast(tr('已应用助手建议'))
       return
     }
     if (!a.target) return
@@ -599,7 +674,7 @@ function Studio({ initial }: { initial: Bootstrap }) {
       if (e.key.toLowerCase() === 's' && !modal) {
         e.preventDefault()
         if (document.querySelector('dialog[open]')) return
-        toast(setStorage('sdv-studio-1', store) ? '已保存至本机浏览器' : '浏览器存储不可用', !stored)
+        toast(setStorage('sdv-studio-1', store) ? tr('已保存至本机浏览器') : tr('浏览器存储不可用'), !stored)
       }
     }
     document.addEventListener('keydown', shortcut)
@@ -616,7 +691,7 @@ function Studio({ initial }: { initial: Bootstrap }) {
           document.getElementById('main')?.focus()
         }}
       >
-        跳到工作区
+        {tr('跳到工作区')}
       </a>
       <header className="site-head">
         <div className="shell nav-shell">
@@ -624,8 +699,8 @@ function Studio({ initial }: { initial: Bootstrap }) {
             <img src="/mark.svg" width={34} height={34} alt="" />
             <span>Sandevistan</span>
           </a>
-          <nav aria-label="主导航" id="navigation" className={mobileMenu ? 'opened' : ''}>
-            {pages.map(([key, label, Icon]) => (
+          <nav aria-label={tr('主导航')} id="navigation" className={mobileMenu ? 'opened' : ''}>
+            {pages().map(([key, label, Icon]) => (
               <a
                 key={key}
                 href={'#' + key}
@@ -645,7 +720,7 @@ function Studio({ initial }: { initial: Bootstrap }) {
               }}
             >
               <CircleHelp size={17} />
-              帮助与偏好
+              {tr('帮助与偏好')}
             </button>
           </nav>
           <div className="nav-actions">
@@ -653,31 +728,36 @@ function Studio({ initial }: { initial: Bootstrap }) {
               type="button"
               className="device-btn"
               onClick={() => open('devices')}
-              aria-label="选择计算设备"
+              aria-label={tr('选择计算设备')}
+              aria-haspopup="dialog"
             >
               <i className={'dot' + (selected.length && !staleCards ? '' : ' unavailable')} />
+              <b className="device-abbr" aria-hidden="true">
+                GPU
+              </b>
               <span>
                 {!hardware
-                  ? '检测显卡…'
+                  ? tr('检测显卡…')
                   : staleCards
-                    ? '重新选择显卡'
+                    ? tr('重新选择显卡')
                     : picker.parallel
-                      ? selected.length + ' 张已选'
+                      ? tr('{0} 张已选', selected.length)
                       : single
                         ? cardName(single.gpu.name)
-                        : '无可用 GPU'}
+                        : tr('无可用 GPU')}
               </span>
               <ChevronDown size={13} />
             </button>
             <i className="divider" />
+            <LanguagePicker compact language={language} onFailure={toast} />
             <IconButton
-              label={dark ? '切换浅色模式' : '切换深色模式'}
+              label={dark ? tr('切换浅色模式') : tr('切换深色模式')}
               icon={dark ? Sun : Moon}
               onClick={() => switchTheme(dark ? 'light' : 'dark')}
               size={18}
             />
             <IconButton
-              label="帮助与偏好"
+              label={tr('帮助与偏好')}
               icon={CircleHelp}
               className="help"
               onClick={() => open('help')}
@@ -685,10 +765,10 @@ function Studio({ initial }: { initial: Bootstrap }) {
             />
             <button type="button" className="ai-btn" onClick={() => open('ai')}>
               <Sparkles size={17} />
-              AI 助手
+              {tr('AI 助手')}
             </button>
             <IconButton
-              label="导航菜单"
+              label={tr('导航菜单')}
               icon={mobileMenu ? X : Menu}
               className="menu-button"
               aria-expanded={mobileMenu}
@@ -699,6 +779,13 @@ function Studio({ initial }: { initial: Bootstrap }) {
         </div>
       </header>
       <main id="main" tabIndex={-1} className="shell stage">
+        {!stored && page !== 'devices' && (
+          <Alert
+            className="arc-ui studio-control studio-alert storage-warning"
+            tone="danger"
+            title={tr('浏览器存储不可用，刷新后修改会丢失。请导出策略 JSON 备份。')}
+          />
+        )}
         {page === 'work' && (
           <>
             <WorkHeading
@@ -717,24 +804,24 @@ function Studio({ initial }: { initial: Bootstrap }) {
               <div className="gpu-work-summary">
                 <Gpu size={16} />
                 <strong>
-                  {job && '下次回测 · '}
-                  {participating.length > 1 ? participating.length + ' 卡并行' : '单卡执行'}
+                  {job && tr('下次回测 · ')}
+                  {participating.length > 1 ? tr('动态分配 · 已选 {0} 张', selected.length) : tr('单卡执行')}
                 </strong>
                 <span>
                   {participating
                     .map(
                       (c) =>
-                        (c.node?.name || '本机') + ' · GPU ' + c.gpu.index + ' · ' + cardName(c.gpu.name),
+                        (c.node?.name || tr('本机')) + ' · GPU ' + c.gpu.index + ' · ' + cardName(c.gpu.name),
                     )
                     .join('　+　')}
                 </span>
                 {selected.length > participating.length && (
                   <span>
-                    仅 {tasks} 份任务，另有 {selected.length - participating.length} 张待命
+                    {tr('仅 {0} 份任务，另有 {1} 张待命', tasks, selected.length - participating.length)}
                   </span>
                 )}
                 <button type="button" className="plain accent end" onClick={() => open('devices')}>
-                  调整显卡
+                  {tr('调整显卡')}
                 </button>
               </div>
             )}
@@ -742,17 +829,19 @@ function Studio({ initial }: { initial: Bootstrap }) {
               <div className="warning">
                 <CircleAlert size={16} />
                 {staleCards
-                  ? '部分已选显卡不可用。'
+                  ? tr('部分已选显卡不可用。')
                   : picker.parallel
-                    ? '请勾选至少一张可用显卡。'
-                    : hardware.error || '当前选择的显卡不可用。'}
+                    ? tr('请勾选至少一张可用显卡。')
+                    : hardware.error
+                      ? serviceText(hardware.error)
+                      : tr('当前选择的显卡不可用。')}
                 {staleCards && (
                   <button type="button" className="plain" onClick={() => picker.replace(selected)}>
-                    移除失效选择
+                    {tr('移除失效选择')}
                   </button>
                 )}
                 <button type="button" className="plain" onClick={() => go('devices')}>
-                  管理计算资源 <ArrowRight size={14} />
+                  {tr('管理计算资源')} <ArrowRight size={14} />
                 </button>
               </div>
             )}
@@ -761,7 +850,7 @@ function Studio({ initial }: { initial: Bootstrap }) {
                 <CircleAlert size={16} />
                 {inputIssue}
                 <button type="button" className="plain" onClick={() => open('settings')}>
-                  调整配置 <ArrowRight size={14} />
+                  {tr('调整配置')} <ArrowRight size={14} />
                 </button>
               </div>
             )}
@@ -803,31 +892,35 @@ function Studio({ initial }: { initial: Bootstrap }) {
                 run &&
                 create({
                   ...run.config,
-                  name: (run.config.name + ' · 组合 ' + (r.id + 1)).slice(0, 60),
+                  name: tr('{0} · 组合 {1}', strategyName(run.config), r.id + 1).slice(0, 60),
                   axes: Object.entries(r.params).map(([name, v]) => ({ name, values: [v] })),
                 })
               }
             />
           </>
         )}
-        <Suspense fallback={<Loading label="正在打开页面" />}>
+        <Suspense fallback={<Loading label={tr('正在打开页面')} />}>
           {page === 'library' && (
             <Library
               items={store.list}
               info={info}
-              stored={stored}
               edit={(id, config) => update(config, true, id)}
               create={() => open('new')}
               template={() => open('templates')}
               restore={create}
               update={updateItems}
-              copy={(s) => create({ ...s.config, name: s.config.name.slice(0, 54) + ' · 副本' }, s.runId)}
+              copy={duplicate}
             />
           )}
           {page === 'database' && (
             <DatabasePage
               datasets={info.datasets}
               current={cfg.dataset}
+              references={datasetReferences}
+              removed={(datasets) => {
+                setInfo((prev) => ({ ...prev, datasets }))
+                toast(tr('已删除本机行情副本'))
+              }}
               imported={(item) =>
                 setInfo((prev) => ({
                   ...prev,
@@ -837,13 +930,13 @@ function Studio({ initial }: { initial: Bootstrap }) {
               onUse={(item) => {
                 if (cfg.dataset !== item.id) {
                   apply(datasetSelection(item, cfg.topK))
-                  toast('已选用' + item.name + '，回测区间已切换为全部交易日')
+                  toast(tr('已选用{0}，回测区间已切换为全部交易日', datasetName(item)))
                 }
                 go('work')
               }}
             />
           )}
-          {page === 'history' && <History items={info.history} open={openSummary} remove={removeSummary} />}
+          {page === 'history' && <History items={info.history} open={openSummary} remove={removeSummaries} />}
           {page === 'devices' && (
             <DevicePage
               local={hardware}
@@ -862,20 +955,28 @@ function Studio({ initial }: { initial: Bootstrap }) {
           )}
         </Suspense>
       </main>
-      <Suspense fallback={<Loading label="正在打开对话框" />}>
+      <Suspense fallback={<Loading label={tr('正在打开对话框')} />}>
         {modal === 'node' && <NodeForm node={node} close={close} saved={refreshNodes} />}
         {modal === 'ai' && (
           <Assistant
             config={cfg}
             info={info}
+            tools={{
+              job,
+              setJob,
+              cancel,
+              choices,
+              cards: hardware?.cards.filter((g) => g.available) ?? [],
+              preferred: selected.find((c) => !c.node)?.gpu,
+              create,
+              report: openSummary,
+            }}
             external={apiVersion === info.ai.version}
             chooseModel={(useApi) => selectApi(useApi ? info.ai.version : null)}
             configure={() => showApiSettings(true)}
             run={run}
             rangeIndex={rangeIndex}
             rowId={row?.id}
-            turns={turns}
-            update={setTurns}
             close={close}
             act={act}
           />
@@ -890,13 +991,19 @@ function Studio({ initial }: { initial: Bootstrap }) {
                 ...cfg,
                 ...p,
                 axes: [],
-                code: '# 在下方编写因子，最后一行输出 score\nscore = cs_rank(pct_change(close, 20))',
+                code: tr('# 在下方编写因子，最后一行输出 score') + '\nscore = cs_rank(pct_change(close, 20))',
               })
             }
             close={close}
           />
         )}
-        {modal === 'templates' && <Templates info={info} create={fromTemplate} close={close} />}
+        {modal === 'templates' && (
+          <Modal title={tr('策略模板')} close={close} icon={BookOpen}>
+            <Suspense fallback={<Loading label={tr('正在打开对话框')} />}>
+              <Templates info={info} create={fromTemplate} />
+            </Suspense>
+          </Modal>
+        )}
         {modal === 'grid' && (
           <GridForm config={cfg} info={info} focus={axisIndex} apply={apply} close={close} />
         )}
@@ -906,6 +1013,7 @@ function Studio({ initial }: { initial: Bootstrap }) {
             apply={apply}
             datasets={info.datasets}
             changeDatasets={(datasets) => setInfo((i) => ({ ...i, datasets }))}
+            references={datasetReferences}
             datesOnly={modal === 'dates'}
             close={close}
           />
@@ -922,26 +1030,31 @@ function Studio({ initial }: { initial: Bootstrap }) {
         )}
       </Suspense>
       {modal === 'editor' && (
-        <Modal title={'因子编辑器 · ' + cfg.name} style="expanded" icon={CodeXml} close={close}>
+        <Modal
+          title={tr('因子编辑器 · {0}', strategyName(cfg))}
+          style="expanded"
+          icon={CodeXml}
+          close={close}
+        >
           <Suspense fallback={<Loading />}>
             <Editor {...editorProps} full handle={full} />
           </Suspense>
           <div className="actions">
             <span className={validation ? 'error-text' : 'positive'}>
-              {validation ?? '正在校验'}
-              {validation === '' ? '语法通过' : ''}
+              {validation ?? tr('正在校验')}
+              {validation === '' ? tr('语法通过') : ''}
             </span>
             <button type="button" className="button end" onClick={() => showOperators(true)}>
-              算子库
+              {tr('算子库')}
             </button>
             <button type="button" className="button primary" onClick={close}>
-              完成
+              {tr('完成')}
             </button>
           </div>
         </Modal>
       )}
       {modal === 'editor' && fullOperators && (
-        <Suspense fallback={<Loading label="正在打开算子库" />}>
+        <Suspense fallback={<Loading label={tr('正在打开算子库')} />}>
           <OperatorList
             info={info}
             close={() => showOperators(false)}
@@ -953,25 +1066,35 @@ function Studio({ initial }: { initial: Bootstrap }) {
         </Suspense>
       )}
       {modal === 'chart' && run && row && (
-        <Modal title={'回测概览 · ' + run.config.name} style="expanded" icon={PanelTop} close={close}>
+        <Modal
+          title={tr('回测概览 · {0}', strategyName(run.config))}
+          style="expanded"
+          icon={PanelTop}
+          close={close}
+        >
           <PeriodSwitch run={run} index={rangeIndex} change={setRangeIndex} />
           <MetricsStrip row={row} />
           <Plot run={run} row={row} mode={mode} change={setMode} />
         </Modal>
       )}
       {modal === 'devices' && (
-        <GpuPicker picker={picker} error={hardware?.error} close={close} manage={() => go('devices')} />
+        <GpuPicker
+          picker={picker}
+          error={hardware?.error && serviceText(hardware.error)}
+          close={close}
+          manage={() => go('devices')}
+        />
       )}
       {modal === 'pick' && (
-        <Modal title="切换策略" close={close} icon={Layers3}>
+        <Modal title={tr('切换策略')} close={close} icon={Layers3}>
           <div className="modal-body">
             <div className="operator-list">
               {store.list.map((s) => (
                 <button key={s.id} type="button" onClick={() => pick(s)}>
                   <CodeXml size={18} />
                   <div>
-                    <b>{s.config.name}</b>
-                    <span>{countGrid(s.config.axes)} 组参数</span>
+                    <b>{strategyName(s.config)}</b>
+                    <span>{tr('{0} 组参数', countGrid(s.config.axes))}</span>
                   </div>
                   {s.id === store.id && <Check size={17} />}
                 </button>
@@ -979,16 +1102,21 @@ function Studio({ initial }: { initial: Bootstrap }) {
             </div>
             <button type="button" className="button dashed" onClick={() => open('new')}>
               <Plus size={16} />
-              新建策略
+              {tr('新建策略')}
             </button>
           </div>
         </Modal>
       )}
       {modal === 'run' && (
-        <Modal title="确认运行回测" close={close} icon={Play}>
+        <Modal title={tr('确认运行回测')} close={close} icon={Play}>
           <div className="modal-body">
             <p>
-              {cfg.name} · {countGrid(cfg.axes)} 组 × {dateWindows(cfg).length} 个时段
+              {tr(
+                '{0} · {1} 组 × {2} 个时段',
+                strategyName(cfg),
+                countGrid(cfg.axes),
+                dateWindows(cfg).length,
+              )}
             </p>
             <ul>
               {dateWindows(cfg).map((r) => (
@@ -998,14 +1126,17 @@ function Studio({ initial }: { initial: Bootstrap }) {
             <RunTargets
               cards={participating}
               tasks={tasks}
-              source={source?.name}
+              source={source && datasetName(source)}
               options={transferOptions}
               change={setTransferOptions}
             />
             {selected.length > participating.length && (
               <p>
-                仅有 {tasks} 份独立任务。其余 {selected.length - participating.length}{' '}
-                张显卡待命，不会收到任务或数据。
+                {tr(
+                  '仅有 {0} 份独立任务。其余 {1} 张显卡待命，不会收到任务或数据。',
+                  tasks,
+                  selected.length - participating.length,
+                )}
               </p>
             )}
             {disabled && <p className="error-text">{disabled}</p>}
@@ -1017,62 +1148,70 @@ function Studio({ initial }: { initial: Bootstrap }) {
               className="button primary"
               onClick={() => submit(true)}
             >
-              确认运行
+              {tr('确认运行')}
             </button>
           </Actions>
         </Modal>
       )}
       {modal === 'help' && (
-        <Modal title="帮助与偏好" icon={BookOpen} close={close}>
+        <Modal title={tr('帮助与偏好')} icon={BookOpen} close={close}>
           <div className="modal-body instructions">
-            <h3>界面主题</h3>
+            <LanguagePicker language={language} onFailure={toast} />
+            <h3>{tr('界面主题')}</h3>
             <Segmented
-              label="主题"
+              label={tr('主题')}
               items={[
-                ['system', '跟随系统'],
-                ['light', '浅色'],
-                ['dark', '深色'],
+                ['system', tr('跟随系统')],
+                ['light', tr('浅色')],
+                ['dark', tr('深色')],
               ]}
               value={theme}
               change={switchTheme}
             />
-            <h3>AI 助手</h3>
+            <h3>{tr('AI 助手')}</h3>
             <div className="row api-preference">
-              <span>{info.ai.model || '尚未配置模型服务'}</span>
+              <span>{info.ai.model || tr('尚未配置模型服务')}</span>
               <button className="button compact end" type="button" onClick={() => showApiSettings(true)}>
                 <Settings2 size={15} />
-                API 设置
+                {tr('API 设置')}
               </button>
             </div>
-            <h3>编写策略</h3>
+            <h3>{tr('编写策略')}</h3>
             <p>
-              使用行情字段、算子和算术运算组合因子。支持多行赋值，使用 <code>score = ...</code>{' '}
-              输出分数。参数值在网格中填写，未参与输出的参数需移除。
+              {tr('使用行情字段、算子和算术运算组合因子。支持多行赋值，使用')} <code>score = ...</code>{' '}
+              {tr('输出分数。参数值在网格中填写，未参与输出的参数需移除。')}
             </p>
             <p>
-              <kbd>Ctrl</kbd> + <kbd>Enter</kbd> 运行回测　<kbd>Ctrl</kbd> + <kbd>Space</kbd> 代码补全
+              <kbd>Ctrl</kbd> + <kbd>Enter</kbd> {tr('运行回测')}　<kbd>Ctrl</kbd> + <kbd>Space</kbd>{' '}
+              {tr('代码补全')}
             </p>
-            <h3>读取报告</h3>
+            <h3>{tr('读取报告')}</h3>
             <p>
-              在参数网格下方点「设置时段」，可添加自定义日期范围，或按年、按季生成对比时段。每段独立回测，切换时段时保留当前组合。「时段对比」的
-              CSV 包含全部时段和组合。
+              {tr(
+                '在参数网格下方点「设置时段」，可添加自定义日期范围，或按年、按季生成对比时段。每段独立回测，切换时段时保留当前组合。「时段对比」的 CSV 包含全部时段和组合。',
+              )}
             </p>
             <p>
-              默认显示夏普比率最高的组合。选择表格行切换曲线，方向键可逐日查看。收益按实际结算日记录，不包含截止日之后的收益。
+              {tr(
+                '默认显示夏普比率最高的组合。选择表格行切换曲线，方向键可逐日查看。收益按实际结算日记录，不包含截止日之后的收益。',
+              )}
             </p>
             <p>
-              基准是可交易标的的等权收益。模拟组合忽略借券成本、冲击成本与涨跌停约束，停牌时保留原有权重，缺失收益按零处理。输入价格不自动复权。
+              {tr(
+                '基准是可交易标的的等权收益。模拟组合忽略借券成本、冲击成本与涨跌停约束，停牌时保留原有权重，缺失收益按零处理。输入价格不自动复权。',
+              )}
             </p>
-            <h3>本机数据</h3>
+            <h3>{tr('本机数据')}</h3>
             <p>
-              草稿保存在此浏览器，报告、行情副本与节点配置在本机服务目录。保存远程节点不会自动连接。所有回测均需兼容的
-              NVIDIA GPU。
+              {tr(
+                '草稿保存在此浏览器，报告、行情副本与节点配置在本机服务目录。保存远程节点不会自动连接。所有回测均需兼容的 NVIDIA GPU。',
+              )}
             </p>
           </div>
         </Modal>
       )}
       {apiSettings && (
-        <Suspense fallback={<Loading label="正在打开 API 设置" />}>
+        <Suspense fallback={<Loading label={tr('正在打开 API 设置')} />}>
           <ApiSettings
             close={(latest) => {
               if (latest && latest.version !== info.ai.version) {
@@ -1094,8 +1233,22 @@ function Studio({ initial }: { initial: Bootstrap }) {
         {notice && (
           <Toast
             title={notice.text}
+            action={
+              copied && (
+                <button
+                  type="button"
+                  className="plain accent"
+                  onClick={() => {
+                    notify(null)
+                    pick(copied)
+                  }}
+                >
+                  {tr('打开工作台')}
+                </button>
+              )
+            }
             duration={0}
-            closeLabel="关闭提示"
+            closeLabel={tr('关闭提示')}
             icon={notice.bad ? <CircleAlert size={16} /> : undefined}
             onOpenChange={(open) => {
               if (!open) notify(null)

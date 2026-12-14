@@ -1,3 +1,4 @@
+import { tr } from './i18n.ts'
 import { useState, type KeyboardEvent } from 'react'
 import { Grid2x2 } from 'lucide-react'
 import {
@@ -52,8 +53,8 @@ export function Sensitivity({ run, row, select }: Props) {
   if (!axes.length)
     return (
       <Empty
-        title="当前策略没有可变参数"
-        detail="在参数网格中增加候选值，重新运行回测后即可比较各个组合。"
+        title={tr('当前策略没有可变参数')}
+        detail={tr('在参数网格中增加候选值，重新运行回测后即可比较各个组合。')}
         icon={Grid2x2}
       />
     )
@@ -108,14 +109,14 @@ export function Sensitivity({ run, row, select }: Props) {
       <div className="filters heat-controls">
         <SelectField
           className="inline-select"
-          label="指标"
+          label={tr('指标')}
           value={field}
           onValueChange={(v) => changeField(v as Field)}
           options={fields.map((f) => ({ value: f, label: metricLabels[f] }))}
         />
         <SelectField
           className="inline-select"
-          label="横轴"
+          label={tr('横轴')}
           value={x}
           options={options}
           onValueChange={(next) => {
@@ -126,7 +127,7 @@ export function Sensitivity({ run, row, select }: Props) {
         {vertical && (
           <SelectField
             className="inline-select"
-            label="纵轴"
+            label={tr('纵轴')}
             value={y}
             options={options}
             onValueChange={(next) => {
@@ -139,14 +140,14 @@ export function Sensitivity({ run, row, select }: Props) {
           <SelectField
             key={a.name}
             className="inline-select"
-            label={'固定 ' + a.name}
+            label={tr('固定 {0}', a.name)}
             value={String(row.params[a.name])}
             options={a.values.map((v) => ({ value: String(v), label: String(v) }))}
             onValueChange={(next) => fixAxis(a.name, +next)}
           />
         ))}
         {high > low && (
-          <div className="heat-key" role="group" aria-label={metricLabels[field] + '色标'}>
+          <div className="heat-key" role="group" aria-label={tr('{0}色标', metricLabels[field])}>
             <span>{cells.find((cell) => cell.value === low)?.label}</span>
             <i
               aria-hidden="true"
@@ -162,7 +163,7 @@ export function Sensitivity({ run, row, select }: Props) {
         <table
           className="sensitivity"
           role="grid"
-          aria-label={metricLabels[field] + '参数热图，方向键移动，回车选中组合'}
+          aria-label={tr('{0}参数热图，方向键移动，回车选中组合', metricLabels[field])}
         >
           <thead>
             <tr>
@@ -185,7 +186,13 @@ export function Sensitivity({ run, row, select }: Props) {
                   const cell = lookup.get(position(v, level))
                   if (!cell) return <td key={v}>—</td>
                   const { row: r, value, label } = cell
-                  const title = `组合 #${idLabel(r.id)} · ${paramsText(r.params)} · ${metricLabels[field]} ${label}`
+                  const title = tr(
+                    '组合 #{0} · {1} · {2} {3}',
+                    idLabel(r.id),
+                    paramsText(r.params),
+                    metricLabels[field],
+                    label,
+                  )
                   return (
                     <td key={r.id}>
                       <button
@@ -212,10 +219,10 @@ export function Sensitivity({ run, row, select }: Props) {
         </table>
       </div>
       <p className="table-note heat-note">
-        <span data-sign="positive">正值</span>
-        <span data-sign="negative">负值</span>
-        <span data-sign="zero">零值</span>
-        <span>颜色越浓，绝对值越大。横线表示缺失。点选组合查看曲线，导出包含全部组合。</span>
+        <span data-sign="positive">{tr('正值')}</span>
+        <span data-sign="negative">{tr('负值')}</span>
+        <span data-sign="zero">{tr('零值')}</span>
+        <span>{tr('颜色越浓，绝对值越大。横线表示缺失。点选组合查看曲线，导出包含全部组合。')}</span>
       </p>
     </>
   )

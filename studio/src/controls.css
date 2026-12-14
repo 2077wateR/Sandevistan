@@ -38,6 +38,35 @@
   --accent-foreground: white;
   --control-thumb-on: white;
 }
+:root .validated-field.arc-ui {
+  --border-strong: var(--input-border);
+  --space-2: 6px;
+  display: grid;
+  background: transparent;
+  gap: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+:root .validated-field.inline {
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 10px;
+}
+.validated-field.inline > label {
+  margin-bottom: 0;
+}
+.validated-field.inline > :last-child {
+  grid-column: 2;
+  white-space: normal;
+}
+.validated-field:not([data-invalid]) > :last-child {
+  display: none;
+}
+.validated-field input[data-slot='input']:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.validated-field input[data-slot='input']::placeholder {
+  color: var(--hint);
+}
 
 .compose-input .button.studio-control {
   min-height: 32px;
@@ -337,7 +366,30 @@
 .toast-region [role='status'] {
   max-width: min(32rem, 94vw);
   width: max-content;
+  align-items: center;
+  padding-block: 7px;
   overflow-wrap: anywhere;
+}
+.toast-region .plain {
+  flex: none;
+  min-height: 32px;
+}
+.toast-region [role='status'] strong > span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 510px) {
+  .toast-region [role='status']:has(.plain) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    row-gap: 0;
+    width: 94vw;
+  }
+  .toast-region .plain {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: start;
+  }
 }
 
 @media (max-width: 800px) {
@@ -397,5 +449,224 @@
   }
   .period-editor .studio-control button::after {
     inset: 0;
+  }
+}
+
+/* Keep the same language control available in the header and in Preferences. */
+.language-picker.compact {
+  position: relative;
+  color: var(--muted);
+  inline-size: 112px;
+}
+.language-picker.compact > svg {
+  position: absolute;
+  inset-inline-start: 8px;
+  inset-block-start: 50%;
+  transform: translateY(-50%);
+  z-index: 1;
+  pointer-events: none;
+}
+.language-picker.compact [role='combobox'] {
+  color: inherit;
+  min-height: 34px;
+  border-color: transparent;
+  background: transparent;
+  padding-inline: 31px 4px;
+  gap: 2px;
+}
+.language-picker.compact:is(:hover, :focus-within) {
+  color: var(--accent);
+}
+.language-picker.compact [role='combobox']:is(:hover, :focus-visible, [data-state='open']) {
+  background: var(--subtle);
+  border-color: var(--rule);
+}
+.language-picker.compact [role='combobox']:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+:root:lang(ja),
+[role='option']:lang(ja) {
+  font-family:
+    Inter,
+    -apple-system,
+    'Hiragino Sans',
+    'Yu Gothic UI',
+    'Noto Sans CJK JP',
+    sans-serif;
+}
+:root:lang(ko),
+[role='option']:lang(ko) {
+  font-family:
+    Inter,
+    -apple-system,
+    'Apple SD Gothic Neo',
+    'Malgun Gothic',
+    'Noto Sans CJK KR',
+    sans-serif;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+@media (max-width: 1370px) {
+  .language-picker.compact {
+    inline-size: 34px;
+  }
+  .language-picker.compact [role='combobox'] {
+    padding: 0;
+  }
+  .language-picker.compact [role='combobox'] > span:not(:first-child) {
+    display: none;
+  }
+}
+@media (max-width: 1280px) {
+  .nav-shell {
+    gap: 18px;
+  }
+  .nav-shell nav {
+    gap: 14px;
+  }
+  .nav-actions {
+    gap: 4px;
+  }
+  .nav-actions .divider {
+    display: none;
+  }
+}
+@media (min-width: 836px) and (max-width: 1170px) {
+  .nav-shell nav a svg {
+    display: none;
+  }
+}
+@media (max-width: 650px), (min-width: 836px) and (max-width: 970px) {
+  .nav-actions .ai-btn {
+    font-size: 0;
+    gap: 0;
+    margin-inline: 0;
+    padding-inline: 8px;
+  }
+  .nav-actions .ai-btn svg {
+    height: 17px;
+    width: 17px;
+  }
+}
+@media (max-width: 385px) {
+  .nav-shell .brand span {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+}
+.run-tools .market-name {
+  max-inline-size: clamp(17rem, 22vw, 26rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.run-tools .run-short {
+  display: none;
+}
+@media (min-width: 836px) and (max-width: 1490px) {
+  .nav-shell {
+    gap: clamp(14px, 1.85vw, 30px);
+  }
+  .nav-shell nav {
+    gap: clamp(12px, 1.6vw, 26px);
+  }
+}
+@media (min-width: 836px) and (max-width: 960px) {
+  .device-btn > span {
+    max-inline-size: 75px;
+  }
+  .nav-shell .brand {
+    font-size: 1rem;
+  }
+}
+@media (max-width: 1100px) {
+  .edit-stack .panel-head {
+    flex-wrap: wrap;
+    padding-block: 7px;
+  }
+  .edit-stack .panel-head button {
+    flex-shrink: 0;
+  }
+  .edit-stack .panel-head .editor-tools {
+    min-width: max-content;
+  }
+}
+/* Reserve a row for the data source, period and actions on compact screens. */
+@media (max-width: 935px) {
+  .run-tools {
+    width: 100%;
+  }
+  .run-tools .market-btn {
+    flex: 1;
+    min-inline-size: 0;
+    height: auto;
+    min-height: 38px;
+    padding-block: 5px;
+  }
+  .run-tools .market-name {
+    max-inline-size: none;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: start;
+  }
+  .run-tools .button:not(.market-btn) {
+    flex-shrink: 0;
+  }
+}
+@media (max-width: 440px) {
+  .work-name h1 span {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: start;
+  }
+  .run-tools :is(.run-btn, .cancel-job) span:first-of-type {
+    display: none;
+  }
+  .run-tools :is(.run-btn, .cancel-job) .run-short {
+    display: inline;
+  }
+}
+@media (max-width: 510px) {
+  .axis-edit .axis-top .field {
+    flex-basis: 100%;
+  }
+  .axis-edit .axis-top .danger-text {
+    margin-inline-start: auto;
+  }
+}
+@media (max-width: 375px) {
+  .grid-form + .actions .combo-label {
+    flex-basis: 100%;
+  }
+  .run-tools .run-btn,
+  .run-tools .cancel-job {
+    gap: 4px;
+    padding-inline: 6px;
+  }
+  .run-tools .cancel-job {
+    font-size: 0.82rem;
+  }
+  .edit-stack .panel-head {
+    gap: 6px;
+  }
+}
+@container (max-width: 350px) {
+  .metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .metrics > div:nth-child(odd) {
+    padding-inline-start: 0;
+  }
+  .metrics > div:nth-child(odd)::before {
+    display: none;
+  }
+  .metrics > div:nth-child(4) {
+    padding-inline-start: 9px;
+  }
+  .metrics > div:nth-child(4)::before {
+    display: block;
   }
 }

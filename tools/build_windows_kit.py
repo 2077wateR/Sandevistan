@@ -81,6 +81,15 @@ def studio_assets(studio, staging):
     destination.mkdir(exist_ok=True)
     for path in [*studio.glob("*.py"), studio / "README.md", studio / "requirements-ai.txt"]:
         copyfile(path, destination / path.name)
+    for skill in ("rd-agent", "backtest", "workspace"):
+        relative = Path("skills") / skill / "SKILL.md"
+        (destination / relative).parent.mkdir(parents=True, exist_ok=True)
+        copyfile(studio / relative, destination / relative)
+    for pattern in ("plugins/__init__.py", "plugins/rdagent/*.py", "plugins/rdagent/requirements.lock"):
+        for path in studio.glob(pattern):
+            target = destination / path.relative_to(studio)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            copyfile(path, target)
     (destination / "start.cmd").write_text((studio / "start.cmd").read_text(encoding="ascii"),
                                          encoding="ascii", newline="\r\n")
     if not (dist / "index.html").is_file() or not list((dist / "assets").glob("index-*.js")):

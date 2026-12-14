@@ -28,6 +28,7 @@ from .devices import (
 )
 from .engine import validate
 from .market import ROOT, STATE, requested_ranges
+from .records import file_lock, remove_records
 
 logger = logging.getLogger(__name__)
 
@@ -44,21 +45,26 @@ def run_path(identifier):
 
 def history():
     reports = []
-    for path in (STATE / "runs").glob("*.json"):
-        try:
-            if path.with_suffix(".gz").exists():
-                reports.append(json.loads(path.read_bytes()))
-        except FileNotFoundError:
-            continue  # Deleted from another tab while listing.
-        except (UnicodeError, json.JSONDecodeError):
-            logger.warning("Skipping unreadable report index %s", path.name)
+    with file_lock:
+        for path in (STATE / "runs").glob("*.json"):
+            try:
+                if path.with_suffix(".gz").exists():
+                    reports.append(json.loads(path.read_bytes()))
+            except FileNotFoundError:
+                continue  # Deleted from another tab while listing.
+            except (UnicodeError, json.JSONDecodeError):
+                logger.warning("Skipping unreadable report index %s", path.name)
     return sorted(reports, key=lambda r: r["time"], reverse=True)
 
 
 def remove_run(identifier):
-    path = run_path(identifier)
-    path.with_suffix(".json").unlink()
-    path.with_suffix(".gz").unlink(missing_ok=True)
+    remove_runs([identifier])
+
+
+def remove_runs(identifiers):
+    if not isinstance(identifiers, list) or not identifiers:
+        raise ValueError("请求格式无效")
+    remove_records([run_path(key) for key in identifiers], ".gz")
 
 
 def check_result(result, cfg, combos):
@@ -97,7 +103,7 @@ def persist(result, identifier, node_name=None):
     metadata = {key: result[key] for key in ("id", "time", "config", "node", "device", "seconds", "source")}
     if "devices" in result:
         metadata["devices"] = result["devices"]
-    for key in ("transfer", "scheduling"):
+    for key in ("transfer", "scheduling", "mining"):
         if key in result:
             metadata[key] = result[key]
     metadata.update(count=len(result["rows"]), best=best["metrics"], params=best["params"])
@@ -112,7 +118,19 @@ def persist(result, identifier, node_name=None):
     return metadata
 
 
-def _target(cfg, payload, cards, controller):
+def local_target(ordinal, identity, cards):
+    """Resolve an explicitly selected local device without consulting remote profiles."""
+    if type(ordinal) is not int or not 0 <= ordinal < 256:
+        raise ValueError("请选择有效 GPU")
+    card = next((c for c in cards if c["available"] and c["index"] == ordinal), None)
+    if card is None:
+        raise ValueError("所选本机 CUDA 显卡不可用，请重新检测")
+    if identity is not None and identity != card["uuid"]:
+        raise ValueError("本机显卡列表已更改，请重新选择显卡")
+    return {"ordinal": ordinal, "uuid": card["uuid"]}
+
+
+def _target(cfg, payload, cards, controller, *, mining=False):
     if "confirmCache" in payload and (
         "confirmPackage" not in payload or payload["confirmCache"] != cfg["dataset"]
         or payload.get("node") is None
@@ -129,7 +147,10 @@ def _target(cfg, payload, cards, controller):
             raise ValueError("请确认要使用的远程主机和端口")
         if node["auth"] == "password" and not node["hasPassword"]:
             raise ValueError(MISSING_PASSWORD)
-        if cfg["dataset"].startswith("csv-"):
+        if mining and (payload.get("confirmMining") != cfg["dataset"]
+                       or payload.get("confirmPackage") != cfg["dataset"] or "confirmCache" in payload):
+            raise ValueError("请确认挖掘节点和要发送的数据集")
+        if not mining and cfg["dataset"].startswith("csv-"):
             raise ValueError("本地导入的 CSV 不会发送到远程，请选择本机 GPU")
         identity = payload.get("uuid")
         if not isinstance(identity, str) or not re.fullmatch(
@@ -153,19 +174,14 @@ def _target(cfg, payload, cards, controller):
     else:
         if "confirmPackage" in payload:
             raise ValueError("请先选择远程节点")
-        card = next((c for c in cards if c["available"] and c["index"] == ordinal), None)
-        if card is None:
-            raise ValueError("所选本机 CUDA 显卡不可用，请重新检测")
-        identity = card["uuid"]
-        if payload.get("uuid") is not None and payload["uuid"] != identity:
-            raise ValueError("本机显卡列表已更改，请重新选择显卡")
+        identity = local_target(ordinal, payload.get("uuid"), cards)["uuid"]
     request = {"config": cfg, "ordinal": ordinal, "uuid": identity}
     if package:
         request["package"] = package
     return node, request
 
 
-def _targets(payload, cfg, width, periods):
+def _targets(payload, cfg, width, periods, *, mining=False):
     # Legacy clients send a single top-level target. Never mix both contracts.
     choices = payload.get("devices", [payload])
     if "devices" in payload and set(payload) - {"devices", "config", "scheduling"}:
@@ -184,7 +200,7 @@ def _targets(payload, cfg, width, periods):
     )
     targets, slots, identities = [], set(), set()
     for choice in choices:
-        node, request = _target(cfg, choice, cards, controller)
+        node, request = _target(cfg, choice, cards, controller, mining=mining)
         gpu = request.get("package", request)
         slot = (node["id"] if node else None, gpu["ordinal"])
         identity = (gpu["uuid"] or "").lower()
@@ -254,16 +270,13 @@ class Scheduler:
         formula = validate(cfg)
         width, periods = len(formula.combos), len(requested_ranges(cfg))
         targets = _targets(payload, cfg, width, periods)
-        policy = payload.get("scheduling", "manual")
-        if policy not in ("manual", "auto"):
-            raise ValueError("请选择手动分配或智能调度")
-        decision = None
-        if policy == "auto":
-            targets, decision = routing.choose(STATE, cfg, formula, targets)
+        policy = payload.get("scheduling", "auto" if len(targets) > 1 else "manual")
+        targets, decision = routing.schedule(STATE, cfg, formula, targets, policy)
         identifier = uuid.uuid4().hex
         job = {
             "id": identifier,
             "name": cfg["name"],
+            "dataset": cfg["dataset"],
             "done": 0,
             "total": width * periods,
             "message": "正在启动 GPU 进程",
@@ -281,12 +294,17 @@ class Scheduler:
                     "node": node["name"] if node else None,
                     "ordinal": request.get("package", request)["ordinal"],
                     "done": 0,
-                    "total": sum(map(len, parallel.partition(width, periods, i, len(targets), request.get("allocation")))),
+                    "total": 0 if decision else sum(map(len, parallel.partition(width, periods, i, len(targets)))),
                     "message": "等待启动",
                 }
                 for i, (node, request) in enumerate(targets)
             ]
             thread = Thread(target=self._run_group, args=(identifier, targets, formula.combos), daemon=True)
+        return self.start(job, thread)
+
+    def start(self, job, thread):
+        """Reserve the shared GPU slot for a backtest or a local research plugin."""
+        identifier = job["id"]
         with self.lock:
             if self.active:
                 raise ValueError("已有任务运行中，请等待完成或取消")
@@ -309,9 +327,12 @@ class Scheduler:
                     return
                 raise ValueError("该任务已经结束")
             job = self.jobs[identifier]
+            message = "运行超时，请缩小网格" if expired else "已取消回测"
+            if job.get("kind") == "mining":
+                message = "因子挖掘超时，请减少轮数或候选数" if expired else "已取消因子挖掘"
             job.update(
                 state="error" if expired else "cancelled",
-                message="运行超时，请缩小网格" if expired else "已取消回测",
+                message=message,
             )
             self._stop()
             return deepcopy(job)
@@ -332,9 +353,21 @@ class Scheduler:
                 lanes = job["devices"]
                 job.update(done=sum(d["done"] for d in lanes), message=f"{len(lanes)} 张显卡并行回测")
 
-    def _worker(self, job, rank, node, request):
+    def _claim(self, job, rank, guided, window):
+        with self.lock:
+            if job["state"] != "running":
+                return []
+            lane = job["devices"][rank]
+            if lane["done"] != lane["total"]:
+                raise ValueError("GPU 返回的进度与分配的任务不一致")
+            batch = guided.claim(rank, window, time.monotonic())
+            lane["total"] += len(batch)
+            return batch
+
+    def _worker(self, job, rank, node, request, guided=None):
         with ssh_options(node) as options:
-            command = worker_command(None if "package" in request else node)
+            target = None if "package" in request else node
+            command = worker_command(target, guided=True) if guided else worker_command(target)
             with self.lock:
                 if job["state"] != "running":
                     return
@@ -352,17 +385,30 @@ class Scheduler:
             try:
                 with proc:
                     try:
-                        proc.stdin.write(encode(request))
-                        proc.stdin.close()
+                        proc.stdin.write(encode(request) + b"\n")
+                        if guided:
+                            proc.stdin.flush()
+                        else:
+                            proc.stdin.close()
                         for line in proc.stdout:
                             if not line.startswith(b"{"):
                                 continue
                             event = json.loads(line)
                             if "error" in event:
                                 raise ValueError(event["error"])
-                            if "result" in event:
+                            if "claim" in event:
+                                if not guided or result is not None or len(event) != 1:
+                                    raise ValueError("显卡任务分配无效")
+                                batch = self._claim(job, rank, guided, event["claim"])
+                                proc.stdin.write(encode(batch) + b"\n")
+                                proc.stdin.flush()
+                                if guided.window[rank] == guided.periods:
+                                    proc.stdin.close()
+                            elif "result" in event:
                                 if result is not None:
                                     raise ValueError("显卡重复返回了回测结果")
+                                if guided and guided.window[rank] != guided.periods:
+                                    raise ValueError("显卡未返回分配的时段")
                                 result = event["result"]
                             elif "done" in event:
                                 if "devices" in job and event.get("total") != job["devices"][rank]["total"]:
@@ -373,12 +419,19 @@ class Scheduler:
                     except Exception:
                         _terminate(proc)
                         raise
+            except BrokenPipeError:
+                # An older installation can exit before reading the first
+                # request. Use the same diagnostic as an early EOF below.
+                if result is not None:
+                    raise
             finally:
                 with self.lock:
                     self._processes.pop(rank, None)
         if proc.returncode or result is None:
             if node and node["auth"] == "password" and proc.returncode == 255:
                 raise ValueError("SSH 连接中断，请检查主机指纹、账号和密码，再重新检测显卡")
+            if guided and target and proc.returncode != 255 and not any(guided.assigned[rank]):
+                raise ValueError("远端项目未能启动动态分配，请更新远端 Studio 或使用自动准备运行包")
             if node:
                 raise ValueError("远程任务中断，请检查 SSH、项目路径、远端环境及行情文件")
             raise ValueError("GPU 进程提前结束，请检查本机驱动、显存和服务日志")
@@ -412,10 +465,13 @@ class Scheduler:
                 name = node["name"] if node else None
             else:
                 results = [None] * len(targets)
+                guided = None
+                if "scheduling" in job:
+                    guided = parallel.Guided(len(combos), len(requested_ranges(cfg)), len(targets))
                 # Handle errors before shutdown waits for the other processes.
                 pool = ThreadPoolExecutor(max_workers=len(targets), thread_name_prefix="studio-gpu")
                 futures = {
-                    pool.submit(self._worker, job, i, *target): i for i, target in enumerate(targets)
+                    pool.submit(self._worker, job, i, *target, guided): i for i, target in enumerate(targets)
                 }
                 for future in as_completed(futures):
                     rank = futures[future]
@@ -425,7 +481,7 @@ class Scheduler:
                     label = ""
                 if job["state"] != "running":
                     return
-                result = parallel.merge(results, cfg, combos, targets, time.monotonic() - started)
+                result = parallel.merge(results, cfg, combos, targets, time.monotonic() - started, guided=guided)
                 names = list(dict.fromkeys(d["node"] or "本机" for d in result["devices"]))
                 name = " + ".join(names) if any(n for n, _ in targets) else None
             if job["state"] != "running":

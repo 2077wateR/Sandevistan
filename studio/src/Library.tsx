@@ -1,3 +1,7 @@
+import { strategyName, datasetName, nodeName } from './display.ts'
+import { serviceText } from './serviceText.ts'
+import { tr } from './i18n.ts'
+import { TableScroll } from './TableScroll.tsx'
 import {
   Table,
   TableBody,
@@ -8,6 +12,7 @@ import {
   TableRow,
 } from './prism/shared/dashboardcn/primitives/table'
 import { Checkbox } from './prism/shared/arc/free/checkbox/checkbox'
+import { Button } from './prism/shared/arc/free/button/button'
 import { Alert } from './prism/shared/arc/free/alert/alert'
 import { SearchField } from './prism/shared/arc/free/search-field/search-field'
 import { lazy, Suspense, useRef, useState } from 'react'
@@ -42,7 +47,7 @@ import {
   message,
   download,
 } from './model.ts'
-import { IconButton, Actions, Modal, Empty, Loading } from './ui.tsx'
+import { IconButton, ConfirmDelete, Empty, Loading } from './ui.tsx'
 import { Compare } from './Compare.tsx'
 
 const LibraryEditor = lazy(() => import('./LibraryEditor.tsx'))
@@ -50,7 +55,6 @@ const LibraryEditor = lazy(() => import('./LibraryEditor.tsx'))
 export function Library({
   items,
   info,
-  stored,
   create,
   template,
   update,
@@ -60,7 +64,6 @@ export function Library({
 }: {
   items: Saved[]
   info: Bootstrap
-  stored: boolean
   create: () => void
   template: () => void
   update: (s: Saved[]) => void
@@ -76,7 +79,7 @@ export function Library({
     loading(true)
     report('')
     try {
-      if (doc.size > 65536) throw Error('策略文件超过 64 KiB')
+      if (doc.size > 65536) throw Error(tr('策略文件超过 64 KiB'))
       const config = readStrategy(await doc.text())
       await api('validate', config)
       restore(config)
@@ -92,20 +95,20 @@ export function Library({
     [deleting, del] = useState<Saved | null>(null)
   const matches = (name: string) => name.toLowerCase().includes(query.trim().toLowerCase())
   const results = items
-    .filter((s) => matches(s.config.name) && (!star || s.star))
+    .filter((s) => matches(strategyName(s.config)) && (!star || s.star))
     .sort((a, b) => Number(!!b.star) - Number(!!a.star) || b.updated - a.updated)
   return (
     <>
       <div className="titlebar">
-        <h1>策略库</h1>
+        <h1>{tr('策略库')}</h1>
         <div className="row end">
           <button type="button" className="button" onClick={template}>
             <BookOpen size={16} />
-            策略模板
+            {tr('策略模板')}
           </button>
           <button type="button" className="button primary" onClick={create}>
             <Plus size={17} />
-            新建策略
+            {tr('新建策略')}
           </button>
         </div>
       </div>
@@ -113,11 +116,11 @@ export function Library({
         <div className="arc-ui studio-control search">
           <SearchField
             ref={search}
-            label="搜索策略"
-            clearLabel="清空搜索"
+            label={tr('搜索策略')}
+            clearLabel={tr('清空搜索')}
             autoComplete="off"
             value={query}
-            placeholder="搜索策略名称"
+            placeholder={tr('搜索策略名称')}
             onValueChange={set}
           />
         </div>
@@ -128,14 +131,14 @@ export function Library({
           onClick={() => setStar(!star)}
         >
           <Star size={15} />
-          只看收藏
+          {tr('只看收藏')}
         </button>
-        <span className="subtle end">共 {results.length} 个策略</span>
+        <span className="subtle end">{tr('共 {0} 个策略', results.length)}</span>
         <input
           ref={file}
           hidden
           type="file"
-          aria-label="选择策略文件"
+          aria-label={tr('选择策略文件')}
           accept=".json,application/json"
           onChange={(e) => {
             const doc = e.target.files?.[0]
@@ -150,35 +153,28 @@ export function Library({
           onClick={() => file.current?.click()}
         >
           <FileUp size={15} />
-          {reading ? '校验中…' : '导入策略'}
+          {reading ? tr('校验中…') : tr('导入策略')}
         </button>
       </div>
-      {!stored && (
-        <Alert
-          className="arc-ui studio-control studio-alert"
-          tone="danger"
-          title="浏览器存储不可用，刷新后修改会丢失。请导出策略 JSON 备份。"
-        />
-      )}
       {error && <Alert className="arc-ui studio-control studio-alert" tone="danger" title={error} />}
       <div className="library-cards">
         {results.map((s) => (
           <article className="panel strategy" key={s.id}>
             <div className="row">
               <FolderCode size={20} className="accent" />
-              <h3>{s.config.name}</h3>
+              <h3>{strategyName(s.config)}</h3>
               <IconButton
                 icon={Star}
-                label={s.star ? '取消收藏' : '收藏策略'}
+                label={s.star ? tr('取消收藏') : tr('收藏策略')}
                 className={'end ' + (s.star ? 'starred' : '')}
                 aria-pressed={!!s.star}
                 onClick={() => update(items.map((a) => (a.id === s.id ? { ...a, star: !s.star } : a)))}
               />
             </div>
             <p className="row subtle">
-              {countGrid(s.config.axes)} 组参数 ·{' '}
-              {s.config.extraRanges?.length ? s.config.extraRanges.length + 1 + ' 个时段 · ' : ''}
-              {s.config.mode === 'top_k' ? 'Top ' + s.config.topK : '五分组多空'}
+              {tr('{0} 组参数 ·', countGrid(s.config.axes))}{' '}
+              {s.config.extraRanges?.length ? tr('{0} 个时段 · ', s.config.extraRanges.length + 1) : ''}
+              {s.config.mode === 'top_k' ? 'Top ' + s.config.topK : tr('五分组多空')}
               <span className="end">{when(s.updated)}</span>
             </p>
             <div className="row strategy-actions">
@@ -189,22 +185,29 @@ export function Library({
                 onClick={() => setEditing(s)}
               >
                 <Pencil size={15} />
-                编辑
+                {tr('编辑')}
               </button>
               <IconButton
                 icon={Download}
-                label="导出策略 JSON"
-                onClick={() => download(strategyText(s.config), s.config.name + '.json', 'application/json')}
+                label={tr('导出策略 JSON')}
+                onClick={() =>
+                  download(strategyText(s.config), strategyName(s.config) + '.json', 'application/json')
+                }
                 className="end"
               />
-              <IconButton icon={Copy} label="复制策略" onClick={() => copy(s)} />
-              <IconButton icon={Trash2} label="删除策略" className="danger-text" onClick={() => del(s)} />
+              <IconButton icon={Copy} label={tr('复制策略')} onClick={() => copy(s)} />
+              <IconButton
+                icon={Trash2}
+                label={tr('删除策略')}
+                className="danger-text"
+                onClick={() => del(s)}
+              />
             </div>
           </article>
         ))}
       </div>
       {!results.length && (
-        <Empty icon={FolderCode} title="没有匹配的策略">
+        <Empty icon={FolderCode} title={tr('没有匹配的策略')}>
           <button
             type="button"
             className="button"
@@ -213,12 +216,12 @@ export function Library({
               setStar(false)
             }}
           >
-            清除筛选
+            {tr('清除筛选')}
           </button>
         </Empty>
       )}
       {editing && (
-        <Suspense fallback={<Loading label="正在加载编辑器" />}>
+        <Suspense fallback={<Loading label={tr('正在加载编辑器')} />}>
           <LibraryEditor
             config={editing.config}
             info={info}
@@ -227,48 +230,22 @@ export function Library({
               edit(editing.id, config)
               setEditing(null)
               // A rename can remove the trigger that the dialog would normally return focus to.
-              if (!matches(config.name)) requestAnimationFrame(() => search.current?.focus())
+              if (!matches(strategyName(config))) requestAnimationFrame(() => search.current?.focus())
             }}
           />
         </Suspense>
       )}
       {deleting && (
         <ConfirmDelete
-          title="删除策略"
-          detail={'将删除“' + deleting.config.name + '”的本机草稿，已完成的回测报告仍会保留。'}
+          title={tr('删除策略')}
+          detail={tr('将删除“{0}”的本机草稿，已完成的回测报告仍会保留。', strategyName(deleting.config))}
           close={() => del(null)}
           remove={() => {
             update(items.filter((s) => s.id !== deleting.id))
-            del(null)
           }}
         />
       )}
     </>
-  )
-}
-
-function ConfirmDelete({
-  title,
-  detail,
-  close,
-  remove,
-}: {
-  title: string
-  detail: string
-  close: () => void
-  remove: () => void
-}) {
-  return (
-    <Modal title={title} close={close}>
-      <div className="modal-body">
-        <p>{detail}</p>
-      </div>
-      <Actions close={close}>
-        <button className="button destructive" type="button" onClick={remove}>
-          确认删除
-        </button>
-      </Actions>
-    </Modal>
   )
 }
 
@@ -279,73 +256,132 @@ export function History({
 }: {
   items: Summary[]
   open: (item: Summary) => void
-  remove: (id: string) => void
+  remove: (ids: string[]) => Promise<void>
 }) {
+  const search = useRef<HTMLInputElement>(null)
   const [query, set] = useState(''),
-    [deleting, del] = useState<Summary | null>(null)
-  const [ids, setIds] = useState<string[]>([]),
+    [deleting, del] = useState<Summary[] | null>(null)
+  const [ids, setIds] = useState(() => new Set<string>()),
     [compare, toggle] = useState(false)
-  const selected = ids.map((id) => items.find((r) => r.id === id)).filter((r): r is Summary => !!r)
-  const results = items.filter((s) => s.config.name.toLowerCase().includes(query.trim().toLowerCase()))
+  const byId = new Map(items.map((r) => [r.id, r]))
+  const selected = Array.from(ids, (id) => byId.get(id)).filter((r): r is Summary => !!r)
+  const results = items.filter((s) =>
+    strategyName(s.config).toLowerCase().includes(query.trim().toLowerCase()),
+  )
+  // Keep cross-search comparisons, but never include hidden rows in a deletion.
+  const visible = results.filter((r) => ids.has(r.id))
+  const hidden = selected.length - visible.length
+  const canCompare = selected.length >= 2 && selected.length <= 4
+  function check(rows: Summary[], checked: boolean) {
+    setIds((curr) => {
+      const next = new Set(curr)
+      for (const row of rows) {
+        if (checked) next.add(row.id)
+        else next.delete(row.id)
+      }
+      return next
+    })
+  }
   return (
     <>
       <div className="titlebar">
-        <h1>回测记录</h1>
+        <h1>{tr('回测记录')}</h1>
         <div className="end">
           <div className="arc-ui studio-control search">
             <SearchField
-              label="搜索策略"
-              clearLabel="清空搜索"
+              ref={search}
+              label={tr('搜索策略')}
+              clearLabel={tr('清空搜索')}
               autoComplete="off"
               value={query}
-              placeholder="搜索策略名称"
+              placeholder={tr('搜索策略名称')}
               onValueChange={set}
             />
           </div>
         </div>
       </div>
-      <section className="panel page-section">
+      <section className="panel page-section history-section">
         <div className="panel-head">
           <h2>
             <FileClock />
-            已完成
+            {tr('已完成')}
           </h2>
           <span className="count">{results.length}</span>
-          <span className="subtle">展示各次回测主时段内夏普比率最高的组合</span>
-          {items.length >= 2 && (
-            <div className="row end">
-              {selected.length > 0 && (
-                <button type="button" className="plain small" onClick={() => setIds([])}>
-                  清空选择
-                </button>
+          <span className="subtle history-caption">{tr('展示各次回测主时段内夏普比率最高的组合')}</span>
+          {selected.length > 0 && (
+            <button type="button" className="plain small end" onClick={() => setIds(new Set())}>
+              {tr('清空选择')}
+            </button>
+          )}
+          {items.length > 0 && (
+            <div className="row end history-actions">
+              {items.length >= 2 && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  className="arc-ui studio-control button compact"
+                  size="sm"
+                  disabled={!canCompare}
+                  aria-haspopup="dialog"
+                  onClick={() => toggle(true)}
+                >
+                  <Columns3 size={15} />
+                  {selected.length > 4 ? tr('对比限 2–4 条') : tr('对比回测（{0}/4）', selected.length)}
+                </Button>
               )}
-              <button
+              <Button
                 type="button"
-                className="button compact"
-                disabled={selected.length < 2}
-                onClick={() => toggle(true)}
+                variant="danger"
+                className="arc-ui studio-control button compact delete-trigger"
+                size="sm"
+                disabled={!visible.length}
+                aria-haspopup="dialog"
+                onClick={() => del(visible)}
               >
-                <Columns3 size={15} />
-                对比回测（{selected.length}/4）
-              </button>
+                <Trash2 size={15} />
+                {visible.length ? tr('批量删除（{0}）', visible.length) : tr('批量删除')}
+              </Button>
             </div>
           )}
         </div>
+        {hidden > 0 && (
+          <p className="history-hidden subtle" role="status">
+            {tr('另有 {0} 条已选记录不在当前搜索结果中，不会被删除。', hidden)}
+          </p>
+        )}
         {results.length ? (
-          <div className="table-scroll" tabIndex={0} role="region" aria-label="历史回测报告">
+          <TableScroll label={tr('历史回测报告')}>
             <Table className="history-table">
-              <TableCaption className="sr-only">回测历史</TableCaption>
+              <TableCaption className="sr-only">{tr('回测历史')}</TableCaption>
               <TableHeader>
                 <TableRow>
+                  <TableHead scope="col">
+                    <div className="history-name">
+                      <div className="arc-ui studio-control">
+                        <Checkbox
+                          aria-label={tr('全选当前结果')}
+                          title={tr('全选当前结果')}
+                          checked={
+                            visible.length === results.length
+                              ? true
+                              : visible.length
+                                ? 'indeterminate'
+                                : false
+                          }
+                          onCheckedChange={(checked) => check(results, checked === true)}
+                        />
+                      </div>
+                      {tr('策略与参数')}
+                    </div>
+                  </TableHead>
                   {[
-                    '策略与参数',
-                    '回测区间',
-                    '计算设备',
-                    '累计收益',
-                    '夏普比率',
-                    '最大回撤',
-                    '完成时间',
-                    '操作',
+                    tr('回测区间'),
+                    tr('计算设备'),
+                    tr('累计收益'),
+                    tr('夏普比率'),
+                    tr('最大回撤'),
+                    tr('完成时间'),
+                    tr('操作'),
                   ].map((n) => (
                     <TableHead scope="col" key={n}>
                       {n}
@@ -355,41 +391,48 @@ export function History({
               </TableHeader>
               <TableBody>
                 {results.map((s) => (
-                  <TableRow key={s.id}>
+                  <TableRow key={s.id} data-selected={ids.has(s.id)}>
                     <TableHead scope="row">
                       <div className="history-name">
-                        {items.length >= 2 && (
-                          <div className="arc-ui studio-control">
-                            <Checkbox
-                              id={'compare-' + s.id}
-                              aria-label={'选择对比 ' + s.config.name + ' ' + when(s.time)}
-                              checked={ids.includes(s.id)}
-                              disabled={selected.length >= 4 && !ids.includes(s.id)}
-                              onCheckedChange={(checked) =>
-                                setIds(checked === true ? [...ids, s.id] : ids.filter((id) => id !== s.id))
-                              }
-                            />
-                          </div>
-                        )}
-                        <label htmlFor={items.length >= 2 ? 'compare-' + s.id : undefined}>
-                          <strong>{s.config.name}</strong>
-                          <small>{paramsText(s.params)}</small>
+                        <div className="arc-ui studio-control">
+                          <Checkbox
+                            id={'run-' + s.id}
+                            aria-label={tr('选择对比或删除 {0} {1}', strategyName(s.config), when(s.time))}
+                            checked={ids.has(s.id)}
+                            onCheckedChange={(checked) => check([s], checked === true)}
+                          />
+                        </div>
+                        <label htmlFor={'run-' + s.id}>
+                          <strong>{strategyName(s.config)}</strong>
+                          <small>
+                            {s.mining ? (
+                              <>
+                                {s.mining.engine === 'alphagpt'
+                                  ? 'AlphaGPT'
+                                  : s.mining.engine === 'hybrid'
+                                    ? 'RD-Agent + AlphaGPT'
+                                    : 'RD-Agent'}{' '}
+                                #{s.mining.rank} · {tr('留出期')} ·{' '}
+                                {s.mining.passed ? tr('三期均为正') : tr('未通过验证')}
+                              </>
+                            ) : (
+                              paramsText(s.params)
+                            )}
+                          </small>
                         </label>
                       </div>
                     </TableHead>
                     <TableCell>
                       {s.config.start} — {s.config.end}
                       <small>
-                        {s.source.name} · {s.count} 组
-                        {s.config.extraRanges?.length
-                          ? ' × ' + (s.config.extraRanges.length + 1) + ' 段'
-                          : ''}
+                        {tr('{0} · {1} 组', datasetName(s.source), s.count)}
+                        {s.config.extraRanges?.length ? tr(' × {0} 段', s.config.extraRanges.length + 1) : ''}
                       </small>
                     </TableCell>
                     <TableCell>
-                      {cardName(s.device)}
+                      {cardName(serviceText(s.device))}
                       <small>
-                        {s.node || '本机'} · {s.seconds.toFixed(2)} s
+                        {nodeName(s.node)} · {s.seconds.toFixed(2)} s
                       </small>
                     </TableCell>
                     {(['total', 'sharpe', 'max_drawdown'] as const).map((k) => (
@@ -401,14 +444,15 @@ export function History({
                     <TableCell>
                       <div className="row">
                         <button type="button" className="plain accent" onClick={() => open(s)}>
-                          打开
+                          {tr('打开')}
                           <ArrowUpRight size={15} />
                         </button>
                         <IconButton
-                          label="删除记录"
+                          label={tr('删除记录')}
                           icon={Trash2}
                           className="danger-text"
-                          onClick={() => del(s)}
+                          aria-haspopup="dialog"
+                          onClick={() => del([s])}
                         />
                       </div>
                     </TableCell>
@@ -416,32 +460,53 @@ export function History({
                 ))}
               </TableBody>
             </Table>
-          </div>
+          </TableScroll>
         ) : (
           <Empty
             icon={FileClock}
-            title={items.length ? '没有匹配的记录' : '暂无回测记录'}
-            detail="完成的报告会自动保存在本机。"
+            title={items.length ? tr('没有匹配的记录') : tr('暂无回测记录')}
+            detail={tr('完成的报告会自动保存在本机。')}
           />
         )}
       </section>
-      {compare && selected.length >= 2 && <Compare items={selected} close={() => toggle(false)} />}
+      {compare && canCompare && <Compare items={selected} close={() => toggle(false)} />}
       {deleting && (
         <ConfirmDelete
-          title="删除回测报告"
+          title={deleting.length > 1 ? tr('批量删除（{0}）', deleting.length) : tr('删除回测报告')}
           detail={
-            '将永久删除“' +
-            deleting.config.name +
-            '”于 ' +
-            when(deleting.time) +
-            ' 完成的回测报告。策略草稿不受影响。'
+            deleting.length === 1
+              ? tr(
+                  '将永久删除“{0}”于 {1} 完成的回测报告。策略草稿不受影响。',
+                  strategyName(deleting[0].config),
+                  when(deleting[0].time),
+                )
+              : tr('将永久删除以下 {0} 份回测报告。策略草稿和行情数据会保留。', deleting.length)
           }
           close={() => del(null)}
-          remove={() => {
-            remove(deleting.id)
-            del(null)
+          remove={async () => {
+            await remove(deleting.map((r) => r.id))
+            check(deleting, false)
+            requestAnimationFrame(() => search.current?.focus())
           }}
-        />
+        >
+          <ul
+            className="delete-report-list"
+            tabIndex={deleting.length > 1 ? 0 : undefined}
+            aria-label={tr('回测记录')}
+          >
+            {deleting.map((r) => (
+              <li key={r.id}>
+                {deleting.length > 1 && <strong>{strategyName(r.config)}</strong>}
+                <span>
+                  {datasetName(r.source)} · {r.config.start} — {r.config.end}
+                </span>
+                <span>
+                  {when(r.time)} · #{r.id.slice(0, 8)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </ConfirmDelete>
       )}
     </>
   )

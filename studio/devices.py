@@ -407,16 +407,17 @@ def ssh_command(node, command):
     ]
 
 
-def worker_command(node):
+def worker_command(node, *, guided=False):
+    module = "studio.guided_worker" if guided else "studio.worker"
     if node is None:
-        return [sys.executable, "-m", "studio.worker"]
+        return [sys.executable, "-m", module]
     # No data paths, user code, or other request text become shell syntax.
     root = check_profile(node)["root"]
     if not root:
         raise ValueError("请重新检测显卡并确认使用远端运行包")
     if not root.startswith("/"):
-        return ssh_command(node, rf'cd /d "{root}" && .venv\Scripts\python.exe -m studio.worker')
-    return ssh_command(node, f"cd {root} && exec .venv/bin/python -m studio.worker")
+        return ssh_command(node, rf'cd /d "{root}" && .venv\Scripts\python.exe -m {module}')
+    return ssh_command(node, f"cd {root} && exec .venv/bin/python -m {module}")
 
 
 def _probe_request(node):

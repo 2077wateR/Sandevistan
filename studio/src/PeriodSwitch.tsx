@@ -1,3 +1,4 @@
+import { tr } from './i18n.ts'
 import { SelectField } from './ui.tsx'
 import { CalendarDays } from 'lucide-react'
 import { dateWindows, rangeLabel, rangeText, type Run } from './model.ts'
@@ -18,12 +19,12 @@ export function PeriodSwitch({
     <div className="period-switch">
       {windows.length <= 5 ? (
         <SegmentedSwitch
-          label="查看回测时段"
+          label={tr('查看回测时段')}
           className="period-segments"
           options={windows.map((r, i) => ({
             value: String(i),
             label: rangeLabel(i),
-            name: rangeLabel(i) + '，' + rangeText(r),
+            name: tr('{0}，{1}', rangeLabel(i), rangeText(r)),
           }))}
           value={String(index)}
           onChange={(v) => change(+v)}
@@ -33,7 +34,7 @@ export function PeriodSwitch({
           <CalendarDays size={15} />
           <SelectField
             className="label-hidden"
-            label="查看回测时段"
+            label={tr('查看回测时段')}
             value={String(index)}
             onValueChange={(v) => change(+v)}
             options={windows.map((r, i) => ({
@@ -45,7 +46,7 @@ export function PeriodSwitch({
       )}
       <span className="period-readout" role="status">
         {windows.length <= 5 && <span>{rangeText(windows[index])}</span>}
-        {run.dates.length} 个结算日
+        {tr('{0} 个结算日', run.dates.length)}
       </span>
     </div>
   )

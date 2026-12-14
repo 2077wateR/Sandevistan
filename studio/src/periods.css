@@ -134,21 +134,16 @@
 [data-theme='light'] .period-editor .period-calendar.arc-ui {
   --accent-foreground: white;
 }
-/* Leave whole years visible at rest, with the remaining presets available on scroll. */
-.period-picker [data-compact] [role='group'] {
-  scroll-snap-type: x proximity;
-  scroll-padding-inline: 8px;
+/* Show up to eight years, with no nested horizontal scroller. */
+.period-picker [role='dialog'][data-compact] [role='group'] {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-inline: 0;
+  padding-inline: 0;
 }
-.period-picker [data-compact] [data-preset] {
-  flex: 0 0 calc((100% - 8px) / 5);
+.period-picker [role='dialog'][data-compact] [data-preset] {
   justify-content: center;
   padding-inline: 2px;
-  scroll-snap-align: start;
-}
-@container editor (max-width: 300px) {
-  .period-picker [data-compact] [data-preset] {
-    flex-basis: calc((100% - 6px) / 4);
-  }
 }
 .period-picker [data-edge] > span {
   background: var(--accent);
@@ -161,9 +156,23 @@
 }
 /* Keep Prism's surface out of the form flow, including while it animates. */
 .period-picker[data-open] > div {
+  position: fixed;
   top: var(--picker-top, 0);
   left: var(--picker-left, 0);
   border-radius: 6px !important;
+}
+/* Don't transform the containing block of a fixed picker or restart the dialog on close. */
+@keyframes settings-fade {
+  from {
+    opacity: 0;
+  }
+}
+.modal[open].period-settings {
+  animation-name: settings-fade;
+}
+.period-settings .modal-body {
+  padding-block-end: 28px;
+  scroll-padding-block: 16px;
 }
 .period-picker [role='dialog'] {
   text-align: start;
@@ -177,8 +186,38 @@
   overscroll-behavior: contain;
   scrollbar-width: thin;
 }
+.period-picker [data-compact] [role='group'] + div {
+  flex: none;
+}
 .period-picker [role='dialog'] > div:last-of-type {
   flex: none;
+}
+.period-picker [role='dialog'][data-compact] > div:last-of-type > div:first-child {
+  /* Keep room for both ISO dates while one endpoint is pending so the calendar stays still. */
+  min-inline-size: min(100%, 15em);
+  flex-basis: max-content;
+}
+@media (max-height: 510px) {
+  .period-picker [role='dialog'][data-compact] {
+    /* The height limit must never enlarge the seven columns beyond the available width. */
+    --cell: min(var(--cell-width, 36px), clamp(26px, calc((var(--picker-height, 100vh) - 186px) / 6), 36px));
+  }
+}
+@media (max-height: 400px) and (min-width: 420px) {
+  .period-picker [role='dialog'][data-compact] > div:first-child {
+    flex-direction: row;
+    justify-content: space-evenly;
+  }
+  .period-picker [role='dialog'][data-compact] [role='group'] {
+    grid-template-columns: 1fr;
+    flex: 1;
+    border: 0;
+    padding: 0;
+    align-content: start;
+  }
+  .period-picker [role='dialog'][data-compact] [data-preset] {
+    height: 25px;
+  }
 }
 .period-picker [role='dialog'] p {
   line-height: 32px;
@@ -319,6 +358,18 @@
     padding-inline: 9px;
     gap: 6px;
     font-size: 0.86rem;
+  }
+}
+@container editor (max-width: 311px) {
+  .period-editor:lang(en) .quick-dates {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .period-main .period-picker > button {
+    padding-inline: 6px;
+    gap: 4px;
+  }
+  .period-main .period-picker > button > :first-child {
+    display: none;
   }
 }
 @container (max-width: 460px) {

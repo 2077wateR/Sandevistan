@@ -1,3 +1,6 @@
+import { tr, locale, listSeparator } from './i18n.ts'
+import { strategyName } from './display.ts'
+import { serviceText } from './serviceText.ts'
 export type Axis = { name: string; values: number[] }
 export type Template = { name: string; code: string; axes: Axis[]; description: string }
 export type DateWindow = { start: string; end: string }
@@ -82,7 +85,14 @@ export type TransferStats = {
   misses: number
   unsaved: number
 }
-type Routing = { reason: string; selected: number; used: number; remote: number; measured: number }
+type Routing = {
+  dispatch?: 'guided' | 'single'
+  reason: string
+  selected: number
+  used: number
+  remote: number
+  measured: number
+}
 export type DeviceResult = DeviceWork & {
   device: string
   seconds: number
@@ -90,6 +100,9 @@ export type DeviceResult = DeviceWork & {
   transfer?: TransferStats
 }
 export type Job = {
+  kind?: 'mining'
+  revision?: number
+  calls?: number
   id: string
   name: string
   done: number
@@ -101,24 +114,54 @@ export type Job = {
 }
 export type Metric = number | null
 export const metricLabels = {
-  total: '累计收益',
-  annual_return: '年化收益',
-  sharpe: '夏普比率',
-  max_drawdown: '最大回撤',
-  win_rate: '胜率',
-  annual_vol: '年化波动率',
-  calmar: '卡玛比率',
-  avg_turnover: '日均换手率',
-  ic_mean: '平均 IC',
+  get total() {
+    return tr('累计收益')
+  },
+  get annual_return() {
+    return tr('年化收益')
+  },
+  get sharpe() {
+    return tr('夏普比率')
+  },
+  get max_drawdown() {
+    return tr('最大回撤')
+  },
+  get win_rate() {
+    return tr('胜率')
+  },
+  get annual_vol() {
+    return tr('年化波动率')
+  },
+  get calmar() {
+    return tr('卡玛比率')
+  },
+  get avg_turnover() {
+    return tr('日均换手率')
+  },
+  get ic_mean() {
+    return tr('平均 IC')
+  },
   icir: 'ICIR',
-  ic_std: 'IC 标准差',
-  ic_win_rate: 'IC 胜率',
-  valid_days: '有效天数',
+  get ic_std() {
+    return tr('IC 标准差')
+  },
+  get ic_win_rate() {
+    return tr('IC 胜率')
+  },
+  get valid_days() {
+    return tr('有效天数')
+  },
   rank_ic_mean: 'Rank IC',
   rank_icir: 'Rank ICIR',
-  rank_ic_std: 'Rank IC 标准差',
-  rank_ic_win_rate: 'Rank IC 胜率',
-  rank_valid_days: '有效排名天数',
+  get rank_ic_std() {
+    return tr('Rank IC 标准差')
+  },
+  get rank_ic_win_rate() {
+    return tr('Rank IC 胜率')
+  },
+  get rank_valid_days() {
+    return tr('有效排名天数')
+  },
 }
 export type Field = keyof typeof metricLabels
 export type Metrics = Record<Field, Metric>
@@ -131,6 +174,14 @@ export type Row = {
   periods: Record<string, number>
 }
 type ReportBase = {
+  mining?: {
+    engine?: string
+    studyId: string
+    factor: string
+    objective: Field
+    rank: number
+    passed: boolean
+  }
   id: string
   time: string
   seconds: number
@@ -206,6 +257,18 @@ export type DialogName =
 export type Tab = 'grid' | 'ranges' | 'heat' | 'ic' | 'months' | 'days'
 export type Proposal = {
   text: string
+  tool?: import('./mining.ts').ChatTool
+  trace?: {
+    contextMs: number
+    answerMs: number
+    planned?: boolean
+    validationMs?: number
+    rowId?: number
+    skill?: import('./mining.ts').SkillName
+    modelCalls?: number
+    historyTurns?: number
+    inspected?: boolean
+  }
   target?:
     | 'heat'
     | 'history'
@@ -229,19 +292,19 @@ export const dateWindows = ({ start, end, extraRanges = [] }: Config): DateWindo
   { start, end },
   ...extraRanges,
 ]
-export const rangeLabel = (index: number) => (index === 0 ? '主时段' : '时段 ' + (index + 1))
-export const rangeText = (range: DateWindow) => range.start + ' 至 ' + range.end
+export const rangeLabel = (index: number) => (index === 0 ? tr('主时段') : tr('时段 {0}', index + 1))
+export const rangeText = (range: DateWindow) => tr('{0} 至 {1}', range.start, range.end)
 export function rangeIssue(cfg: Config, source?: Dataset) {
   const ranges = dateWindows(cfg)
-  if (ranges.length > maxRanges) return '含主时段最多可设置 ' + maxRanges + ' 段'
+  if (ranges.length > maxRanges) return tr('含主时段最多可设置 {0} 段', maxRanges)
   for (const [i, { start, end }] of ranges.entries()) {
     const name = rangeLabel(i)
-    if (!start || !end) return '请补全' + name + '的起止日期'
-    if (start >= end) return name + '的开始日期应早于结束日期'
+    if (!start || !end) return tr('请补全{0}的起止日期', name)
+    if (start >= end) return tr('{0}的开始日期应早于结束日期', name)
     if (source && (start < source.start || end > source.end))
-      return name + '超出可用行情区间 ' + rangeText(source) + '，请调整日期。'
+      return tr('{0}超出可用行情区间 {1}，请调整日期。', name, rangeText(source))
     const previous = ranges.findIndex((r) => r.start === start && r.end === end)
-    if (previous !== i) return name + '与' + rangeLabel(previous) + '重复，请调整或移除'
+    if (previous !== i) return tr('{0}与{1}重复，请调整或移除', name, rangeLabel(previous))
   }
   return ''
 }
@@ -286,7 +349,7 @@ export const tone = (n: Metric) => (n == null || !n ? '' : n > 0 ? 'positive' : 
 export const colorOf = (key: Field, value: Metric) =>
   key === 'max_drawdown' && value ? 'negative' : ['total', 'annual_return'].includes(key) ? tone(value) : ''
 export const when = (text: string | number) =>
-  new Date(text).toLocaleString('zh-CN', {
+  new Date(text).toLocaleString(locale, {
     month: '2-digit',
     day: '2-digit',
     year: 'numeric',
@@ -312,19 +375,11 @@ export function distinctCards(cards: Choice[]) {
   })
 }
 
-// The backend rotates leftover combinations across periods in selection order.
-export function taskShare(tasks: number, cards: number, index: number) {
-  if (!cards || index < 0 || index >= cards) return 0
-  return Math.floor(tasks / cards) + Number(index < tasks % cards)
-}
-
-export type TransferOptions = { cache: boolean; auto: boolean }
-export const noTransferOptions: TransferOptions = { cache: false, auto: false }
-export const canSchedule = (cards: Choice[]) =>
-  cards.some((c) => !c.node) && cards.some((c) => c.node) && cards.every((c) => !c.node || c.gpu.usePackage)
+export type TransferOptions = { cache: boolean }
+export const noTransferOptions: TransferOptions = { cache: false }
 
 export function jobPayload(config: Config, cards: Choice[], options = noTransferOptions) {
-  if (!cards.length || distinctCards(cards).length !== cards.length) throw Error('请选择不同的可用显卡')
+  if (!cards.length || distinctCards(cards).length !== cards.length) throw Error(tr('请选择不同的可用显卡'))
   const devices = cards.map(({ node, gpu }) => ({
     ordinal: gpu.index,
     uuid: gpu.uuid,
@@ -340,13 +395,14 @@ export function jobPayload(config: Config, cards: Choice[], options = noTransfer
       : {}),
   }))
   if (devices.length === 1) return { config, ...devices[0] }
-  return { config, devices, ...(options.auto && canSchedule(cards) ? { scheduling: 'auto' } : {}) }
+  return { config, devices, scheduling: 'auto' }
 }
 export const paramsText = (p: Record<string, number>) =>
   Object.entries(p)
     .map(([k, v]) => k + ' = ' + v)
-    .join('  ·  ') || '固定因子'
-export const message = (e: unknown) => (e instanceof Error ? e.message : '操作失败，请重试')
+    .join('  ·  ') || tr('固定因子')
+export const errorText = (e: unknown) => (e instanceof Error ? e.message : tr('操作失败，请重试'))
+export const message = (e: unknown) => serviceText(errorText(e))
 export function isStale(cfg: Config, run: Run) {
   const { config } = run
   const settings = ['code', 'dataset', 'start', 'end', 'mode', 'topK', 'rebalance', 'feeBps', 'lag'] as const
@@ -368,21 +424,22 @@ export function dataIssue(
   usePackage = false,
   needsLocalData = !remote || usePackage,
 ) {
-  if (remote && cfg.dataset.startsWith('csv-')) return '导入的 CSV 只保存在本机，请选择本机显卡或其他行情。'
+  if (remote && cfg.dataset.startsWith('csv-'))
+    return tr('导入的 CSV 只保存在本机，请选择本机显卡或其他行情。')
   if (!needsLocalData) return ''
-  if (!source) return '当前策略引用的数据集不可用，请重新导入或选择其他行情。'
-  if (usePackage && source.count > 8192) return '轻量运行包最多支持 8192 个标的，请改用已有项目。'
+  if (!source) return tr('当前策略引用的数据集不可用，请重新导入或选择其他行情。')
+  if (usePackage && source.count > 8192) return tr('轻量运行包最多支持 8192 个标的，请改用已有项目。')
   const dates = rangeIssue(cfg, source)
   if (dates) return dates
   if (cfg.mode === 'top_k' && cfg.topK > source.count)
-    return '持仓数量超出行情标的数量，请调低至 ' + source.count + ' 以内。'
+    return tr('持仓数量超出行情标的数量，请调低至 {0} 以内。', source.count)
   if (check) {
-    if (check.rangeIssue) return check.rangeIssue
+    if (check.rangeIssue) return serviceText(check.rangeIssue)
     const missing = check.fields.filter((k) => !source.fields.includes(k))
-    if (missing.length) return '当前数据缺少 ' + missing.join('、') + '，请更换行情或修改公式。'
+    if (missing.length) return tr('当前数据缺少 {0}，请更换行情或修改公式。', missing.join(listSeparator()))
     const minimum = check.warmup + cfg.lag + Number(check.fields.includes('returns')) + 3
     if (minimum > source.days)
-      return '含预热和结算至少需要 ' + minimum + ' 个交易日，当前数据只有 ' + source.days + ' 日。'
+      return tr('含预热和结算至少需要 {0} 个交易日，当前数据只有 {1} 日。', minimum, source.days)
   }
   return ''
 }
@@ -400,19 +457,19 @@ export function parseValues(raw: string) {
         Math.abs(Number(v)) > 1e12,
     )
   )
-    throw Error('请输入以逗号或空格分隔的数值')
+    throw Error(tr('请输入以逗号或空格分隔的数值'))
   const values = parts.map(Number)
-  if (values.length !== new Set(values).size) throw Error('请移除重复的参数值')
+  if (values.length !== new Set(values).size) throw Error(tr('请移除重复的参数值'))
   return values
 }
 export function rangeValues(begin: string, end: string, step: string) {
   if (![begin, end, step].every((s) => s.trim() && Number.isFinite(+s)) || +step <= 0 || +begin > +end)
-    throw Error('结束值应不小于起始值，步长应为正数')
+    throw Error(tr('结束值应不小于起始值，步长应为正数'))
   const count = Math.floor((+end - +begin) / +step + 1e-9) + 1
-  if (count > 256) throw Error('范围超过 256 个值')
+  if (count > 256) throw Error(tr('范围超过 256 个值'))
   const values = Array.from({ length: count }, (_, i) => Number((+begin + i * +step).toPrecision(12)))
-  if (values.some((n) => Math.abs(n) > 1e12)) throw Error('参数值绝对值不能超过 10¹²')
-  if (new Set(values).size !== count) throw Error('步长过小，候选值重复')
+  if (values.some((n) => Math.abs(n) > 1e12)) throw Error(tr('参数值绝对值不能超过 10¹²'))
+  if (new Set(values).size !== count) throw Error(tr('步长过小，候选值重复'))
   return values
 }
 export function csvText(rows: (string | number | null)[][]) {
@@ -435,13 +492,13 @@ export function periodsCsv(run: Run) {
   const axes = run.config.axes.map((a) => a.name)
   return csvText([
     [
-      '时段',
-      '开始日期',
-      '结束日期',
-      '实际建仓日',
-      '最后结算日',
-      '结算日数',
-      '组合',
+      tr('时段'),
+      tr('开始日期'),
+      tr('结束日期'),
+      tr('实际建仓日'),
+      tr('最后结算日'),
+      tr('结算日数'),
+      tr('组合'),
       ...axes.map((name) => 'param__' + name),
       ...fields,
     ],
@@ -464,7 +521,11 @@ export function periodsCsv(run: Run) {
 
 export function exportCsv(run: Run, row: Row, tab: Tab, rangeIndex = 0) {
   if (tab === 'ranges') {
-    download(periodsCsv(run), run.config.name + '_时段对比_全量网格.csv', 'text/csv;charset=utf-8')
+    download(
+      periodsCsv(run),
+      tr('{0}_时段对比_全量网格.csv', strategyName(run.config)),
+      'text/csv;charset=utf-8',
+    )
     return
   }
   const range = dateWindows(run.config)[rangeIndex]
@@ -477,13 +538,13 @@ export function exportCsv(run: Run, row: Row, tab: Tab, rangeIndex = 0) {
   if (tab === 'days') {
     values = [
       [
-        '日期',
-        '累计收益',
-        '等权基准累计收益',
-        '当日收益',
-        '等权基准当日收益',
-        '回撤',
-        '换手率',
+        tr('日期'),
+        tr('累计收益'),
+        tr('等权基准累计收益'),
+        tr('当日收益'),
+        tr('等权基准当日收益'),
+        tr('回撤'),
+        tr('换手率'),
         'IC',
         'Rank IC',
       ],
@@ -500,10 +561,10 @@ export function exportCsv(run: Run, row: Row, tab: Tab, rangeIndex = 0) {
       ]),
     ]
   } else if (tab === 'months') {
-    values = [['期间', '收益率'], ...Object.entries(row.periods)]
+    values = [[tr('期间'), tr('收益率')], ...Object.entries(row.periods)]
   } else {
     values = [
-      ['组合', ...axes.map((name) => 'param__' + name), ...fields],
+      [tr('组合'), ...axes.map((name) => 'param__' + name), ...fields],
       ...run.rows.map((r) => [
         r.id + 1,
         ...axes.map((k) => r.params[k]),
@@ -512,13 +573,17 @@ export function exportCsv(run: Run, row: Row, tab: Tab, rangeIndex = 0) {
     ]
   }
   const scope = {
-    grid: '全量网格',
-    heat: '参数热图_全量网格',
-    ic: '因子分析',
-    days: '逐日明细_' + idLabel(row.id),
-    months: '月度收益_' + idLabel(row.id),
+    grid: tr('全量网格'),
+    heat: tr('参数热图_全量网格'),
+    ic: tr('因子分析'),
+    days: tr('逐日明细_{0}', idLabel(row.id)),
+    months: tr('月度收益_{0}', idLabel(row.id)),
   }
-  download(csvText(values), run.config.name + '_' + scope[tab] + suffix + '.csv', 'text/csv;charset=utf-8')
+  download(
+    csvText(values),
+    strategyName(run.config) + '_' + scope[tab] + suffix + '.csv',
+    'text/csv;charset=utf-8',
+  )
 }
 export function download(data: string, name: string, type: string) {
   const url = URL.createObjectURL(new Blob([data], { type }))
@@ -536,7 +601,7 @@ export function readStrategy(text: string): Config {
   try {
     doc = JSON.parse(text.replace(/^\uFEFF/, ''))
   } catch {
-    throw Error('无法读取 JSON 文件')
+    throw Error(tr('无法读取 JSON 文件'))
   }
   if (
     doc?.format !== 'sandevistan.strategy' ||
@@ -544,20 +609,20 @@ export function readStrategy(text: string): Config {
     !doc.config ||
     typeof doc.config !== 'object'
   ) {
-    throw Error('请选择从策略库导出的 JSON 策略文件')
+    throw Error(tr('请选择从策略库导出的 JSON 策略文件'))
   }
   // Import only editable strategy values. Never trust device or report references from a file.
   const { name, code, axes, dataset, start, end, extraRanges, topK, mode, feeBps, rebalance, lag } =
     doc.config
   if (!Array.isArray(axes) || axes.some((a) => !a || !Array.isArray(a.values)))
-    throw Error('参数网格格式无效')
+    throw Error(tr('参数网格格式无效'))
   if (
     extraRanges !== undefined &&
     (!Array.isArray(extraRanges) ||
       extraRanges.length >= maxRanges ||
       extraRanges.some((r) => typeof r?.start !== 'string' || typeof r?.end !== 'string'))
   )
-    throw Error('时段列表格式无效')
+    throw Error(tr('时段列表格式无效'))
   return {
     name,
     code,
@@ -587,9 +652,15 @@ export async function api<T>(path: string, data?: unknown, signal?: AbortSignal)
             : { 'X-Studio': '1', 'Content-Type': 'application/json' },
           body: upload ? data : JSON.stringify(data),
         }
-  const response = await fetch('/api/' + path, { ...options, signal })
+  let response: Response
+  try {
+    response = await fetch('/api/' + path, { ...options, signal })
+  } catch (error) {
+    if (error instanceof TypeError) throw Error('未连接本机工作台服务', { cause: error })
+    throw error
+  }
   if (!response.headers.get('Content-Type')?.includes('application/json')) throw Error('未连接本机工作台服务')
   const json = await response.json()
-  if (!response.ok) throw Error(json.error || '请求失败')
+  if (!response.ok) throw Error(json.error || tr('请求失败'))
   return json
 }

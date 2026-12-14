@@ -32,7 +32,7 @@ cd D:\SDV\Sandevistan-Windows-x64-offline
 .\studio\start.cmd
 ```
 
-仅需安装或暂时没有可用显卡时可执行 `.\install-windows.cmd --no-check`。本机的 GPU 计算依旧需要 NVIDIA CUDA。Studio 允许离线编辑策略。要使用多张显卡，在「计算资源」中切换到「多卡并行」，勾选显卡并在运行前核对分工。也可使用下文的 Python 接口。
+仅需安装或暂时没有可用显卡时可执行 `.\install-windows.cmd --no-check`。本机的 GPU 计算依旧需要 NVIDIA CUDA。Studio 允许离线编辑策略。要使用多张显卡，在「计算资源」中切换到「多卡并行」，勾选显卡并在运行前核对参与计算的设备。也可使用下文的 Python 接口。
 
 ## 手动安装和排查
 
@@ -117,7 +117,7 @@ for worker in grid.worker_stats:
 .\.venv\Scripts\python.exe .\tools\validate_nodes.py --devices 0 --remote user@host --platform windows --output mixed.json
 ```
 
-[Studio 自动准备](../studio/README.md#自动准备轻量运行包)支持 Linux 和原生 Windows 目标。检测显卡时选择正确的远端系统。Windows 节点只需保存一次，两张显卡均可独立选中。每次回测可分别选择智能调度和行情缓存。Python 接口对可信目标使用 `platform="windows", cache=True` 即可开启行情与内核缓存。详见[远端缓存和智能调度](remote-grid.md#可选的远端缓存和智能调度)。
+[Studio 自动准备](../studio/README.md#自动准备轻量运行包)支持 Linux 和原生 Windows 目标。检测显卡时选择正确的远端系统。Windows 节点只需保存一次，两张显卡均可独立选中。多卡回测默认动态分配任务，远端行情缓存仍需每次单独勾选。Python 接口对可信目标使用 `platform="windows", cache=True` 即可开启行情与内核缓存。详见[远端缓存和智能调度](remote-grid.md#可选的远端缓存和智能调度)。
 
 - 原生 Windows 目标使用 Windows OpenSSH 默认的 `cmd.exe`、PowerShell 和 NVIDIA 驱动。Windows 控制器使用该 Triton 发行版附带的 TinyCC。Linux 控制器使用 MinGW-w64。
 - Windows ZIP 和随包 wheel 包含已校验的 Linux x86-64 节点程序，可用于 Linux 和 WSL 目标。从纯源码安装时，额外执行 `.\.venv\Scripts\python.exe -m pip install ".[linux-workers]"`，由 Zig 在首次连接前交叉编译。Windows 到 Windows 无需 Zig。

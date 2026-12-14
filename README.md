@@ -42,7 +42,9 @@ https://github.com/user-attachments/assets/db204672-33ae-4ddd-afaf-be81d5ebc6ab
 <a id="studio"></a>
 ## Sandevistan Studio
 
-Write a factor, choose a GPU and compare backtests in your local browser. These screenshots show the development build on `main` using the built-in simulated market of 160 assets. The interface is in Chinese.
+Write a factor, choose a GPU and compare backtests in your local browser. Studio supports English, Simplified Chinese, Japanese and Korean. The walkthrough below uses the Chinese interface and the built-in simulated market of 160 assets.
+
+To try the latest [AI assistant](./studio/README.md#ai-助手), run Studio from `main` and enter `/skills`. Enter `/backtest` to preview the settings for your current strategy before you run it. For [RD-Agent research](./studio/README.md#聊天里的-rd-agent-工具), configure a model API and review the proposed dates, budget and GPUs. Once you confirm, Studio tests candidate factors and evaluates the shortlist on a separate holdout period.
 
 [Run from source](#install) · [Studio guide (中文)](./studio/README.md) · [Windows and Linux preview installers](https://github.com/2077wateR/Sandevistan/releases/tag/v1.7.0-preview.1) · [Multi-GPU setup](./studio/README.md#本机和远程显卡一起回测)
 

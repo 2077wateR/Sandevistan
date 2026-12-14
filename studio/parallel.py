@@ -10,10 +10,68 @@ import numpy as np
 from .market import requested_ranges
 
 
-def partition(width, periods, rank, size, allocation=None):
-    """Contiguous slices per period. Rotate the extra rows to balance small grids."""
+def validate_shard(width, periods, rank, size):
     if not (type(rank) is int and type(size) is int and 0 <= rank < size <= width * periods):
         raise ValueError("显卡数量或任务分配无效")
+
+
+class Guided:
+    """One cursor for the whole job. Claims are serialized by the scheduler lock.
+
+    Keep each worker moving forward through its panels. A late worker skips
+    windows already claimed elsewhere, but keeps a first batch reserved.
+    """
+
+    def __init__(self, width, periods, size):
+        validate_shard(width, periods, 0, size)
+        self.width = width
+        self.periods = periods
+        self.remaining = width * periods
+        self.probe = min(8, width, max(1, self.remaining // (4 * size)))
+        self.unstarted = size
+        self.assigned = [[[] for _ in range(periods)] for _ in range(size)]
+        self.window = [0] * size
+        self.inflight = [None] * size
+        self.rates = [0.] * size
+
+    def claim(self, rank, window, now):
+        """Return a batch for this window, or [] to advance to the next."""
+        validate_shard(self.width, self.periods, rank, len(self.assigned))
+        if type(window) is not int or window != self.window[rank] or window >= self.periods:
+            raise ValueError("显卡任务分配无效")
+        if self.inflight[rank] is not None:
+            count, started = self.inflight[rank]
+            rate = count / max(1e-6, now - started)
+            old = self.rates[rank]
+            self.rates[rank] = .65 * old + .35 * rate if old else rate
+            self.inflight[rank] = None
+
+        first = not self.rates[rank]
+        available = self.remaining - (self.unstarted - int(first)) * self.probe
+        current, offset = divmod(self.width * self.periods - self.remaining, self.width)
+        if current != window or available <= 0:
+            self.window[rank] += 1
+            return []
+        if first:
+            self.unstarted -= 1
+            count = self.probe
+        else:
+            # Like the native grid scheduler, treat unmeasured peers as fast
+            # and shrink the tail so one slow device cannot hold a large batch.
+            fastest = max(self.rates)
+            share = self.rates[rank] / sum(rate or fastest for rate in self.rates)
+            count = min(32, math.ceil(available * share / 2))
+        count = min(count, self.width - offset, available)
+        batch = list(range(offset, offset + count))
+        self.assigned[rank][window].extend(batch)
+        self.inflight[rank] = (count, now)
+        self.remaining -= count
+        return batch
+
+
+def partition(width, periods, rank, size, allocation=None):
+    """Contiguous slices per period. Rotate the extra rows to balance small grids."""
+    validate_shard(width, periods, rank, size)
     if allocation is not None:
         if not (
             isinstance(allocation, list) and len(allocation) == periods
@@ -75,7 +133,7 @@ def _check_part(part, ids, combos, window):
         raise ValueError("显卡返回的日期或逐日结果不完整")
 
 
-def merge(results, cfg, combos, targets, seconds):
+def merge(results, cfg, combos, targets, seconds, *, guided=None):
     """Only publish when every GPU returned its exact, non-overlapping assignment."""
     windows = requested_ranges(cfg)
     size = len(targets)
@@ -85,10 +143,18 @@ def merge(results, cfg, combos, targets, seconds):
         raise ValueError("部分显卡未返回结果")
     source, inputs = None, None
     allocation = targets[0][1].get("allocation")
+    if guided is not None and (
+        allocation is not None or guided.remaining or len(guided.assigned) != size
+        or any(w != len(windows) for w in guided.window)
+        or any(sorted(i for lane in guided.assigned for i in lane[j]) != list(range(len(combos)))
+               for j in range(len(windows)))
+    ):
+        raise ValueError("各显卡使用的任务分配不一致")
     for rank, (result, (node, request)) in enumerate(zip(results, targets)):
         if request.get("allocation") != allocation:
             raise ValueError("各显卡使用的任务分配不一致")
-        expected = partition(len(combos), len(windows), rank, size, allocation)
+        expected = (guided.assigned[rank] if guided is not None
+                    else partition(len(combos), len(windows), rank, size, allocation))
         if result.get("shard") != [rank, size] or result.get("config") != cfg:
             raise ValueError("未收到匹配的多卡结果，使用已有项目时请更新远端 Studio")
         if not (

@@ -1,22 +1,16 @@
+import { tr } from './i18n.ts'
 import { Button } from './prism/shared/arc/free/button/button'
 import { Input } from './prism/shared/dashboardcn/primitives/input'
 import { useId, useRef, useState, type FormEvent } from 'react'
 import { LockKeyhole, Server } from 'lucide-react'
 import { api, autoPrepare, message, needsPassword, nodePlatform, type NodeConfig } from './model.ts'
 import { Modal, Actions } from './ui.tsx'
+import { ValidatedField, validateFields } from './ValidatedField.tsx'
 import { SegmentedSwitch } from './prism/shared/SegmentedSwitch'
 import { Checkbox } from './prism/shared/arc/free/checkbox/checkbox'
 import { PasswordField } from './prism/shared/arc/free/password-field/password-field'
 import './prism/shared/arc/free/foundation.css'
 
-const authOptions = [
-  { value: 'key', label: 'SSH 密钥' },
-  { value: 'password', label: '密码登录' },
-] as const
-const runtimeOptions = [
-  { value: 'auto', label: '自动准备' },
-  { value: 'project', label: '已有项目' },
-] as const
 const platformOptions = [
   { value: 'linux', label: 'Linux' },
   { value: 'windows', label: 'Windows' },
@@ -31,6 +25,14 @@ export default function NodeForm({
   close: () => void
   saved: (nodes: NodeConfig[], changedId?: string) => void
 }) {
+  const authOptions = [
+    { value: 'key', label: tr('SSH 密钥') },
+    { value: 'password', label: tr('密码登录') },
+  ] as const
+  const runtimeOptions = [
+    { value: 'auto', label: tr('自动准备') },
+    { value: 'project', label: tr('已有项目') },
+  ] as const
   const hintId = useId()
   const [auth, setAuth] = useState<NodeConfig['auth']>(node?.auth ?? 'key')
   const [remember, setRemember] = useState(node?.rememberPassword ?? true)
@@ -48,7 +50,7 @@ export default function NodeForm({
   const [busy, setBusy] = useState(false)
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
-    if (busy) return
+    if (busy || !validateFields(e.currentTarget)) return
     const values = new FormData(e.currentTarget)
     const password = auth === 'password' ? values.get('password') || undefined : undefined
     setError('')
@@ -75,31 +77,37 @@ export default function NodeForm({
     }
   }
   return (
-    <Modal title={node ? '编辑远程节点' : '添加远程 GPU'} icon={Server} close={close} style="node-editor">
+    <Modal
+      title={node ? tr('编辑远程节点') : tr('添加远程 GPU')}
+      icon={Server}
+      close={close}
+      style="node-editor"
+    >
       <form
+        noValidate
         method="post"
         action="/api/nodes"
-        aria-label="远程节点配置"
+        aria-label={tr('远程节点配置')}
         onSubmit={submit}
         onInput={() => setError('')}
       >
         <div className="modal-body">
-          <label className="field">
-            节点名称
+          <ValidatedField label={tr('节点名称')}>
             <Input
               data-focus={!node || !needsPassword(node) ? '' : undefined}
               required
+              pattern=".*\S.*"
               maxLength={40}
-              placeholder="例如，研究服务器"
+              placeholder={tr('例如，研究服务器')}
               name="name"
               defaultValue={node?.name}
             />
-          </label>
+          </ValidatedField>
           <div className="fields host">
-            <label className="field">
-              SSH 主机
+            <ValidatedField label={tr('SSH 主机')}>
               <Input
                 required
+                pattern=".*\S.*"
                 autoComplete="section-ssh username"
                 autoCorrect="off"
                 autoCapitalize="none"
@@ -107,11 +115,10 @@ export default function NodeForm({
                 name="host"
                 value={host}
                 onChange={(e) => setHost(e.target.value)}
-                placeholder="user@host 或 SSH 别名"
+                placeholder={tr('user@host 或 SSH 别名')}
               />
-            </label>
-            <label className="field">
-              端口
+            </ValidatedField>
+            <ValidatedField label={tr('端口')}>
               <Input
                 required
                 type="number"
@@ -121,12 +128,12 @@ export default function NodeForm({
                 value={port}
                 onChange={(e) => setPort(e.target.value)}
               />
-            </label>
+            </ValidatedField>
           </div>
           <div className="field node-auth">
-            <span aria-hidden="true">认证方式</span>
+            <span aria-hidden="true">{tr('认证方式')}</span>
             <SegmentedSwitch
-              label="认证方式"
+              label={tr('认证方式')}
               options={authOptions}
               value={auth}
               onChange={setAuth}
@@ -135,48 +142,50 @@ export default function NodeForm({
           </div>
           {auth === 'password' && (
             <div className="arc-ui node-password">
-              <PasswordField
-                key={host + ':' + port}
-                name="password"
-                label="SSH 密码"
-                data-focus={node && needsPassword(node) ? '' : undefined}
-                autoComplete="section-ssh current-password"
-                autoCorrect="off"
-                autoCapitalize="none"
-                spellCheck={false}
-                className="ssh-input"
-                aria-describedby={hintId}
-                required={!retain}
-                placeholder={retain ? '留空沿用当前密码' : '请输入远程账号的登录密码'}
-                messages={{ showPassword: '显示密码', hidePassword: '隐藏密码' }}
-              />
+              <ValidatedField key={host + ':' + port} label={tr('SSH 密码')}>
+                <PasswordField
+                  externalLabel
+                  name="password"
+                  label={tr('SSH 密码')}
+                  data-focus={node && needsPassword(node) ? '' : undefined}
+                  autoComplete="section-ssh current-password"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  className="ssh-input"
+                  aria-describedby={hintId}
+                  required={!retain}
+                  placeholder={retain ? tr('留空沿用当前密码') : tr('请输入远程账号的登录密码')}
+                  messages={{ showPassword: tr('显示密码'), hidePassword: tr('隐藏密码') }}
+                />
+              </ValidatedField>
               <p className="subtle" id={hintId}>
                 {retain
-                  ? '留空沿用当前密码，填写后替换。'
+                  ? tr('留空沿用当前密码，填写后替换。')
                   : node?.hasPassword
-                    ? '账号、主机或端口已更改，请重新填写密码。'
+                    ? tr('账号、主机或端口已更改，请重新填写密码。')
                     : node?.rememberPassword
-                      ? '无法读取已保存的密码，请解锁本机凭据库后刷新，或重新填写。'
-                      : '请填写远程账号的登录密码。'}
+                      ? tr('无法读取已保存的密码，请解锁本机凭据库后刷新，或重新填写。')
+                      : tr('请填写远程账号的登录密码。')}
               </p>
               <Checkbox
-                label="在本机记住密码"
+                label={tr('在本机记住密码')}
                 checked={remember}
                 onCheckedChange={(value) => setRemember(value === true)}
                 description={
                   remember
-                    ? '由操作系统保护，重启工作台后仍可使用。'
+                    ? tr('由操作系统保护，重启工作台后仍可使用。')
                     : node?.rememberPassword
-                      ? '保存后移除已记住的密码，仅本次使用。'
-                      : '仅本次使用，重启工作台后需重新填写。'
+                      ? tr('保存后移除已记住的密码，仅本次使用。')
+                      : tr('仅本次使用，重启工作台后需重新填写。')
                 }
               />
             </div>
           )}
           <div className="field node-auth">
-            <span aria-hidden="true">回测环境</span>
+            <span aria-hidden="true">{tr('回测环境')}</span>
             <SegmentedSwitch
-              label="回测环境"
+              label={tr('回测环境')}
               options={runtimeOptions}
               value={runtime}
               onChange={setRuntime}
@@ -186,9 +195,9 @@ export default function NodeForm({
           {auto ? (
             <>
               <div className="field node-auth">
-                <span aria-hidden="true">远端系统</span>
+                <span aria-hidden="true">{tr('远端系统')}</span>
                 <SegmentedSwitch
-                  label="远端系统"
+                  label={tr('远端系统')}
                   options={platformOptions}
                   value={platform}
                   onChange={setPlatform}
@@ -197,29 +206,33 @@ export default function NodeForm({
               </div>
               <p className="subtle">
                 {platform === 'windows' ? (
-                  '原生 Windows x64 需启用 OpenSSH，默认终端为 cmd.exe，并提供 PowerShell 5.1。无需安装 WSL 或远端 Python。'
+                  tr(
+                    '原生 Windows x64 需启用 OpenSSH，默认终端为 cmd.exe，并提供 PowerShell 5.1。无需安装 WSL 或远端 Python。',
+                  )
                 ) : existing ? (
-                  <>优先使用 {existing}，缺少环境时启用轻量运行包。</>
+                  <>{tr('优先使用 {0}，缺少环境时启用轻量运行包。', existing)}</>
                 ) : (
-                  'Linux 节点无需预装项目。'
+                  tr('Linux 节点无需预装项目。')
                 )}
-                确认回测后，本机 GPU 准备行情，远端用户目录按需保存运行包。
+                {tr('确认回测后，本机 GPU 准备行情，远端用户目录按需保存运行包。')}
               </p>
             </>
           ) : (
             <>
-              <label className="field">
-                远端项目目录
+              <ValidatedField label={tr('远端项目目录')}>
                 <Input
                   required
+                  pattern=".*\S.*"
                   name="root"
                   maxLength={256}
                   value={root}
                   onChange={(e) => setRoot(e.target.value)}
-                  placeholder="例如 /home/user/Sandevistan 或 D:\Sandevistan"
+                  placeholder={tr('例如 /home/user/Sandevistan 或 D:\\Sandevistan')}
                 />
-              </label>
-              <p className="subtle">节点需有同版 Studio、.venv 和同名行情数据。此模式不会创建运行包。</p>
+              </ValidatedField>
+              <p className="subtle">
+                {tr('节点需有同版 Studio、.venv 和同名行情数据。此模式不会创建运行包。')}
+              </p>
             </>
           )}
           <div className="notice">
@@ -227,8 +240,8 @@ export default function NodeForm({
             <div>
               {auth === 'key' &&
                 (node?.hasPassword || node?.rememberPassword) &&
-                '保存后将清除此节点的密码。'}
-              保存不会自动连接。检测显卡只读，连接时校验 SSH 主机指纹。
+                tr('保存后将清除此节点的密码。')}
+              {tr('保存不会自动连接。检测显卡只读，连接时校验 SSH 主机指纹。')}
             </div>
           </div>
           {error && (
@@ -245,7 +258,7 @@ export default function NodeForm({
             loading={busy}
             type="submit"
           >
-            保存节点
+            {tr('保存节点')}
           </Button>
         </Actions>
       </form>

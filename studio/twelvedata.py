@@ -47,7 +47,9 @@ def _register(path, name, instruments):
                 raise ValueError("标的清单与行情代码不匹配")
             if day not in rows:
                 n = len(rows) + 1
-                if n > 5000 or n * len(codes) > 3_000_000:
+                # A second US snapshot spans nearly 1,600 symbols over 2,514 sessions.
+                # Keep this larger allowance local to catalogued offline imports.
+                if n > 5000 or n * len(codes) > 4_000_000:
                     raise ValueError("对齐后的数据过大，请缩小时间或标的范围")
                 rows[day] = np.full((len(codes), len(keys)), np.nan)
             block = rows[day]

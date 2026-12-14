@@ -1,4 +1,5 @@
 "use client";
+import { tr } from "../../../../../i18n.ts";
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { AnimatePresence, animate, motion, useInView, useMotionValue, useMotionValueEvent, useReducedMotion, useTransform, type Variants } from "motion/react";
@@ -232,7 +233,7 @@ export function Sparkline({ data, label, value, change, tone = "accent", width =
     setActive(Math.max(0, Math.min(last, next)));
   };
   const scrub = interactive ? {
-    role: "slider", tabIndex: 0, "aria-label": label + (onPointSelect ? "，方向键查看，回车定位到明细" : "，方向键查看"), "aria-valuemin": 1, "aria-valuemax": last + 1, "aria-valuenow": (index ?? last) + 1, "aria-valuetext": `${when ?? (index === null ? "最新" : `第 ${index + 1} 个点`)}: ${point}`,
+    role: "slider", tabIndex: 0, "aria-label": tr(onPointSelect ? "{0}，方向键查看，回车定位到明细" : "{0}，方向键查看", label), "aria-valuemin": 1, "aria-valuemax": last + 1, "aria-valuenow": (index ?? last) + 1, "aria-valuetext": `${when ?? (index === null ? "最新" : `第 ${index + 1} 个点`)}: ${point}`,
     onClick: onPointSelect ? (event: React.MouseEvent<HTMLDivElement>) => onPointSelect(event.detail ? pointAt(event.clientX) : index ?? last) : undefined,
     onPointerDown: (event: PointerEvent<HTMLDivElement>) => setActive(pointAt(event.clientX)),
     onPointerMove: (event: PointerEvent<HTMLDivElement>) => { if (event.pointerType === "mouse" || event.buttons) setActive(pointAt(event.clientX)); },

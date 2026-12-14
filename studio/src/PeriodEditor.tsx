@@ -1,3 +1,4 @@
+import { tr } from './i18n.ts'
 import { lazy, Suspense, useId, useRef, useState } from 'react'
 import { CalendarDays, Keyboard, Plus, Trash2 } from 'lucide-react'
 import {
@@ -33,8 +34,8 @@ function DateFields({
     <div className="fields period-fields">
       {(
         [
-          ['start', '开始日期'],
-          ['end', '结束日期'],
+          ['start', tr('开始日期')],
+          ['end', tr('结束日期')],
         ] as const
       ).map(([key, name]) => (
         <label className="field" htmlFor={id + key} key={key}>
@@ -86,7 +87,7 @@ function PeriodRange({
           <Suspense
             fallback={
               <span className="period-loading" role="status">
-                正在加载日历…
+                {tr('正在加载日历…')}
               </span>
             }
           >
@@ -98,10 +99,10 @@ function PeriodRange({
         <IconButton
           icon={manual ? CalendarDays : Keyboard}
           size={16}
-          label={(manual ? '日历选择' : '手动输入') + name}
+          label={tr(manual ? '日历选择{0}' : '手动输入{0}', name)}
           onClick={toggle}
         />
-        {remove && <IconButton icon={Trash2} label={'移除' + name} size={15} onClick={remove} />}
+        {remove && <IconButton icon={Trash2} label={tr('移除{0}', name)} size={15} onClick={remove} />}
       </div>
     </div>
   )
@@ -146,10 +147,10 @@ export function PeriodEditor({
       if (issue) return warn(issue)
       const used = new Set([config, ...extra].map(rangeText))
       additions = splitRange(config, by).filter((r) => r.start < r.end && !used.has(rangeText(r)))
-      if (!additions.length) return warn('主时段内没有新的可添加时段，请调整起止日期。')
+      if (!additions.length) return warn(tr('主时段内没有新的可添加时段，请调整起止日期。'))
     }
     if (total + additions.length > maxRanges)
-      return warn('含主时段最多可设置 ' + maxRanges + ' 段，请减少时段或缩短主时段。')
+      return warn(tr('含主时段最多可设置 {0} 段，请减少时段或缩短主时段。', maxRanges))
     setRanges([...extra, ...additions], [...keys, ...additions.map(() => crypto.randomUUID())])
     requestAnimationFrame(() => {
       const target = list.current?.children[extra.length]
@@ -169,7 +170,7 @@ export function PeriodEditor({
   return (
     <div className="period-editor">
       <fieldset>
-        <legend>主时段</legend>
+        <legend>{tr('主时段')}</legend>
         <PeriodRange index={0} value={config} source={source} change={update} />
         <div className="arc-ui studio-control quick-dates">
           {[1, 2, 3, 0].map((year) => (
@@ -181,19 +182,19 @@ export function PeriodEditor({
               key={year}
               onClick={() => update(recentRange(source, year))}
             >
-              {year ? '近 ' + year + ' 年' : '全部区间'}
+              {year ? tr('近 {0} 年', year) : tr('全部区间')}
             </Button>
           ))}
         </div>
       </fieldset>
       <section className="extra-periods">
         <div className="arc-ui studio-control period-tools">
-          <h2>对比时段</h2>
+          <h2>{tr('对比时段')}</h2>
           <Button type="button" variant="ghost" size="sm" className="chip" onClick={() => append('year')}>
-            按年添加
+            {tr('按年添加')}
           </Button>
           <Button type="button" variant="ghost" size="sm" className="chip" onClick={() => append('quarter')}>
-            按季添加
+            {tr('按季添加')}
           </Button>
           <Button
             type="button"
@@ -204,10 +205,10 @@ export function PeriodEditor({
             onClick={() => append()}
           >
             <Plus size={14} />
-            添加时段
+            {tr('添加时段')}
           </Button>
         </div>
-        <p className="subtle">按年或按季从主时段内生成，也可以自选日期。各段独立建仓、计算收益。</p>
+        <p className="subtle">{tr('按年或按季从主时段内生成，也可以自选日期。各段独立建仓、计算收益。')}</p>
         <div ref={list}>
           {extra.map((range, i) => (
             <PeriodRange
@@ -223,7 +224,7 @@ export function PeriodEditor({
         {extra.length > 0 && (
           <div className="period-summary">
             <span role="status">
-              {grid} 组参数 × {total} 个时段，共 {grid * total} 次回测
+              {tr('{0} 组参数 × {1} 个时段，共 {2} 次回测', grid, total, grid * total)}
             </span>
             <button
               type="button"
@@ -233,7 +234,7 @@ export function PeriodEditor({
                 add.current?.focus()
               }}
             >
-              清空对比时段
+              {tr('清空对比时段')}
             </button>
           </div>
         )}

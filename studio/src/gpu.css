@@ -31,6 +31,7 @@
 }
 .gpu-mode .segmented.prism-segmented-switch span {
   font-size: 0.92rem;
+  padding-inline: 4px;
 }
 .gpu-mode > .button {
   margin-inline-start: auto;
