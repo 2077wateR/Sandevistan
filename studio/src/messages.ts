@@ -1221,20 +1221,10 @@ export const messages = {
   编辑远程节点: ['Edit remote node', '원격 노드 편집', 'リモートノードを編集'],
 
   // ProbeNotice
-  '检测未写入文件。确认回测后，工作台会在远端用户目录校验并按需创建运行包。': [
-    'Detection wrote no files. Once you confirm the backtest, Studio will verify the runtime in the remote user folder and create it if needed.',
-    '감지 중 파일을 쓰지 않았습니다. 백테스트를 확인하면 원격 사용자 폴더에서 실행 패키지를 검증하고 필요하면 생성합니다.',
-    '検出時にはファイルを書き込んでいません。バックテストの確認後にリモートのユーザーフォルダーで実行パッケージを確認し、必要に応じて作成します。',
-  ],
   实时监控暂不可用: [
     'Live monitoring unavailable',
     '실시간 모니터링 사용 불가',
     'リアルタイム監視は利用できません',
-  ],
-  回测时自动准备运行包: [
-    'Runtime will be prepared automatically',
-    '백테스트 시 실행 패키지 자동 준비',
-    '実行時にパッケージを自動準備',
   ],
   回测环境尚未就绪: [
     'Backtest environment not ready',

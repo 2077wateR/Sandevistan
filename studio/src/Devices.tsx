@@ -253,9 +253,7 @@ export function DevicePage({
                 />
               </div>
             </div>
-            {(probes[node.id]?.[0]?.projectIssue ||
-              probes[node.id]?.[0]?.probeWarning ||
-              probes[node.id]?.[0]?.usePackage) && (
+            {(probes[node.id]?.[0]?.projectIssue || probes[node.id]?.[0]?.probeWarning) && (
               <Suspense fallback={<p className="warning">{tr('正在加载检测详情…')}</p>}>
                 <ProbeNotice gpu={probes[node.id][0]} />
               </Suspense>
