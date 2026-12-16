@@ -96,10 +96,10 @@ export function WorkHeading({
       <div className="run-tools">
         <button
           className="button market-btn"
-          title={market}
+          title={data ? `${market} · ${tr('设置时段')}` : market}
           type="button"
           aria-haspopup="dialog"
-          onClick={() => open('settings')}
+          onClick={() => open(data ? 'dates' : 'settings')}
         >
           <Database size={15} />
           <span className="market-name">{market}</span>
