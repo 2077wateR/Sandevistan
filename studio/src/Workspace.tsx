@@ -1,6 +1,6 @@
 import { strategyName, datasetLabel } from './display.ts'
-import { tr } from './i18n.ts'
-import { lazy, Suspense, type RefObject } from 'react'
+import { locale, tr } from './i18n.ts'
+import { lazy, Suspense, useMemo, type RefObject } from 'react'
 import {
   BookOpen,
   Braces,
@@ -29,10 +29,11 @@ import {
   rangeText,
   type Bootstrap,
   type Config,
+  type Dataset,
   type DialogName,
   type Job,
 } from './model.ts'
-import { IconButton, Loading } from './ui.tsx'
+import { IconButton, Loading, SelectField } from './ui.tsx'
 import type { EditorMethods } from './Editor.tsx'
 
 export const Editor = lazy(() => import('./Editor.tsx'))
@@ -42,6 +43,7 @@ export function WorkHeading({
   info,
   saved,
   open,
+  selectMarket,
   job,
   cancel,
   submit,
@@ -53,6 +55,7 @@ export function WorkHeading({
   info: Bootstrap
   saved: boolean
   open: (key: DialogName) => void
+  selectMarket: (item: Dataset) => void
   job: Job | null
   cancel: () => void
   submit: () => void
@@ -61,7 +64,11 @@ export function WorkHeading({
   rangeDays?: number[]
 }) {
   const data = info.datasets.find((d) => d.id === config.dataset)
-  const market = data ? datasetLabel(data, info.datasets) : tr('选择行情')
+  const market = data ? datasetLabel(data, info.datasets) + ' · ' + tr('日线') : tr('选择股票池')
+  const markets = useMemo(
+    () => info.datasets.map((d) => ({ value: d.id, label: datasetLabel(d, info.datasets, true) })),
+    [info.datasets, locale],
+  )
   return (
     <div className="titlebar work-toolbar">
       <div className="work-name">
@@ -94,19 +101,22 @@ export function WorkHeading({
         )}
       </div>
       <div className="run-tools">
-        <button
-          className="button market-btn"
-          title={data ? `${market} · ${tr('设置时段')}` : market}
-          type="button"
-          aria-haspopup="dialog"
-          onClick={() => open(data ? 'dates' : 'settings')}
-        >
-          <Database size={15} />
-          <span className="market-name">{market}</span>
-          <span>·</span>
-          {tr('日线')}
-          <ChevronDown size={13} />
-        </button>
+        <div className="market-btn" title={market}>
+          <Database size={15} aria-hidden="true" />
+          <SelectField
+            className="label-hidden market-name"
+            label={tr('选择股票池')}
+            value={data?.id ?? ''}
+            displayLabel={market}
+            placeholder={tr('选择股票池')}
+            disabled={!info.datasets.length}
+            options={markets}
+            onValueChange={(id) => {
+              const next = info.datasets.find((d) => d.id === id)
+              if (next) selectMarket(next)
+            }}
+          />
+        </div>
         <button
           className="button date-btn"
           type="button"

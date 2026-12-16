@@ -43,6 +43,7 @@ import {
   api,
   type Bootstrap,
   type Config,
+  type Dataset,
   type Devices,
   type DialogName,
   type GPU,
@@ -72,6 +73,7 @@ import {
   message,
   errorText,
   periodView,
+  rangeIssue,
   rangeText,
 } from './model.ts'
 import { Empty, IconButton, Loading, Modal, Actions, Segmented, SelectField } from './ui.tsx'
@@ -457,6 +459,16 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
   const apply = (data: Partial<Config>) => {
     update(data, true)
     close()
+  }
+  const selectDataset = (item: Dataset, periods: 'keep' | 'all') => {
+    if (cfg.dataset === item.id) return
+    const selection = datasetSelection(item, cfg.topK)
+    if (periods === 'keep' && !rangeIssue(cfg, item)) {
+      update({ dataset: item.id, topK: selection.topK }, true)
+    } else {
+      update(selection, true)
+      toast(tr('已选用{0}，回测区间已切换为全部交易日', datasetName(item)))
+    }
   }
   const create = (config: Config, runId?: string) => {
     const item = draft(config, runId)
@@ -853,6 +865,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
               config={cfg}
               info={info}
               open={openDialog}
+              selectMarket={(item) => selectDataset(item, 'keep')}
               saved={stored}
               job={job}
               cancel={cancel}
@@ -1008,10 +1021,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
                 }))
               }
               onUse={(item) => {
-                if (cfg.dataset !== item.id) {
-                  apply(datasetSelection(item, cfg.topK))
-                  toast(tr('已选用{0}，回测区间已切换为全部交易日', datasetName(item)))
-                }
+                selectDataset(item, 'all')
                 go('work')
               }}
             />

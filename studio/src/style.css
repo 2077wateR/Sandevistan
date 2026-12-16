@@ -575,7 +575,7 @@ nav a[aria-current]::after {
 }
 .device-btn svg,
 .work-name h1 svg,
-.market-btn svg:last-child {
+.market-btn svg {
   color: var(--muted);
 }
 .ai-btn {
@@ -655,7 +655,7 @@ nav a[aria-current]::after {
 .run-tools .button:not(.primary) > svg {
   color: var(--muted);
 }
-.run-tools .button span:not(.config-btn span, .run-btn span, .market-name) {
+.run-tools .button span:not(.config-btn span, .run-btn span) {
   color: var(--hint);
   font-weight: 420;
 }
@@ -2880,9 +2880,6 @@ meter::-moz-meter-bar {
   .titlebar h1 {
     font-size: 1.4rem;
   }
-  .market-btn svg:last-child {
-    display: none;
-  }
   .run-tools .button {
     font-size: 0.85rem;
     padding-inline: 10px;
@@ -3077,11 +3074,6 @@ meter::-moz-meter-bar {
   }
   .run-tools .market-btn {
     grid-column: 1 / -1;
-    justify-content: flex-start;
-  }
-  .market-btn svg:last-child {
-    display: block;
-    margin-inline-start: auto;
   }
   .code-info .divider,
   .lang {
