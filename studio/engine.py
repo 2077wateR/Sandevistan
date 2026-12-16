@@ -12,6 +12,28 @@ from . import parallel, remote_package
 from .devices import supports_cuda
 from .formula import Formula, number
 from .market import MAX_RANGES, load_market, requested_ranges
+from .templates import DEFAULT_SELECTION
+
+
+def selection_percentages(cfg):
+    """Missing cutoffs in saved strategies mean the original two outer fifths."""
+    long_pct = cfg.get("longPct", DEFAULT_SELECTION["longPct"])
+    short_pct = cfg.get("shortPct", DEFAULT_SELECTION["shortPct"])
+    for value in (long_pct, short_pct):
+        if not number(value, 0.01, 99.99) or round(value, 2) != value:
+            raise ValueError("做多和做空比例均须在 0.01% 至 99.99% 之间，最多两位小数")
+    if round(long_pct * 100) + round(short_pct * 100) > 10000:
+        raise ValueError("做多和做空比例之和不能超过 100%")
+    return long_pct, short_pct
+
+
+def custom_selection(cfg):
+    """Old workers can echo a config unchanged while still computing fixed fifths."""
+    if cfg.get("mode") == "long_short":
+        cutoffs = selection_percentages(cfg)
+        if cutoffs != (20, 20):
+            return list(cutoffs)
+    return None
 
 
 def _validate_ranges(cfg):
@@ -51,7 +73,9 @@ def validate(cfg, *, stream=False):
     ):
         raise ValueError("请先选择有效的数据集")
     if cfg.get("mode") not in ("top_k", "long_short"):
-        raise ValueError("仅支持 Top K 或五分组多空组合")
+        raise ValueError("仅支持 Top K 多头或按比例多空")
+    if cfg["mode"] == "long_short" or "longPct" in cfg or "shortPct" in cfg:
+        selection_percentages(cfg)
     for key, low, high, label in (
         ("topK", 1, 10000, "持仓数"),
         ("rebalance", 1, 252, "调仓周期"),
@@ -205,13 +229,17 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
     with torch.no_grad(), torch.cuda.device(device), ExitStack() as stack:
         total = 0 if plan is None else sum(map(len, plan))
         progress(0, total, "正在对齐行情")
+        if cfg["mode"] == "long_short":
+            long_pct, short_pct = selection_percentages(cfg)
+            selection = {"long_pct": long_pct / 100, "short_pct": short_pct / 100}
+        else:
+            selection = {"top_k": cfg["topK"]}
         portfolio = sdv.PortfolioConfig(
             mode=cfg["mode"],
-            quantiles=5,
             annual_periods=252,
-            top_k=cfg["topK"] if cfg["mode"] == "top_k" else None,
             fee_rate=cfg["feeBps"] / 10000,
             rebalance_every=cfg["rebalance"],
+            **selection,
         )
 
         results, inputs = [], []

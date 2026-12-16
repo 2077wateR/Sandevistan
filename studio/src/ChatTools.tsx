@@ -13,6 +13,7 @@ import ResearchPlan from './ResearchPlan.tsx'
 import { StudyResult, BacktestResult, CompareResults } from './ChatResults.tsx'
 import type { BacktestTool, MiningIndex, SkillName, TaskReference } from './mining.ts'
 import {
+  portfolioLabel,
   api,
   cardName,
   dataIssue,
@@ -94,7 +95,7 @@ function Strategy({ config, info }: { config: Config; info: Bootstrap }) {
         {source ? datasetLabel(source, info.datasets) : config.dataset} · {config.start} – {config.end}
       </p>
       <p className="fine">
-        {config.mode === 'top_k' ? 'Top ' + config.topK : tr('五分组多空')} ·{' '}
+        {portfolioLabel(config)} ·{' '}
         {tr('每 {0} 天调仓，单边 {1} bp，信号滞后 {2} 天', config.rebalance, config.feeBps, config.lag)}
       </p>
       <pre>{config.code}</pre>

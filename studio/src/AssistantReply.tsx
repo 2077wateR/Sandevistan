@@ -28,6 +28,8 @@ function Preview({
     name: tr('策略'),
     dataset: tr('数据集'),
     topK: tr('持仓数量'),
+    longPct: tr('做多比例（%）'),
+    shortPct: tr('做空比例（%）'),
     rebalance: tr('调仓周期（天）'),
     feeBps: tr('单边费率（bp）'),
     lag: tr('信号滞后'),
@@ -38,7 +40,7 @@ function Preview({
   function value(key: string, raw: unknown) {
     if (key === 'mode') {
       if (raw === 'top_k') return tr('Top K 多头')
-      if (raw === 'long_short') return tr('五分组多空')
+      if (raw === 'long_short') return tr('按比例多空')
     }
     return key === 'name' && local ? templateName(String(raw)) : String(raw)
   }

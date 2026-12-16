@@ -28,7 +28,7 @@ from .devices import (
     ssh_options,
     worker_command,
 )
-from .engine import validate
+from .engine import custom_selection, validate
 from .market import ROOT, STATE, requested_ranges
 from .records import file_lock, remove_records
 from .streaming import Pipeline
@@ -480,6 +480,7 @@ class Scheduler:
             return batch
 
     def _worker(self, job, rank, node, request, guided=None):
+        expected_selection = custom_selection(request["config"])
         with ssh_options(node) as options:
             target = None if "package" in request else node
             stream = request.get("stream")
@@ -516,6 +517,12 @@ class Scheduler:
                             event = json.loads(line)
                             if "error" in event:
                                 raise ValueError(event["error"])
+                            # Check before accepting any result, including partial streamed rows.
+                            if expected_selection is not None:
+                                if event.get("selection") != expected_selection:
+                                    raise ValueError("计算节点未确认多空比例，请更新 Studio 后重试")
+                                expected_selection = None
+                                continue
                             if stream and "package" in request and event == {"packageReady": True}:
                                 guided.package_ready(rank)
                             elif stream and ("window" in event or "batch" in event):

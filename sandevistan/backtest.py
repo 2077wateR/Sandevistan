@@ -34,6 +34,8 @@ class PortfolioConfig:
     fee_rate: float = 0.001
     annual_periods: int = 252
     return_mode: Literal["daily", "rebalance"] = "daily"
+    long_pct: float | None = None
+    short_pct: float | None = None
 
     def __post_init__(self):
         if self.mode not in ("quantiles", "long_short", "top_k"):
@@ -51,6 +53,11 @@ class PortfolioConfig:
             raise ValueError("specify at most one of top_k and top_pct")
         if self.mode != "top_k" and (self.top_k is not None or self.top_pct is not None):
             raise ValueError("top_k and top_pct require mode='top_k'")
+        if self.long_pct is not None or self.short_pct is not None:
+            if self.mode != "long_short":
+                raise ValueError("long_pct and short_pct require mode='long_short'")
+            if _tail_bps(self.long_pct) + _tail_bps(self.short_pct) > 10000:
+                raise ValueError("long_pct and short_pct must sum to at most 1")
         if not _is_real(self.fee_rate) or not math.isfinite(self.fee_rate) or self.fee_rate < 0:
             raise ValueError("fee_rate must be finite and nonnegative")
         if self.return_mode not in ("daily", "rebalance"):
@@ -79,6 +86,15 @@ class BacktestResult:
 
 def _is_real(value):
     return isinstance(value, Real) and not isinstance(value, bool)
+
+
+def _tail_bps(value):
+    # Use exact integer cutoffs even for fractions like 0.29 at a multiple of 100 names.
+    if _is_real(value) and 0 < value < 1:
+        bps = round(float(value) * 10000)
+        if 0 < bps < 10000 and math.isclose(float(value), bps / 10000, rel_tol=1e-12):
+            return bps
+    raise ValueError("provide both long_pct and short_pct as fractions in steps of 0.0001")
 
 
 def _validate_integer(value, name, minimum):
@@ -145,12 +161,15 @@ def _leg_counts(config):
 
 def _rank_parameters(config, width):
     k, pct = 0, 0.0
+    long_bps = short_bps = 0
     if config.mode == "top_k":
         if config.top_k is not None:
             k = min(int(config.top_k), width)
         else:
             pct = 1.0 / config.quantiles if config.top_pct is None else float(config.top_pct)
-    return int(config.quantiles), k, pct
+    elif config.long_pct is not None:
+        long_bps, short_bps = _tail_bps(config.long_pct), _tail_bps(config.short_pct)
+    return int(config.quantiles), k, pct, long_bps, short_bps
 
 
 def _portfolio_workspace_bytes(n, config, *, masked):
@@ -188,13 +207,12 @@ def _wide_masked_tile(
     """Handle arbitrarily wide masked cross-sections in a tiled Triton kernel."""
     combined = config.mode == "long_short"
     legs, out_groups = _leg_counts(config)
-    q, k, pct = rank_parameters
     # These compiler versions can spill registers in the 1024-column masked kernel.
     block = 512 if triton.__version__.startswith(("3.4.", "3.5.", "3.7.")) else 1024
     _cuda._wide_masked_portfolio[(legs, state.shape[0])](
         ranks, counts, fwd_ret, mask, state, gross, turnover,
         state.shape[2], fwd_ret.shape[0], period, first_day, counts.shape[1], out_groups, state.shape[1],
-        q, k, pct, int(config.return_mode == "rebalance"),
+        *rank_parameters, int(config.return_mode == "rebalance"),
         *fwd_ret.stride(), *mask.stride(), COMBINED=combined, BLOCK=block,
         num_warps=8, enable_fp_fusion=False,
     )
@@ -212,9 +230,12 @@ def _portfolio_series(factor, fwd_ret, config, tradable_mask=None):
     combined = config.mode == "long_short"
     masked = tradable_mask is not None
     wide_mask = width > _TRITON_MASK_MAX_WIDTH
+    if masked and combined and width > 1024:
+        # The 4096-name long/short tile specializes both column strides to one.
+        wide_mask |= fwd_ret.stride(1) != 1 or tradable_mask.stride(1) != 1
     # Triton's masked kernel indexes state with the output group stride.
     state_groups = legs if wide_mask else groups
-    if combined:
+    if combined and wide_mask:
         state_groups = 2
     # The extra sorted row carries the last target across stateless tile boundaries.
     halo = 0 if masked or rebalances == 1 else 1
@@ -233,7 +254,7 @@ def _portfolio_series(factor, fwd_ret, config, tradable_mask=None):
             batch_tile = max(1, min(batch_tile, _LOCKED_TILE_ELEMENTS // (state_groups * width)))
     gross = torch.empty((batch, groups, time), dtype=torch.float64, device=factor.device)
     turnover = torch.empty_like(gross)
-    q, k, pct = _rank_parameters(config, width)
+    rank_parameters = _rank_parameters(config, width)
     sparse_returns = int(config.return_mode == "rebalance")
     with torch.cuda.device(factor.device):
         for start in range(0, batch, batch_tile):
@@ -256,21 +277,21 @@ def _portfolio_series(factor, fwd_ret, config, tradable_mask=None):
                 if not masked:
                     _cuda._steady_portfolio[(end_day - first_day, legs, stop - start)](
                         indices, counts, ranks, fwd_ret, gross_block, turnover_block,
-                        width, time, period, first_day, previous, counts.shape[1], groups, q, k, pct,
+                        width, time, period, first_day, previous, counts.shape[1], groups, *rank_parameters,
                         sparse_returns, *fwd_ret.stride(), COMBINED=combined, BLOCK=256,
                         num_warps=4, enable_fp_fusion=False,
                     )
                 elif not wide_mask:
                     _cuda._masked_portfolio[(legs, stop - start)](
                         ranks, counts, fwd_ret, tradable_mask, state, gross_block, turnover_block,
-                        width, time, period, first_day, counts.shape[1], groups, q, k, pct,
+                        width, time, period, first_day, counts.shape[1], groups, *rank_parameters,
                         sparse_returns, *fwd_ret.stride(), *tradable_mask.stride(), COMBINED=combined,
                         num_warps=8, enable_fp_fusion=False,
                     )
                 else:
                     _wide_masked_tile(
                         ranks, counts, fwd_ret, tradable_mask, state, gross_block, turnover_block,
-                        first_day, period, config, (q, k, pct),
+                        first_day, period, config, rank_parameters,
                     )
                 del indices, counts, ranks
             if masked:
@@ -348,6 +369,8 @@ def backtest(
     mode: Literal["quantiles", "long_short", "top_k"] = "quantiles",
     top_k: int | None = None,
     top_pct: float | None = None,
+    long_pct: float | None = None,
+    short_pct: float | None = None,
     rebalance_every: int = 1,
     tradable_mask: np.ndarray | torch.Tensor | None = None,
     fee_rate: float = 0.001,
@@ -361,7 +384,9 @@ def backtest(
     trading mask share `[T, N]`. Ranking breaks ties in column order. Quantile
     mode returns the long-only groups worst to best, then their top-minus-bottom
     portfolio. Other modes return only the selected portfolio. Outputs are
-    float64 tensors with time on the last axis.
+    float64 tensors with time on the last axis. For long_short, supply both
+    long_pct and short_pct as fractions (e.g. 0.1 and 0.15) to override the
+    two extreme quantiles. Each side is still separately equal weighted.
 
     The first rebalance starts from cash. Suspended positions retain their
     previous weights until they can trade. Nonfinite labels contribute zero
@@ -373,6 +398,7 @@ def backtest(
     """
     config = PortfolioConfig(
         quantiles=quantiles, mode=mode, top_k=top_k, top_pct=top_pct,
+        long_pct=long_pct, short_pct=short_pct,
         rebalance_every=rebalance_every, fee_rate=fee_rate, annual_periods=annual_periods,
         return_mode=return_mode,
     )

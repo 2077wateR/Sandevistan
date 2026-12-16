@@ -132,6 +132,8 @@ def functions(*, read_only=False):
                 "summary": {"type": "string"},
                 **strategy,
                 "topK": {"type": "integer"},
+                "longPct": {"type": "number", "description": "Top-ranked share in percent, e.g. 10"},
+                "shortPct": {"type": "number", "description": "Bottom-ranked share in percent, e.g. 15"},
                 "feeBps": {"type": "number"},
                 "rebalance": {"type": "integer"},
                 "lag": {"type": "integer"},

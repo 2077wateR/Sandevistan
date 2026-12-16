@@ -58,11 +58,11 @@ Choose both dates in the calendar or use the keyboard button to type them.
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-dates-dark.png">
   <img src="./assets/studio/en-dates-light.png" alt="Main period, two annual comparisons and a preview of the 36 backtests" width="660" loading="lazy"></picture></p>
 
-For this run, go long the top fifth and short the bottom fifth. Rebalance every five trading days, charge 3 basis points per side and lag the signal by one trading day.
+Select **Long/short by rank** and set each side independently. This example keeps the default top 20% long and bottom 20% short, with equal weights within each side. Rebalance every five trading days, charge 3 basis points per side and lag the signal by one trading day.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-settings-dark.png">
-  <img src="./assets/studio/en-settings-light.png" alt="Simulated daily data, dates, long/short quintiles, rebalance frequency, fees and signal lag" width="660" loading="lazy"></picture></p>
+  <img src="./assets/studio/en-settings-light.png" alt="Simulated daily data, dates, long and short percentages, rebalance frequency, fees and signal lag" width="660" loading="lazy"></picture></p>
 
 </details>
 
@@ -682,6 +682,7 @@ Returns a **MarketData** object exposing data.dates, data.codes, data.close (or 
 | **top_k** | 30 | Fixed holding count in top_k mode (overridden if top_pct is supplied) |
 | **top_pct** | None | Top fraction in (0, 1] for top_k mode (e.g. 0.1 for top 10%) |
 | **quantiles** | 10 | Number of quantile buckets (≥ 2) for quantiles / long_short modes |
+| **long_pct / short_pct** | None / None | In long_short mode, set both fractions to override the outer buckets. For example, 0.10 and 0.15 select the top 10% and bottom 15%. Use positive multiples of 0.0001 with a sum of at most 1 |
 | **rebalance_every** | 1 | Rebalance cadence in bars; suspended assets lock positions cleanly without forced turnover |
 | **fee_rate** | 0.001 | One-way transaction cost rate (0.001 = 10 bps) |
 | **annual_periods** | None | Annualization periods; None inherits data.annual_periods (252 for daily) |
@@ -700,6 +701,7 @@ Returns a **MarketData** object exposing data.dates, data.codes, data.close (or 
 | :--- | :--- | :--- |
 | **mode** | "quantiles" | **quantiles** / **long_short** / **top_k** |
 | **quantiles** | 5 | Number of quantile groups (≥ 2) |
+| **long_pct / short_pct** | None / None | Same fractions as in quick_backtest. Omit both to use the outer quantile groups in long_short mode |
 | **top_k / top_pct** | None / None | Mutually exclusive selectors for top_k mode |
 | **rebalance_every** | 1 | Rebalance interval in bars |
 | **fee_rate** | 0.001 | Transaction cost rate |

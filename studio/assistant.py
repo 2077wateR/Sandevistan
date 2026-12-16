@@ -19,7 +19,7 @@ from .engine import validate
 from .formula import FIELDS, FUNCTIONS, MAX_AXIS, STREAM_LIMIT
 from .jobs import encode, run_path
 from .records import file_lock
-from .templates import TEMPLATES
+from .templates import DEFAULT_SELECTION, TEMPLATES
 
 LOCAL = Path(__file__).parent / ".local"
 MODEL = LOCAL / "bge-small-zh-v1.5"
@@ -262,9 +262,20 @@ def _edits(text, axes):
         match = re.search(pattern, text, re.IGNORECASE)
         if match:
             changes[key] = float(match[1]) if key == "feeBps" else int(match[1])
-    if "topK" in changes:
+    for key, side in (("longPct", r"做多(?:比例|前)|long\s+top"), ("shortPct", r"做空(?:比例|后)|short\s+bottom")):
+        match = re.search(
+            rf"(?:{side})\s*(?:改为|改成|设为|调整为|为|=)?\s*(\d+(?:\.\d+)?)\s*[%％]", text, re.IGNORECASE,
+        )
+        if match:
+            changes[key] = float(match[1])
+    if "longPct" in changes or "shortPct" in changes:
+        changes.pop("topK", None)
+        changes["mode"] = "long_short"
+    elif "topK" in changes:
         changes["mode"] = "top_k"
-    elif re.search(r"改成五分组|切换到多空|使用多空|五分组多空", text):
+    elif re.search(r"改成五分组|五分组多空", text):
+        changes.update(mode="long_short", longPct=20, shortPct=20)
+    elif re.search(r"切换到多空|使用多空|按比例多空", text):
         changes["mode"] = "long_short"
     dates = re.search(r"(\d{4}-\d\d-\d\d)\s*(?:至|到|~|—)\s*(\d{4}-\d\d-\d\d)", text)
     if dates:
@@ -589,6 +600,8 @@ def respond(body):
     cfg = body.get("config")
     if not isinstance(cfg, dict):
         raise TypeError("缺少策略上下文")
+    # Old strategies must expose both editable cutoffs to all proposal paths.
+    cfg = DEFAULT_SELECTION | cfg
     started = monotonic()
     interactive = body.get("harness") is True
     external = body.get("useModel") is True

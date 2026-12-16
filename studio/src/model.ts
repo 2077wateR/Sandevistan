@@ -9,11 +9,32 @@ export type Config = Omit<Template, 'description'> &
     dataset: string
     extraRanges?: DateWindow[]
     mode: 'top_k' | 'long_short'
+    longPct?: number
+    shortPct?: number
     lag: 0 | 1
     topK: number
     feeBps: number
     rebalance: number
   }
+// Strategies and reports saved before configurable cutoffs used the outer fifths.
+export const defaultTailPct = 20
+type Selection = Pick<Config, 'longPct' | 'shortPct'>
+export function portfolioLabel(cfg: Selection & Pick<Config, 'mode' | 'topK'>) {
+  return cfg.mode === 'top_k'
+    ? 'Top ' + cfg.topK
+    : tr('做多前 {0}% · 做空后 {1}%', cfg.longPct ?? defaultTailPct, cfg.shortPct ?? defaultTailPct)
+}
+export function selectionIssue({ longPct = defaultTailPct, shortPct = defaultTailPct }: Selection) {
+  if (
+    [longPct, shortPct].some(
+      (n) => !Number.isFinite(n) || n < 0.01 || n > 99.99 || Number(n.toFixed(2)) !== n,
+    )
+  )
+    return serviceText('做多和做空比例均须在 0.01% 至 99.99% 之间，最多两位小数')
+  return Math.round(longPct * 100) + Math.round(shortPct * 100) > 10000
+    ? serviceText('做多和做空比例之和不能超过 100%')
+    : ''
+}
 export type Dataset = {
   id: string
   name: string
@@ -452,6 +473,9 @@ export function isStale(cfg: Config, run: RunView) {
   const settings = ['code', 'dataset', 'start', 'end', 'mode', 'topK', 'rebalance', 'feeBps', 'lag'] as const
   return (
     settings.some((key) => cfg[key] !== config[key]) ||
+    (cfg.mode === 'long_short' &&
+      ((cfg.longPct ?? defaultTailPct) !== (config.longPct ?? defaultTailPct) ||
+        (cfg.shortPct ?? defaultTailPct) !== (config.shortPct ?? defaultTailPct))) ||
     (cfg.extraRanges?.length ?? 0) !== (config.extraRanges?.length ?? 0) ||
     cfg.extraRanges?.some((r, i) => {
       const saved = config.extraRanges?.[i]
@@ -661,8 +685,24 @@ export function readStrategy(text: string): Config {
     throw Error(tr('请选择从策略库导出的 JSON 策略文件'))
   }
   // Import only editable strategy values. Never trust device or report references from a file.
-  const { name, code, axes, dataset, start, end, extraRanges, topK, mode, feeBps, rebalance, lag } =
-    doc.config
+  const {
+    name,
+    code,
+    axes,
+    dataset,
+    start,
+    end,
+    extraRanges,
+    topK,
+    mode,
+    longPct,
+    shortPct,
+    feeBps,
+    rebalance,
+    lag,
+  } = doc.config
+  const issue = selectionIssue({ longPct, shortPct })
+  if (issue) throw Error(issue)
   if (!Array.isArray(axes) || axes.some((a) => !a || !Array.isArray(a.values)))
     throw Error(tr('参数网格格式无效'))
   if (
@@ -684,6 +724,8 @@ export function readStrategy(text: string): Config {
       : {}),
     topK,
     mode,
+    ...(longPct !== undefined ? { longPct } : {}),
+    ...(shortPct !== undefined ? { shortPct } : {}),
     feeBps,
     rebalance,
     lag,

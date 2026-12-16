@@ -29,6 +29,7 @@ import {
   ChartNoAxesColumn,
 } from 'lucide-react'
 import {
+  portfolioLabel,
   type Row,
   type Brief,
   type RunView as Run,
@@ -466,7 +467,7 @@ function GridTable({
               )}
             </p>
             <p className="subtle">
-              {run.config.mode === 'long_short' ? tr('五分组多空') : 'Top ' + run.config.topK}{' '}
+              {portfolioLabel(run.config)}{' '}
               {tr(
                 '· 每 {0} 日调仓 · 单边 {1} bp · 滞后 {2} 日',
                 run.config.rebalance,

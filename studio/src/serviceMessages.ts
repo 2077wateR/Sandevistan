@@ -292,10 +292,25 @@ export const serviceMessages = {
     '먼저 유효한 데이터 세트를 선택하세요.',
     '有効なデータセットを先に選択してください。',
   ],
-  '仅支持 Top K 或五分组多空组合': [
-    'Choose long top K or long/short quintiles.',
-    '상위 K개 매수 또는 5분위 롱숏을 선택하세요.',
-    '上位 K 銘柄ロングまたは五分位ロング・ショートを指定してください。',
+  '仅支持 Top K 多头或按比例多空': [
+    'Choose long top K or long/short by rank.',
+    '상위 K개 매수 또는 순위 비율 롱숏을 선택하세요.',
+    '上位 K 銘柄ロングまたは順位比率でロング・ショートを選択してください。',
+  ],
+  '做多和做空比例均须在 0.01% 至 99.99% 之间，最多两位小数': [
+    'Enter 0.01% to 99.99% for each side with up to two decimal places.',
+    '각 비율은 0.01%~99.99% 범위에서 소수점 둘째 자리까지 입력하세요.',
+    '各比率は 0.01% から 99.99% まで、小数点以下 2 桁以内で入力してください。',
+  ],
+  '做多和做空比例之和不能超过 100%': [
+    'Long and short shares cannot exceed 100% in total.',
+    '매수와 매도 비율의 합계는 100%를 초과할 수 없습니다.',
+    'ロングとショートの比率の合計は 100% 以下にしてください。',
+  ],
+  '计算节点未确认多空比例，请更新 Studio 后重试': [
+    'The worker did not confirm the long/short percentages. Update Studio and retry.',
+    '계산 노드가 롱숏 비율을 확인하지 않았습니다. Studio를 업데이트한 후 다시 시도하세요.',
+    '計算ノードがロングとショートの比率を確認できませんでした。Studio を更新して再試行してください。',
   ],
   持仓数: ['Holdings', '보유 종목 수', '保有銘柄数'],
   调仓周期: ['Rebalance interval', '리밸런싱 주기', 'リバランス間隔'],

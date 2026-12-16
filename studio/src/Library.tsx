@@ -31,6 +31,7 @@ import {
   FileUp,
 } from 'lucide-react'
 import {
+  portfolioLabel,
   type Saved,
   type Bootstrap,
   type Summary,
@@ -174,7 +175,7 @@ export function Library({
             <p className="row subtle">
               {tr('{0} 组参数 ·', countGrid(s.config.axes))}{' '}
               {s.config.extraRanges?.length ? tr('{0} 个时段 · ', s.config.extraRanges.length + 1) : ''}
-              {s.config.mode === 'top_k' ? 'Top ' + s.config.topK : tr('五分组多空')}
+              {portfolioLabel(s.config)}
               <span className="end">{when(s.updated)}</span>
             </p>
             <div className="row strategy-actions">

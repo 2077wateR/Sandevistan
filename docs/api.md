@@ -48,6 +48,16 @@ Pass one `RemoteGPU` or a nonempty sequence to `remote_gpu`. The controller comp
 
 Use `RemoteGPU(..., cache=True)` only on trusted Linux, WSL or native Windows targets that may retain inputs and kernels. Use `scheduling="auto"` for cost-based selection before SSH. The first local entry in `worker_stats` records the scheduling decision. Each participating remote entry includes transfer and reuse statistics.
 
+### 多空选股比例 · Long and short selection
+
+在 `backtest`、`quick_backtest` 或 `PortfolioConfig` 中设置 `mode="long_short", long_pct=0.10, short_pct=0.15`，即可做多前 10%、做空后 15%。Python 接口要求同时传入两个正数，步长为 0.0001，合计不超过 1。省略两者时仍按 `quantiles` 取最高和最低两组。Studio 填写百分数 10 和 15，默认各 20%。
+
+Pass `mode="long_short", long_pct=0.10, short_pct=0.15` to `backtest`, `quick_backtest` or `PortfolioConfig` to go long the top 10% and short the bottom 15%. Supply both as positive multiples of 0.0001 that sum to at most 1, or omit both to use the outer quantile groups. Studio accepts 10 and 15 for this example and defaults to 20 on each side.
+
+每次调仓按有限因子值且可交易的标的数计算。多头数量向下取整，有候选时至少取一只。空头数量向上取整且不超过剩余数量。两侧独立等权，停牌仓位继续锁定。仅一只候选时只选入多头。
+
+At each rebalance, count tradable names with finite scores. Round the long count down, selecting at least one when available. Round the short count up and cap it at the remaining count. Each side is equally weighted after reserving its locked positions. A single eligible name goes to the long side only.
+
 ### 时间与收益口径 · Timing and returns
 
 - `load` 和 `load_aligned_panels` 默认按行过滤日期。`date_partitioned=True` 只适用于保证分区正确的按日文件。`cn_a` 日内分箱采用上海时间，包含 09:25–11:30、13:00–15:00。 / Date filters use row timestamps. Only enable filename pruning for guaranteed daily partitions. Intraday A-share sessions use Shanghai time and include both endpoints.

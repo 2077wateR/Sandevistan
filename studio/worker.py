@@ -3,7 +3,7 @@
 import json
 import sys
 
-from .engine import evaluate
+from .engine import custom_selection, evaluate
 
 
 def send(**data):
@@ -48,6 +48,9 @@ def main(*, pull=None, line=None):
         else:
             request = json.loads(sys.stdin.buffer.readline()) if pull else json.load(sys.stdin.buffer)
         ordinal, demo_ordinal = resolve_devices(request)
+        selection = custom_selection(request["config"])
+        if selection is not None:
+            send(selection=selection)
         streaming = request.get("stream") is True
         if streaming and pull is None and line is not None:
             from .guided_worker import pull

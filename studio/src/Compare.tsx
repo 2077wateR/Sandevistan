@@ -13,6 +13,7 @@ import { Alert } from './prism/shared/arc/free/alert/alert'
 import { Columns3, Download } from 'lucide-react'
 import { Modal } from './ui.tsx'
 import {
+  portfolioLabel,
   cardName,
   colorOf,
   csvText,
@@ -37,7 +38,7 @@ export function Compare({ items, close }: { items: Summary[]; close: () => void 
     ],
     [tr('网格组合数'), (r) => r.count],
     [tr('选中参数'), (r) => paramsText(r.params)],
-    [tr('组合构建'), (r) => (r.config.mode === 'top_k' ? 'Top ' + r.config.topK : tr('五分组多空'))],
+    [tr('组合构建'), (r) => portfolioLabel(r.config)],
     [tr('调仓周期'), (r) => tr('{0} 日', r.config.rebalance)],
     [tr('单边费率'), (r) => r.config.feeBps + ' bp'],
     [tr('成交假设'), (r) => (r.config.lag ? tr('次日收盘') : tr('当日收盘'))],

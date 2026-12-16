@@ -19,7 +19,20 @@ def _inverse_ranks(indices, counts, ranks, width: tl.int64, BLOCK: tl.constexpr)
 
 
 @triton.jit
-def _rank_range(count, group, quantiles, top_k, pct):
+def _rank_ranges(count, group, rules, COMBINED: tl.constexpr):
+    quantiles, top_k, pct, long_bps, short_bps = rules
+    if COMBINED:
+        # Match the original quantile boundaries: floor the upper tail, ceil
+        # the lower one. A singleton goes to the long side, never to both.
+        if long_bps > 0:
+            n = count.to(tl.int64)
+            longs = (n * long_bps // 10000).to(tl.int32)
+            shorts = ((n * short_bps + 9999) // 10000).to(tl.int32)
+        else:
+            longs = count // quantiles
+            shorts = (count + quantiles - 1) // quantiles
+        cut = tl.maximum(0, count - tl.maximum(1, longs))
+        return cut, count, tl.minimum(cut, shorts)
     if top_k != 0:
         start, stop = 0, tl.minimum(top_k, count)
     elif pct > 0.0:
@@ -34,24 +47,18 @@ def _rank_range(count, group, quantiles, top_k, pct):
     else:
         start = 0
         stop = count * (group == quantiles - 1).to(tl.int32)
-    return start, stop
+    return start, stop, 0
 
 
 @triton.jit
 def _steady_leg(
-    indices, counts, ranks, returns, width, row, day, group, quantiles, top_k, pct,
+    indices, ranks, returns, width, row, day, start, stop, previous_start, previous_stop,
     previous, rebalance, r_stride_t, r_stride_n, BLOCK: tl.constexpr,
 ):
-    count = tl.load(counts + row)
-    start, stop = _rank_range(count, group, quantiles, top_k, pct)
     inverse = libdevice.rcp_rn(tl.maximum(stop - start, 1).to(tl.float64))
     lanes = tl.arange(0, BLOCK)
     gross = tl.zeros((BLOCK,), tl.float64)
     overlap = tl.zeros((BLOCK,), tl.int32)
-    previous_start, previous_stop = 0, 0
-    if rebalance & previous:
-        previous_count = tl.load(counts + row - 1)
-        previous_start, previous_stop = _rank_range(previous_count, group, quantiles, top_k, pct)
     for first in range(start, stop, BLOCK):
         ordinal = first + lanes
         selected = ordinal < stop
@@ -76,7 +83,7 @@ def _steady_leg(
 @triton.jit(
     do_not_specialize=(
         "width", "time", "period", "first_day", "has_halo", "rank_rows", "out_groups",
-        "quantiles", "top_k", "pct", "sparse_returns", "r_stride_t", "r_stride_n",
+        "quantiles", "top_k", "pct", "long_bps", "short_bps", "sparse_returns", "r_stride_t", "r_stride_n",
     ),
     do_not_specialize_on_alignment=("indices", "counts", "ranks", "returns", "gross", "turnover"),
 )
@@ -84,9 +91,10 @@ def _steady_portfolio(
     indices, counts, ranks, returns, gross, turnover,
     width: tl.int64, time: tl.int64, period: tl.int64, first_day: tl.int64, has_halo: tl.int32,
     rank_rows: tl.int64, out_groups: tl.int64, quantiles: tl.int32, top_k: tl.int32, pct: tl.float64,
-    sparse_returns: tl.int32, r_stride_t: tl.int64, r_stride_n: tl.int64,
+    long_bps: tl.int32, short_bps: tl.int32, sparse_returns: tl.int32, r_stride_t: tl.int64, r_stride_n: tl.int64,
     COMBINED: tl.constexpr, BLOCK: tl.constexpr,
 ):
+    rules = (quantiles, top_k, pct, long_bps, short_bps)
     local_day = tl.program_id(0).to(tl.int64)
     group = tl.program_id(1)
     batch = tl.program_id(2).to(tl.int64)
@@ -96,16 +104,18 @@ def _steady_portfolio(
     if (sparse_returns == 0) | rebalance:
         row = batch * rank_rows + has_halo + local_day // period
         previous = day >= period
-        if COMBINED:
-            group = quantiles - 1
+        start, stop, short_stop = _rank_ranges(tl.load(counts + row), group, rules, COMBINED)
+        prev_start, prev_stop, prev_short_stop = 0, 0, 0
+        if rebalance & previous:
+            prev_start, prev_stop, prev_short_stop = _rank_ranges(tl.load(counts + row - 1), group, rules, COMBINED)
         result, traded = _steady_leg(
-            indices, counts, ranks, returns, width, row, day, group, quantiles,
-            top_k, pct, previous, rebalance, r_stride_t, r_stride_n, BLOCK,
+            indices, ranks, returns, width, row, day, start, stop, prev_start, prev_stop,
+            previous, rebalance, r_stride_t, r_stride_n, BLOCK,
         )
         if COMBINED:
             bottom, bottom_traded = _steady_leg(
-                indices, counts, ranks, returns, width, row, day, 0, quantiles,
-                top_k, pct, previous, rebalance, r_stride_t, r_stride_n, BLOCK,
+                indices, ranks, returns, width, row, day, 0, short_stop, 0, prev_short_stop,
+                previous, rebalance, r_stride_t, r_stride_n, BLOCK,
             )
             result -= bottom
             traded += bottom_traded
@@ -115,8 +125,7 @@ def _steady_portfolio(
 
 
 @triton.jit
-def _mask_rebalance(weight, tradable, ranks, count, group, quantiles, top_k, pct):
-    lo, hi = _rank_range(count, group, quantiles, top_k, pct)
+def _mask_rebalance(weight, tradable, ranks, lo, hi):
     selected = (ranks >= lo) & (ranks < hi)
     locked = tl.where(tradable, 0.0, weight)
     available = tl.maximum(0.0, 1.0 - tl.sum(locked, 0))
@@ -128,18 +137,17 @@ def _mask_rebalance(weight, tradable, ranks, count, group, quantiles, top_k, pct
 @triton.jit
 def _masked_tile(
     ranks, counts, returns, mask, state, gross, turnover, width, time, period,
-    first_day, rank_rows, out_groups, quantiles, top_k, pct, sparse_returns, r_stride_t,
+    first_day, rank_rows, out_groups, rules, sparse_returns, r_stride_t,
     r_stride_n, m_stride_t, m_stride_n, group, batch, COMBINED: tl.constexpr, BLOCK: tl.constexpr,
 ):
     asset = tl.arange(0, BLOCK).to(tl.int64)
     valid = asset < width
     # Each group owns its previous weights for the entire time tile.
-    state_group = batch * (2 if COMBINED else out_groups) + group
+    state_group = batch * out_groups + group
     state_ptr = state + state_group * width + asset
-    top = tl.load(state_ptr, valid, other=0.0)
-    if COMBINED:
-        bottom = tl.load(state_ptr + width, valid, other=0.0)
-        group = quantiles - 1
+    # Disjoint legs allow one signed weight per asset while keeping
+    # locked capital and turnover reductions independent on either side.
+    weight = tl.load(state_ptr, valid, other=0.0)
     out = (batch * out_groups + (0 if COMBINED else group)) * time
     for step in range(rank_rows):
         day = first_day + step * period
@@ -147,13 +155,14 @@ def _masked_tile(
         tradable = tl.load(mask + day * m_stride_t + asset * m_stride_n, valid, other=True)
         ordinal = tl.load(ranks + row * width + asset, valid, other=-1)
         count = tl.load(counts + row)
-        top, traded = _mask_rebalance(top, tradable, ordinal, count, group, quantiles, top_k, pct)
+        lo, hi, short_stop = _rank_ranges(count, group, rules, COMBINED)
         if COMBINED:
-            bottom, bottom_traded = _mask_rebalance(bottom, tradable, ordinal, count, 0, quantiles, top_k, pct)
+            top, traded = _mask_rebalance(tl.maximum(weight, 0.0), tradable, ordinal, lo, hi)
+            bottom, bottom_traded = _mask_rebalance(tl.maximum(-weight, 0.0), tradable, ordinal, 0, short_stop)
             weight = top - bottom
             traded += bottom_traded
         else:
-            weight = top
+            weight, traded = _mask_rebalance(weight, tradable, ordinal, lo, hi)
         stop = tl.minimum(day + period, time)
         for current in range(day, stop):
             result = tl.full((), 0.0, tl.float64)
@@ -162,51 +171,54 @@ def _masked_tile(
                 result = tl.sum(weight * tl.where(tl.abs(value) < float("inf"), value, 0.0), 0)
             tl.store(gross + out + current, result)
             tl.store(turnover + out + current, tl.where(current == day, traded, 0.0))
-    tl.store(state_ptr, top, valid)
-    if COMBINED:
-        tl.store(state_ptr + width, bottom, valid)
+    tl.store(state_ptr, weight, valid)
 
 
 @triton.jit(
     do_not_specialize=(
         "width", "time", "period", "first_day", "rank_rows", "out_groups", "quantiles",
-        "top_k", "pct", "sparse_returns", "r_stride_t", "r_stride_n", "m_stride_t", "m_stride_n",
+        "top_k", "pct", "long_bps", "short_bps", "sparse_returns", "r_stride_t", "r_stride_n", "m_stride_t", "m_stride_n",
     ),
     do_not_specialize_on_alignment=("ranks", "counts", "returns", "mask", "state", "gross", "turnover"),
 )
 def _masked_portfolio(
     ranks, counts, returns, mask, state, gross, turnover,
     width: tl.int64, time: tl.int64, period: tl.int64, first_day: tl.int64, rank_rows: tl.int64,
-    out_groups: tl.int64, quantiles: tl.int32, top_k: tl.int32, pct: tl.float64, sparse_returns: tl.int32,
+    out_groups: tl.int64, quantiles: tl.int32, top_k: tl.int32, pct: tl.float64,
+    long_bps: tl.int32, short_bps: tl.int32, sparse_returns: tl.int32,
     r_stride_t: tl.int64, r_stride_n: tl.int64, m_stride_t: tl.int64, m_stride_n: tl.int64,
     COMBINED: tl.constexpr,
 ):
+    rules = (quantiles, top_k, pct, long_bps, short_bps)
     group = tl.program_id(0)
     batch = tl.program_id(1).to(tl.int64)
     if width <= 128:
         _masked_tile(
             ranks, counts, returns, mask, state, gross, turnover, width, time, period,
-            first_day, rank_rows, out_groups, quantiles, top_k, pct, sparse_returns, r_stride_t,
+            first_day, rank_rows, out_groups, rules, sparse_returns, r_stride_t,
             r_stride_n, m_stride_t, m_stride_n, group, batch, COMBINED, 128,
         )
     elif width <= 1024:
         _masked_tile(
             ranks, counts, returns, mask, state, gross, turnover, width, time, period,
-            first_day, rank_rows, out_groups, quantiles, top_k, pct, sparse_returns, r_stride_t,
+            first_day, rank_rows, out_groups, rules, sparse_returns, r_stride_t,
             r_stride_n, m_stride_t, m_stride_n, group, batch, COMBINED, 1024,
         )
     else:
+        # The host routes strided long/short panels through the wide kernel.
+        # Unit column strides keep the 4096-name reduction register-resident.
         _masked_tile(
             ranks, counts, returns, mask, state, gross, turnover, width, time, period,
-            first_day, rank_rows, out_groups, quantiles, top_k, pct, sparse_returns, r_stride_t,
-            r_stride_n, m_stride_t, m_stride_n, group, batch, COMBINED, 4096,
+            first_day, rank_rows, out_groups, rules, sparse_returns, r_stride_t,
+            1 if COMBINED else r_stride_n, m_stride_t, 1 if COMBINED else m_stride_n,
+            group, batch, COMBINED, 4096,
         )
 
 
 @triton.jit(
     do_not_specialize=(
         "width", "time", "period", "first_day", "rank_rows", "out_groups", "state_groups",
-        "quantiles", "top_k", "pct", "sparse_returns", "r_stride_t", "r_stride_n", "m_stride_t", "m_stride_n",
+        "quantiles", "top_k", "pct", "long_bps", "short_bps", "sparse_returns", "r_stride_t", "r_stride_n", "m_stride_t", "m_stride_n",
     ),
     do_not_specialize_on_alignment=("ranks", "counts", "returns", "mask", "state", "gross", "turnover"),
 )
@@ -214,24 +226,23 @@ def _wide_masked_portfolio(
     ranks, counts, returns, mask, state, gross, turnover,
     width: tl.int64, time: tl.int64, period: tl.int64, first_day: tl.int64, rank_rows: tl.int64,
     out_groups: tl.int64, state_groups: tl.int64, quantiles: tl.int32, top_k: tl.int32, pct: tl.float64,
-    sparse_returns: tl.int32, r_stride_t: tl.int64, r_stride_n: tl.int64, m_stride_t: tl.int64, m_stride_n: tl.int64,
+    long_bps: tl.int32, short_bps: tl.int32, sparse_returns: tl.int32,
+    r_stride_t: tl.int64, r_stride_n: tl.int64, m_stride_t: tl.int64, m_stride_n: tl.int64,
     COMBINED: tl.constexpr, BLOCK: tl.constexpr,
 ):
+    rules = (quantiles, top_k, pct, long_bps, short_bps)
     group = tl.program_id(0)
     batch = tl.program_id(1).to(tl.int64)
     lanes = tl.arange(0, BLOCK).to(tl.int64)
     state_group = batch * state_groups + group
     state_ptr = state + state_group * width
-    if COMBINED:
-        group = quantiles - 1
     out = (batch * out_groups + (0 if COMBINED else group)) * time
 
     for step in range(rank_rows):
         day = first_day + step * period
         row = batch * rank_rows + step
         count = tl.load(counts + row)
-        lo_top, hi_top = _rank_range(count, group, quantiles, top_k, pct)
-        lo_bot, hi_bot = _rank_range(count, 0, quantiles, top_k, pct)
+        lo_top, hi_top, hi_bot = _rank_ranges(count, group, rules, COMBINED)
 
         locked_top = tl.zeros((BLOCK,), tl.float64)
         locked_bot = tl.zeros((BLOCK,), tl.float64)
@@ -250,7 +261,7 @@ def _wide_masked_portfolio(
         new_w_bot = tl.full((), 0.0, tl.float64)
         if COMBINED:
             avail_bot = tl.maximum(0.0, 1.0 - tl.sum(locked_bot, 0))
-            new_w_bot = libdevice.div_rn(avail_bot, tl.maximum(hi_bot - lo_bot, 1).to(tl.float64))
+            new_w_bot = libdevice.div_rn(avail_bot, tl.maximum(hi_bot, 1).to(tl.float64))
 
         traded_acc = tl.zeros((BLOCK,), tl.float64)
         gross_day_acc = tl.zeros((BLOCK,), tl.float64)
@@ -267,7 +278,7 @@ def _wide_masked_portfolio(
             weight = upd_top
             if COMBINED:
                 old_bot = tl.load(state_ptr + width + asset, valid, other=0.0)
-                sel_bot = (ordinal >= lo_bot) & (ordinal < hi_bot)
+                sel_bot = (ordinal >= 0) & (ordinal < hi_bot)
                 upd_bot = tl.where(sel_bot, new_w_bot, tl.where(tradable, 0.0, old_bot))
                 tl.store(state_ptr + width + asset, upd_bot, valid)
                 traded_acc += tl.abs(upd_bot - old_bot)

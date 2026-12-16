@@ -30,6 +30,8 @@ import {
   api,
   countGrid,
   datasetSelection,
+  defaultTailPct,
+  selectionIssue,
   parseValues,
   message,
   rangeValues,
@@ -371,10 +373,14 @@ export function Settings({
     }
     const issue = rangeIssue(state, source)
     if (issue) return warn(issue)
+    if (!datesOnly && state.mode === 'long_short') {
+      const problem = selectionIssue(state)
+      if (problem) return warn(problem)
+    }
     apply(state)
   }
   const numberField = (
-    k: 'topK' | 'rebalance' | 'feeBps',
+    k: 'topK' | 'rebalance' | 'feeBps' | 'longPct' | 'shortPct',
     name: string,
     min: number,
     max: number,
@@ -387,7 +393,7 @@ export function Settings({
         min={min}
         max={max}
         step={step}
-        value={state[k]}
+        value={state[k] ?? defaultTailPct}
         onValueChange={(v) => update({ [k]: v })}
         validateDraft={(text) => {
           const n = Number(text)
@@ -509,24 +515,38 @@ export function Settings({
           )}
           {!datesOnly && (
             <>
-              <div className="fields">
+              <div className={state.mode === 'long_short' ? 'fields ratio-fields' : 'fields'}>
                 <SelectField
                   label={tr('组合构建')}
                   value={state.mode}
                   options={[
-                    { value: 'long_short', label: tr('五分组多空') },
+                    { value: 'long_short', label: tr('按比例多空') },
                     { value: 'top_k', label: tr('Top K 多头') },
                   ]}
-                  onValueChange={(value) => update({ mode: value as Config['mode'] })}
+                  onValueChange={(value) => {
+                    const mode = value as Config['mode']
+                    if (mode === 'top_k' && selectionIssue(state)) {
+                      update({ mode, longPct: config.longPct, shortPct: config.shortPct })
+                    } else update({ mode })
+                  }}
                 />
                 {state.mode === 'top_k' ? (
                   numberField('topK', tr('持仓数量'), 1, source?.count ?? 10000)
                 ) : (
-                  <label className="field">
-                    {tr('持仓规则')}
-                    <Input value={tr('最高 20% − 最低 20%')} readOnly />
-                  </label>
+                  <>
+                    {numberField('longPct', tr('做多比例（%）'), 0.01, 99.99, 0.01)}
+                    {numberField('shortPct', tr('做空比例（%）'), 0.01, 99.99, 0.01)}
+                    <p className="subtle">
+                      {tr(
+                        '按因子排名做多前 {0}%、做空后 {1}%。两侧各自等权，选股比例之和不能超过 100%。',
+                        state.longPct ?? defaultTailPct,
+                        state.shortPct ?? defaultTailPct,
+                      )}
+                    </p>
+                  </>
                 )}
+              </div>
+              <div className="fields">
                 {numberField('rebalance', tr('调仓周期（交易日）'), 1, 252)}
                 {numberField('feeBps', tr('单边费率（bp）'), 0, 500, 0.01)}
                 <SelectField

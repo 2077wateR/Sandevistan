@@ -12,7 +12,7 @@ from . import ops_triton
 from ._launch import launch_warps, online_width
 from ._remote_kernels import _ic_summary, _rank, _shift, _targets
 from ._remote_program import BATCH, Program
-from .backtest import _rank_parameters
+from .backtest import _TRITON_MASK_MAX_WIDTH, _rank_parameters
 from .codegen import _get_kernel
 from .epilogue import IDENTITY_EPILOGUE
 from .partition import FusedStage, ParamSlot, RollingMeanStdStage
@@ -125,7 +125,6 @@ def _portfolio(program, factor, returns, mask, shape, start, config):
     period = min(days, int(config.rebalance_every))
     rows = triton.cdiv(days, period)
     combined = config.mode == "long_short"
-    q, k, pct = _rank_parameters(config, n)
     block, warps = _rank_width(n)
     ranks = program.array(rows * n, np.int32)
     counts = program.array(rows, np.int32)
@@ -135,16 +134,16 @@ def _portfolio(program, factor, returns, mask, shape, start, config):
                 TOP=config.mode == "top_k", warps=warps)
     gross, traded = program.array(days, np.float64), program.array(days, np.float64)
     labels = replace(returns, offset=start * n * returns.dtype.itemsize)
-    params = (q, k, pct, int(config.return_mode == "rebalance"), n, 1)
+    params = (*_rank_parameters(config, n), int(config.return_mode == "rebalance"), n, 1)
     if mask is None:
         program.add(bt._steady_portfolio, (days, 1, _batch), indices, counts, ranks, labels, gross, traded,
                     n, days, period, 0, 0, rows, 1, *params, COMBINED=combined, BLOCK=256)
     else:
-        groups = 2 if combined else 1
+        groups = 2 if combined and n > _TRITON_MASK_MAX_WIDTH else 1
         state = program.array(groups * n, np.float64, clear=True)
         args = (ranks, counts, labels, replace(mask, offset=start * n * mask.dtype.itemsize),
                 state, gross, traded, n, days, period, 0, rows, 1)
-        if n <= 4096:
+        if n <= _TRITON_MASK_MAX_WIDTH:
             program.add(bt._masked_portfolio, (1, _batch), *args, *params, n, 1, COMBINED=combined, warps=8)
         else:
             program.add(bt._wide_masked_portfolio, (1, _batch), *args, groups, *params, n, 1,

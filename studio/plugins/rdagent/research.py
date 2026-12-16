@@ -12,7 +12,7 @@ from ...formula import FUNCTIONS
 from ...jobs import check_result
 
 OBJECTIVES = ("rank_ic_mean", "ic_mean", "rank_icir", "sharpe")
-PORTFOLIO = ("mode", "topK", "rebalance", "feeBps")
+PORTFOLIO = ("mode", "topK", "longPct", "shortPct", "rebalance", "feeBps")
 METRICS = (
     "rank_ic_mean",
     "ic_mean",
@@ -122,7 +122,7 @@ def plan(payload):
     details = preview(payload)
     if limit is not None:
         details["maxDrawdown"] = limit
-    settings = {k: payload.get(k) for k in ("dataset", "start", "end", *PORTFOLIO)}
+    settings = {k: payload[k] for k in ("dataset", "start", "end", *PORTFOLIO) if k in payload}
     settings["lag"] = 1
     validate({**settings, "name": "RD-Agent", "axes": [], "code": "close"})
     if settings["mode"] == "top_k" and settings["topK"] > details["count"]:
@@ -179,7 +179,7 @@ def messages(spec, number, previous, leaders):
         "fields": spec["fields"],
         "warmup": spec["warmup"],
         "functions": {name: signature for name, (signature, _) in FUNCTIONS.items()},
-        "portfolio": {key: spec["settings"][key] for key in (*PORTFOLIO, "lag")},
+        "portfolio": {key: spec["settings"][key] for key in (*PORTFOLIO, "lag") if key in spec["settings"]},
         "previous": previous,
         "leaders": leaders,
     }

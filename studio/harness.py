@@ -213,7 +213,8 @@ def _draft_context(draft):
     base = draft.get("baseline", {"code": "close", "axes": []})
     if not isinstance(base, dict) or set(base) != {"code", "axes"}:
         raise ValueError("请检查参考策略的公式与参数")
-    cfg = {k: draft["settings"].get(k) for k in PORTFOLIO_KEYS} | {"name": "RD-Agent", "lag": 1, **base}
+    cfg = {k: draft["settings"][k] for k in PORTFOLIO_KEYS if k in draft["settings"]}
+    cfg.update(name="RD-Agent", lag=1, **base)
     validate(cfg)
     return cfg
 
@@ -251,7 +252,7 @@ def _research_plan(text, cfg, prior, baseline):
             goal = prior["goal"] + "\n" + text
     draft = {
         "goal": goal,
-        "settings": {k: cfg[k] for k in PORTFOLIO_KEYS} | {"lag": 1},
+        "settings": {k: cfg[k] for k in PORTFOLIO_KEYS if k in cfg} | {"lag": 1},
         "objective": objective,
         "rounds": rounds,
         "batch": batch,

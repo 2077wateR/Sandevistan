@@ -167,6 +167,8 @@ def quick_backtest(
     mode: Literal["top_k", "quantiles", "long_short"] = "top_k",
     top_k: int = 30,
     top_pct: float | None = None,
+    long_pct: float | None = None,
+    short_pct: float | None = None,
     quantiles: int = 10,
     rebalance_every: int = 1,
     return_mode: Literal["daily", "rebalance"] = "daily",
@@ -186,7 +188,8 @@ def quick_backtest(
     those labels. Multi-bar labels require return_mode="rebalance" and a
     matching rebalance_every. Date slices intersect the trading window, and
     integer slices are relative to that window. In top-k mode, ``top_pct``
-    replaces the fixed count when supplied.
+    replaces the fixed count when supplied. In long-short mode, pass both
+    ``long_pct`` and ``short_pct`` to specify the top and bottom fractions.
     """
     if end_mode not in ("settled", "signal"):
         raise ValueError("end_mode must be 'settled' or 'signal'")
@@ -223,6 +226,7 @@ def quick_backtest(
         scores[window], returns, return_mode=return_mode, mode=mode, quantiles=quantiles,
         top_k=top_k if mode == "top_k" and top_pct is None else None,
         top_pct=top_pct if mode == "top_k" else None,
+        long_pct=long_pct, short_pct=short_pct,
         rebalance_every=rebalance_every, tradable_mask=data.tradable_mask[window], fee_rate=fee_rate,
         annual_periods=data.annual_periods if annual_periods is None else annual_periods, slices=selected,
     )

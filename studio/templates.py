@@ -85,6 +85,9 @@ score = cs_rank(delay(momentum, skip))""",
 ]
 
 
+DEFAULT_SELECTION = {"longPct": 20, "shortPct": 20}
+
+
 def default_config(dataset="daily"):
     return {k: v for k, v in TEMPLATES[0].items() if k != "description"} | {
         "dataset": dataset,
@@ -92,6 +95,7 @@ def default_config(dataset="daily"):
         "end": "2025-12-31",
         "topK": 50,
         "mode": "long_short",
+        **DEFAULT_SELECTION,
         "feeBps": 3,
         "rebalance": 5,
         "lag": 1,
