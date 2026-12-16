@@ -1,242 +1,560 @@
-<div align="center">
+<div align="left">
+  <h1><img src="./assets/studio-mark.svg" width="32" height="36" align="absmiddle" alt=""> Sandevistan</h1>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./assets/hero-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="./assets/hero-light.svg">
-  <img alt="SANDEVISTAN — Lazy GPU Factor Graph Compiler & Backtest Engine" src="./assets/hero-light.svg" width="100%">
-</picture>
-
-<br />
-
-**English** &nbsp;·&nbsp; [简体中文](./README_ZH.md)
-
-<br />
-
-[![Python](https://img.shields.io/badge/Python-%E2%89%A53.10-FCEE0A?style=flat-square&labelColor=05050A&logo=python&logoColor=FCEE0A)](#install)
-[![PyTorch](https://img.shields.io/badge/PyTorch-2.8%20to%202.15-FF003C?style=flat-square&labelColor=05050A&logo=pytorch&logoColor=FF003C)](#install)
-[![Triton](https://img.shields.io/badge/Triton-3.4%20to%203.9-00F0FF?style=flat-square&labelColor=05050A&logo=nvidia&logoColor=00F0FF)](#install)
-[![Factor Zoo](https://img.shields.io/badge/Factor%20Zoo-435%2F435%20PASS-FCEE0A?style=flat-square&labelColor=05050A)](#benchmarks)
-[![Multi-GPU](https://img.shields.io/badge/2%C3%97%20A100-7.93B%20CELLS%2FS-00F0FF?style=flat-square&labelColor=05050A)](#a100-benchmarks)
-[![License](https://img.shields.io/badge/LICENSE-MIT-FF003C?style=flat-square&labelColor=05050A)](./LICENSE)
-
-<br />
-
-**Chrome up your quant research** — before everyone else's CPU fan spins up, shred hundreds of alpha factors and 100,000 parameter combos on single- or multi-GPU Triton kernels.
-
-<br />
-
-**[Trailer](#trailer)** &nbsp;·&nbsp; **[Studio](#studio)** &nbsp;·&nbsp; **[Install](#install)** &nbsp;·&nbsp; **[Quick start](#quickstart)** &nbsp;·&nbsp; **[API](#api-reference)** &nbsp;·&nbsp; **[Features](#why)** &nbsp;·&nbsp; **[Architecture](#architecture)** &nbsp;·&nbsp; **[Benchmarks](#benchmarks)** &nbsp;·&nbsp; **[Feedback](#community)**
+**English** · [简体中文](./README_ZH.md) &nbsp; / &nbsp; **[Install](#install)** · [Python quick start](#quickstart) · [API](#api-reference) · [Architecture](#architecture) · [Benchmarks](#benchmarks) · [Trailer](#trailer) · [Feedback](#community)
 
 </div>
 
-<a id="trailer"></a>
-
-https://github.com/user-attachments/assets/db204672-33ae-4ddd-afaf-be81d5ebc6ab
-
-<div align="center">
-
-**48-second trailer** · Unmute for sound · [Download MP4 (1080p60, 46 MB)](https://github.com/2077wateR/Sandevistan/raw/refs/heads/media/Sandevistan.mp4) · [Silent preview and benchmark notes](https://github.com/2077wateR/Sandevistan/blob/media/README.md)
-
-</div>
+Build and backtest factor strategies on NVIDIA GPUs. Use **Studio** in your browser or write **Python** expressions that Sandevistan [compiles into Triton kernels](#why).
 
 <a id="studio"></a>
 ## Sandevistan Studio
 
-Write a factor, choose a GPU and compare backtests in your local browser. Studio supports English, Simplified Chinese, Japanese and Korean. The walkthrough below uses the Chinese interface and the built-in simulated market of 160 assets.
+[Workbench](#workbench) · [Strategies](#library) · [Database](#database) · [History](#history) · [Compute](#compute) · [Reports](#reports) · [AI assistant](#assistant) · [RD-Agent](#rd-agent)
 
-To try the latest [AI assistant](./studio/README.md#ai-助手), run Studio from `main` and enter `/skills`. Enter `/backtest` to preview the settings for your current strategy before you run it. For [RD-Agent research](./studio/README.md#聊天里的-rd-agent-工具), configure a model API and review the proposed dates, budget and GPUs. Once you confirm, Studio tests candidate factors and evaluates the shortlist on a separate holdout period.
+<a id="workbench"></a>
+### Workbench · Price–volume reversal
 
-[Run from source](#install) · [Studio guide (中文)](./studio/README.md) · [Windows and Linux preview installers](https://github.com/2077wateR/Sandevistan/releases/tag/v1.7.0-preview.1) · [Multi-GPU setup](./studio/README.md#本机和远程显卡一起回测)
-
-### Run a parameter grid
-
-Choose the price–volume reversal template (量价反转策略) and keep its 12 parameter sets. Open **设置时段**, set the range to 2024-01-02 through 2025-12-31 and select **按年添加 → 应用区间**. Click **运行回测** to test the full period and each year separately, for **36 backtests**.
+Choose **English** in the top-right language menu. In **Backtest settings**, select **Simulated market** with 160 instruments. Open **Templates → Price-volume reversal**. This strategy favors recent losers and lowers the score of instruments with unusually high volume.
 
 <picture>
-  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/workbench-mobile-dark.png">
-  <source media="(max-width: 600px) and (prefers-color-scheme: light)" srcset="./assets/studio/workbench-mobile-light.png">
-  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/workbench-dark.png">
-  <img src="./assets/studio/workbench-light.png" alt="Studio factor editor, 12 parameter sets and the 2024 strategy return plotted against the equal-weight benchmark" width="100%">
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-workbench-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/en-workbench-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-workbench-dark.png">
+  <img src="./assets/studio/en-workbench-light.png" alt="Factor editor, 12 parameter sets and the 2024 return curve for set #02 against an equal-weight benchmark" width="100%">
 </picture>
 
-### Explore the heatmap
+Open **Set periods** and choose **2024-01-02** through **2025-12-31**, then **By year → Apply dates → Run backtest**. Studio runs **12 sets × 3 periods = 36 backtests**. Select `#02` and **Period 2** (2024) to match the chart above.
 
-Under **参数热图**, select 2024 and fix `weight = 0.4` to compare Sharpe ratios across `window` and `period`. Click `#02` in the top-left cell to see its return curve above.
+<details>
+<summary>Factor editor · Operators and parameter grid</summary>
+
+Search for `rolling_` in **Operators** and select a function to insert it at the cursor. Finish the expression with `score = ...`.
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-operators-dark.png">
+  <img src="./assets/studio/en-operators-light.png" alt="Operator search with rolling mean, sum and standard deviation" width="540" loading="lazy"></picture></p>
+
+**Edit grid** accepts lists or ranges. The example uses `window = 3, 5, 10`, `period = 10, 20` and `weight = 0.2, 0.4`.
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-grid-editor-dark.png">
+  <img src="./assets/studio/en-grid-editor-light.png" alt="Parameter names and values that generate the 12 combinations" width="660" loading="lazy"></picture></p>
+
+</details>
+
+<details>
+<summary>Backtest settings · Calendar, comparison periods, portfolio and fees</summary>
+
+Choose both dates in the calendar or use the keyboard button to type them.
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-calendar-dark.png">
+  <img src="./assets/studio/en-calendar-light.png" alt="Date picker with a two-year range ending in December 2025" width="377" loading="lazy"></picture></p>
+
+**By year** keeps the full period and adds one independent test for each year.
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-dates-dark.png">
+  <img src="./assets/studio/en-dates-light.png" alt="Main period, two annual comparisons and a preview of the 36 backtests" width="660" loading="lazy"></picture></p>
+
+For this run, go long the top fifth and short the bottom fifth. Rebalance every five trading days, charge 3 basis points per side and lag the signal by one trading day.
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-settings-dark.png">
+  <img src="./assets/studio/en-settings-light.png" alt="Simulated daily data, dates, long/short quintiles, rebalance frequency, fees and signal lag" width="660" loading="lazy"></picture></p>
+
+</details>
+
+<a id="library"></a>
+### Strategies · Templates and drafts
+
+Start from one of six templates, star a draft or duplicate it before changing the formula. Export a strategy as JSON to share its code and settings without the data, credentials or run history.
 
 <picture>
-  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/heatmap-mobile-dark.png">
-  <source media="(max-width: 600px) and (prefers-color-scheme: light)" srcset="./assets/studio/heatmap-mobile-light.png">
-  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/heatmap-dark.png">
-  <img src="./assets/studio/heatmap-light.png" alt="Sharpe ratios for 2024 with set #02 selected, a 3-day reversal window, a 10-day volume average and a weight of 0.4" width="100%">
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-library-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/en-library-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-library-dark.png">
+  <img src="./assets/studio/en-library-light.png" alt="Saved strategy cards with favorites, parameter counts and portfolio settings" width="100%" loading="lazy">
 </picture>
 
-### Compare periods
+<details>
+<summary>Browse templates and edit a saved strategy</summary>
 
-Open **时段对比** and keep `#02` selected. In this simulation the same parameters returned **+6.69%** in 2024 and **−13.55%** in 2025. Each period starts with fresh positions. Click **导出 CSV** to export all 36 rows.
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-templates-dark.png">
+  <img src="./assets/studio/en-templates-light.png" alt="Six templates for reversal, momentum, volatility, MACD and RSI strategies" width="540" loading="lazy"></picture></p>
+
+Choose **Edit** to change a draft in place while keeping the current strategy open in the workbench.
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-library-editor-dark.png">
+  <img src="./assets/studio/en-library-editor-light.png" alt="Edit a strategy name, expression, grid and backtest settings from its card" width="844" loading="lazy"></picture></p>
+
+</details>
+
+<a id="workspace"></a>
+## Data, history and compute
+
+<a id="database"></a>
+### Database · Inspect market data
+
+Import a CSV, search for a symbol and check its date coverage before selecting **Use for backtest**. The example file `SDV-160.csv` was generated from the simulated market for this tour.
 
 <picture>
-  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/periods-mobile-dark.png">
-  <source media="(max-width: 600px) and (prefers-color-scheme: light)" srcset="./assets/studio/periods-mobile-light.png">
-  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/periods-dark.png">
-  <img src="./assets/studio/periods-light.png" alt="Full-period and annual returns, Sharpe ratios, maximum drawdowns and win rates for parameter set #02" width="100%">
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-database-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/en-database-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-database-dark.png">
+  <img src="./assets/studio/en-database-light.png" alt="Nine matching instruments with date ranges, 60-day price trends, closing prices and volume" width="100%" loading="lazy">
 </picture>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
-    <img alt="" src="./assets/divider-light.svg" width="100%">
-  </picture>
-</p>
+<details>
+<summary>Inspect an instrument’s daily prices and export its history</summary>
 
-<a id="why"></a>
-## <img src="https://api.iconify.design/lucide/zap.svg?color=%23eab308&width=22&height=22" width="22" height="22" align="absmiddle" /> 01 · Why Jack In Sandevistan?
+Open `SDV003` and select a point on the chart to jump to the corresponding row. **Export all daily prices** saves just this instrument.
 
-In Night City, hesitation gets you flatlined. In quant research, slow loops cost you the alpha. Most pipelines hit the exact same three walls:
+<p align="center"><picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-prices-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/en-prices-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-prices-dark.png">
+  <img src="./assets/studio/en-prices-light.png" alt="SDV003 closing prices and daily open, high, low, close, volume and trading value" width="824" loading="lazy">
+</picture></p>
 
-- Your alpha idea is 5 lines of math — yet sweeping **5,000+ symbols × tens of thousands of bars × thousands of parameter combos** turns your CPU into a space heater;
-- Naive GPU tensor execution materializes giant 3D intermediates and blows straight into **OOM**;
-- Hand-rolling CUDA / C++ extensions means fighting toolchains, recompiling on every formula tweak, and chasing subtle numerical drift.
+</details>
 
-**Sandevistan** is a **lazy GPU factor-graph compiler and vectorized backtesting engine** built for daily and intraday quantitative research. Plug in your own CSV / Parquet market files, write clean NumPy-style expressions, and let the cyberware handle the overclocking:
+<a id="history"></a>
+### History · Compare saved runs
 
-- <img src="https://api.iconify.design/lucide/cpu.svg?color=%2300c8d7&width=18&height=18" width="18" height="18" align="absmiddle" /> **Lazy Graph + Triton Kernel Fusion**: Automatic CSE, stage partitioning, and dynamic Triton / Gluon codegen — **zero C++ / NVCC build dependencies**, with compiled binaries reused across tensor shapes.
-- <img src="https://api.iconify.design/lucide/gauge.svg?color=%23ff003c&width=18&height=18" width="18" height="18" align="absmiddle" /> **Online Reduction & Strict VRAM Control**: Large parameter sweeps reduce Pearson IC online without materializing giant 3D buffers — even an **8 GB laptop GPU** sweeps full-market grids cleanly.
-- <img src="https://api.iconify.design/lucide/database.svg?color=%23eab308&width=18&height=18" width="18" height="18" align="absmiddle" /> **Bring Your Own Data + Native Resampling**: **sdv.load()** ingests CSV / Parquet directories with auto schema mapping, file-level date pruning, parallel resampling, and sub-second mmap caching.
-- <img src="https://api.iconify.design/lucide/server.svg?color=%2300c8d7&width=18&height=18" width="18" height="18" align="absmiddle" /> **Cross-Factor Reuse & Multi-GPU Scaling**: Batch factor evaluation shares common stages with **bitwise 0.0 parity**; scale out across GPUs via Ray Core with no NVLink required.
+Select two to four runs to compare them side by side. Each row shows the parameter set with the highest Sharpe ratio over that run’s **main period**. The winner can differ from the one you picked for 2024.
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
-    <img alt="" src="./assets/divider-light.svg" width="100%">
-  </picture>
-</p>
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-history-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/en-history-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-history-dark.png">
+  <img src="./assets/studio/en-history-light.png" alt="Three saved backtests selected for comparison in History" width="100%" loading="lazy">
+</picture>
 
-<a id="architecture"></a>
-## <img src="https://api.iconify.design/lucide/layers.svg?color=%2300c8d7&width=22&height=22" width="22" height="22" align="absmiddle" /> 02 · System Architecture
+<details>
+<summary>Compare price–volume reversal, moving average momentum and low volatility</summary>
 
-From your local CSV / Parquet market files, through lazy expression compilation and Triton kernel fusion, straight to single- or multi-GPU execution and strategy outputs:
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-compare-dark.png">
+  <img src="./assets/studio/en-compare-light.png" alt="Side-by-side returns, risk metrics and charts for three strategies over the same two years" width="860" loading="lazy"></picture></p>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/architecture-en-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/architecture-en-light.svg">
-    <img src="./assets/architecture-en-light.svg" alt="Sandevistan System Architecture Overview" width="100%">
-  </picture>
-</p>
+</details>
 
-> For detailed engine layers, Ray multi-GPU deployment topology, grid-search dataflow, and module dependencies, see the full [**Architecture Atlas**](./docs/architecture.md#architecture-en).
+<a id="compute"></a>
+### Compute · Select GPUs
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
-    <img alt="" src="./assets/divider-light.svg" width="100%">
-  </picture>
-</p>
+Check CUDA availability, memory usage and load before choosing a GPU. This run used one **RTX 4060 Laptop GPU**. Use **Multi-GPU** to combine eligible local cards and trusted remote nodes.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-compute-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/en-compute-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-compute-dark.png">
+  <img src="./assets/studio/en-compute-light.png" alt="Single-GPU mode with a local RTX 4060 Laptop GPU selected and no remote nodes" width="100%" loading="lazy">
+</picture>
+
+<details>
+<summary>Select compute devices and configure a remote GPU</summary>
+
+The GPU button in the top bar opens the device picker. Here **Multi-GPU** is available but only one local card is selected.
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-gpu-picker-dark.png">
+  <img src="./assets/studio/en-gpu-picker-light.png" alt="Compute device picker in Multi-GPU mode with only GPU 0 selected" width="540" loading="lazy"></picture></p>
+
+**Add remote GPU** opens the connection form. Review the [multi-GPU setup guide](./studio/README.md#本机和远程显卡一起回测) before approving a transfer. Ordinary Studio backtests on imported CSV files run locally.
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-node-dark.png">
+  <img src="./assets/studio/en-node-light.png" alt="Blank remote GPU form with SSH authentication, environment and operating system choices" width="540" loading="lazy"></picture></p>
+
+</details>
+
+<a id="reports"></a>
+## Backtest reports
+
+[Grid results](#grid-results) · [Period comparison](#periods) · [Heatmap](#heatmap) · [Factor analysis](#factor-analysis) · [Monthly returns](#monthly) · [Daily results](#daily) · [Charts and filters](#report-details)
+
+<a id="grid-results"></a>
+### Grid results · Rank parameter sets
+
+Select 2024 and sort the 12 rows by Sharpe ratio. **`#02`** ranks first at **0.92**. Select the row to update the return curve in the workbench.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-grid-results-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/en-grid-results-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-grid-results-dark.png">
+  <img src="./assets/studio/en-grid-results-light.png" alt="2024 Sharpe ranking with set #02 first, followed by #06 and #05" width="100%" loading="lazy">
+</picture>
+
+<a id="periods"></a>
+### Period comparison · Test the same set across years
+
+Keep `#02` fixed. It returned **+6.69% in 2024**, **−13.55% in 2025** and **−6.77% over the full two years**. Each run starts with fresh positions. **Export CSV** here includes all 36 combinations of parameters and periods.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-periods-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/en-periods-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-periods-dark.png">
+  <img src="./assets/studio/en-periods-light.png" alt="Full-period and annual returns, drawdowns and Sharpe ratios for the same parameters" width="100%" loading="lazy">
+</picture>
+
+<a id="heatmap"></a>
+### Heatmap · Change one parameter at a time
+
+Return to 2024 and fix `weight = 0.4`. At `period = 10`, increasing `window` from 3 to 5 to 10 lowers the Sharpe ratio from **0.92** to **0.66** and then **0.18**. Select any cell to inspect its curve.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-heatmap-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/en-heatmap-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-heatmap-dark.png">
+  <img src="./assets/studio/en-heatmap-light.png" alt="2024 Sharpe ratios across three reversal windows and two volume periods with weight fixed at 0.4" width="100%" loading="lazy">
+</picture>
+
+<a id="factor-analysis"></a>
+### Factor analysis · Compare IC and Rank IC
+
+Compare scores with forward returns using the information coefficient (IC) and their ranks using Rank IC. **`#03`** leads on mean IC in 2024, while **`#02`** leads on portfolio Sharpe.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-factor-analysis-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/en-factor-analysis-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-factor-analysis-dark.png">
+  <img src="./assets/studio/en-factor-analysis-light.png" alt="Mean IC, ICIR, Rank IC, win rates and valid trading days for the 12 parameter sets" width="100%" loading="lazy">
+</picture>
+
+<a id="monthly"></a>
+### Monthly returns · Follow a continuous run
+
+Choose the **Main period** and `#02`. The 2025 row totals **−12.61%** after fees because positions carry over from 2024. The separate 2025 test above starts from cash and returns **−13.55%**.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-monthly-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/en-monthly-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-monthly-dark.png">
+  <img src="./assets/studio/en-monthly-light.png" alt="Monthly compounded returns after fees and annual totals for the continuous two-year run" width="100%" loading="lazy">
+</picture>
+
+<a id="daily"></a>
+### Daily results · Check a settlement date
+
+Look up a settlement date to check the strategy against the equal-weight benchmark. On **2025-12-31** the strategy returned **−0.19%** and the benchmark **+1.00%**. Export this tab for the selected set and period.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-daily-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/en-daily-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-daily-dark.png">
+  <img src="./assets/studio/en-daily-light.png" alt="Daily strategy and benchmark returns, drawdown, two-way turnover, IC and Rank IC for set #02" width="100%" loading="lazy">
+</picture>
+
+<a id="report-details"></a>
+## Report controls and charts
+
+<details>
+<summary>Filter the grid and turn a parameter set into a strategy</summary>
+
+In the 2024 grid, choose **Filter** and set **Min. Sharpe** to `0.5`. Four sets remain visible. The CSV export still includes all 12 sets for this period.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-filter-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/en-filter-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-filter-dark.png">
+  <img src="./assets/studio/en-filter-light.png" alt="Four sets meet the minimum Sharpe ratio of 0.5 in 2024" width="100%" loading="lazy">
+</picture>
+
+Open **Details** on `#02`. **Create strategy from set** saves the chosen values in a new strategy.
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-set-detail-dark.png">
+  <img src="./assets/studio/en-set-detail-light.png" alt="Set #02 with its risk, performance, turnover and factor statistics and an option to create a strategy" width="540" loading="lazy"></picture></p>
+
+</details>
+
+<details>
+<summary>Compare all parameter sets across periods</summary>
+
+Under **Period comparison**, choose **All sets** and **Total return**. Select a value to open the curve for that parameter set and period.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-all-sets-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/en-all-sets-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-all-sets-dark.png">
+  <img src="./assets/studio/en-all-sets-light.png" alt="Full-period, 2024 and 2025 returns for each parameter set in the grid" width="100%" loading="lazy">
+</picture>
+
+</details>
+
+<details>
+<summary>Explore drawdown, daily returns and IC in the expanded chart</summary>
+
+Expand the chart for `#02` over the **Main period**. Focus the plot and use the arrow keys to move one settlement day at a time, or press `End` to inspect the final day.
+
+**Drawdown** reached **−18.15%** at its deepest and ended at **−13.82%**.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-drawdown-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/en-drawdown-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-drawdown-dark.png">
+  <img src="./assets/studio/en-drawdown-light.png" alt="Two-year drawdown for the strategy and equal-weight benchmark, with the final day selected" width="100%" loading="lazy">
+</picture>
+
+**Daily** compares the strategy and benchmark one session at a time.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-daily-chart-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/en-daily-chart-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-daily-chart-dark.png">
+  <img src="./assets/studio/en-daily-chart-light.png" alt="Daily strategy and equal-weight returns with the December 31, 2025 values highlighted" width="100%" loading="lazy">
+</picture>
+
+**IC** overlays the daily information coefficient and Rank IC.
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-ic-chart-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/en-ic-chart-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-ic-chart-dark.png">
+  <img src="./assets/studio/en-ic-chart-light.png" alt="IC and Rank IC fluctuations across 521 settlement days" width="100%" loading="lazy">
+</picture>
+
+</details>
+
+[Back to the report tabs](#reports) · [Back to Studio](#studio)
+
+<a id="assistant"></a>
+## AI assistant
+
+Open **AI assistant** and type `/skills`. Use `/workspace` to inspect the current strategy or `/backtest` to review the expression, grid, periods and GPU before confirming a run.
+
+<p align="center"><picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-assistant-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/en-assistant-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-assistant-dark.png">
+  <img src="./assets/studio/en-assistant-light.png" alt="AI assistant showing the RD-Agent, backtest and workspace commands for the current strategy" width="620" loading="lazy">
+</picture></p>
+
+<details>
+<summary>Inspect the current strategy and preview a backtest</summary>
+
+Send `/workspace Show the current strategy` to check the formula, parameter values and portfolio rules.
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-workspace-dark.png">
+  <img src="./assets/studio/en-workspace-light.png" alt="Response to the workspace command with the reversal formula and three parameter lists" width="620" loading="lazy"></picture></p>
+
+**Backtest plan** adds a GPU selection and the confirmation button.
+
+<p align="center"><picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-backtest-plan-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/en-backtest-plan-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-backtest-plan-dark.png">
+  <img src="./assets/studio/en-backtest-plan-light.png" alt="Backtest plan with the reversal formula, 12 parameter sets, three periods and local GPU selection" width="660" loading="lazy">
+</picture></p>
+
+</details>
+
+<details>
+<summary>Search past chats and open research history</summary>
+
+**Chat history** is stored in this browser. Use **View research history** to revisit saved studies.
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-chat-history-dark.png">
+  <img src="./assets/studio/en-chat-history-light.png" alt="Searchable chat history with strategy, research, backtest and skills conversations" width="620" loading="lazy"></picture></p>
+
+</details>
+
+<details>
+<summary>Help &amp; preferences · Language and appearance</summary>
+
+Use the language menu in the top bar to switch from Simplified Chinese to **English**, Japanese or Korean. In **Help & preferences**, choose a light or dark theme or follow the system setting.
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-preferences-dark.png">
+  <img src="./assets/studio/en-preferences-light.png" alt="Help and preferences with English selected, theme controls, shortcuts and report guidance" width="540" loading="lazy"></picture></p>
+
+</details>
+
+<a id="rd-agent"></a>
+## RD-Agent research
+
+Try `/rd-agent Research a short-term reversal signal using price and volume`. To start a study, configure a Chat Completions model, install RD-Agent when prompted and review the dates, objective and API call budget.
+
+<details>
+<summary>Set up a model, preview the request and adjust the research plan</summary>
+
+**API settings** connects Studio to a model. Requests may incur charges from your provider.
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-api-settings-dark.png">
+  <img src="./assets/studio/en-api-settings-light.png" alt="Blank API settings with service URL, optional key and model ID" width="540" loading="lazy"></picture></p>
+
+<p align="center"><picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-rd-agent-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/en-rd-agent-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-rd-agent-dark.png">
+  <img src="./assets/studio/en-rd-agent-light.png" alt="Proposed price–volume research task and its model setup prompt" width="620" loading="lazy">
+</picture></p>
+
+In **Edit research plan**, choose two research periods and reserve the final dates for validation. Studio ranks candidates by their weaker research score and tests only the finalists on the holdout.
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-research-settings-dark.png">
+  <img src="./assets/studio/en-research-settings-light.png" alt="Two research windows, one holdout, three rounds, three candidates per round and two finalists" width="660" loading="lazy"></picture></p>
+
+</details>
+
+A local test service supplied nine predefined formulas for this example. RD-Agent and Studio evaluated them on the simulated market. Three-day reversal ranked first in research. Neither finalist had positive Rank IC in all three periods.
+
+<p align="center"><picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-research-result-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/en-research-result-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-research-result-dark.png">
+  <img src="./assets/studio/en-research-result-light.png" alt="Nine candidates and two finalists, with the first-ranked reversal formula and its research and holdout metrics" width="660" loading="lazy">
+</picture></p>
+
+[Studio guide (Chinese)](./studio/README.md) · [Assistant commands (Chinese)](./studio/README.md#ai-助手) · [RD-Agent setup and data access (Chinese)](./studio/README.md#聊天里的-rd-agent-工具) · [Back to Studio](#studio)
 
 <a id="install"></a>
-## <img src="https://api.iconify.design/lucide/terminal.svg?color=%23ff003c&width=22&height=22" width="22" height="22" align="absmiddle" /> 03 · Requirements & Installation
+## Installation
 
-- **Hardware**: CUDA-capable NVIDIA GPU (verified on RTX 4060 Laptop 8 GB, RTX 3090 24 GB, and A100-SXM4-40GB)
-- **Linux x86-64** · Python ≥ 3.10 · NumPy ≥ 1.24 · `torch>=2.8,<2.16` · `triton>=3.4,<3.10`
-- **[Native Windows x64 preview](./docs/windows.md#english)** · Python 3.12, PyTorch 2.11.0+cu128 and `triton-windows==3.6.0.post26` are recommended. WSL is optional. An RTX 2080 Ti on Windows 10 passed the installer checks and Studio backtests and ran as both controller and worker with a Linux GPU. SM 7.5 support is experimental. In the [Windows preview tests](https://github.com/2077wateR/Sandevistan/releases/tag/v1.7.0-preview.1), two RTX 2080 Ti GPUs on one host matched the single-GPU reference across 52 parameter sets in both device orders.
+Backtests require an **NVIDIA GPU with CUDA**. You can edit strategies and read saved reports without one. To build Studio from source, install **Node.js 24 and npm**. The [Windows and Linux preview installers](https://github.com/2077wateR/Sandevistan/releases/tag/v1.7.0-preview.1) may predate some features shown above.
 
-In PowerShell, run the installer from the repository root. It checks GPU 0. The second command starts [Studio](./studio/README.md) at [localhost](http://127.0.0.1:8796/). A source checkout needs Node.js 24 and npm for the first Studio build. If you built the offline kit, run `.\install-offline.cmd` for the first step.
+<a id="linux"></a>
+### Linux x86-64
+
+Use Python 3.10 or newer. The project specifies NumPy ≥ 1.24, `torch>=2.8,<2.16` and `triton>=3.4,<3.10`. Let PyTorch select a [matching Triton version](./docs/compatibility.md#choosing-a-build).
+
+```bash
+git clone https://github.com/2077wateR/Sandevistan.git
+cd Sandevistan
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[io]"
+./studio/start.sh
+```
+
+For Python only, stop after installation. To use Ray, install `python -m pip install -e ".[io,cluster]"` instead. Triton 3.4 and 3.5 use an experimental sorting fallback that may need more memory and time.
+
+<a id="windows"></a>
+### Windows x64 preview
+
+Open PowerShell at the repository root. The [Windows guide](./docs/windows.md#english) recommends Python 3.12, PyTorch 2.11.0+cu128 and `triton-windows==3.6.0.post26`. WSL is optional. For an offline kit, replace the first command with `.\install-offline.cmd`.
 
 ```powershell
 .\install-windows.cmd
 .\studio\start.cmd
 ```
 
-On a machine with two visible GPUs, use `.\.venv\Scripts\python.exe -m sandevistan.check --devices 0 1` to check both cards.
+Open **[Studio on this machine](http://127.0.0.1:8796/)** and [run the example](#workbench). No data subscription or model API key is required for the backtest.
 
-The following instructions apply to Linux.
+<details>
+<summary>Check one or two Windows GPUs</summary>
 
-> [!NOTE]
-> **Which Triton version should I use?**
-> Use the Triton version required by PyTorch on Linux x86-64. On Triton 3.4 and 3.5 an experimental fallback bypasses Gluon radix and bitonic sorting and may cost extra memory and time.
+The installer checks GPU 0. With two visible GPUs, run `.\.venv\Scripts\python.exe -m sandevistan.check --devices 0 1`. SM 7.5 support is experimental. The [preview tests](https://github.com/2077wateR/Sandevistan/releases/tag/v1.7.0-preview.1) compared 52 parameter sets on two RTX 2080 Ti GPUs in both device orders against a single-GPU reference.
 
-See the [PyTorch and Triton pairings](./docs/compatibility.md). Use [RemoteGPU](./docs/remote-grid.md) to split a grid across the local GPU and one or more trusted SSH hosts with NVIDIA drivers.
-
-```bash
-git clone https://github.com/2077wateR/Sandevistan.git
-cd Sandevistan
-
-# Recommended: core GPU engine + native CSV/Parquet loading & resampling (polars)
-pip install -e ".[io]"
-
-# With Ray multi-GPU distribution
-pip install -e ".[io,cluster]"
-```
-
-To start Studio on Linux, install Node.js 24 and npm, run `./studio/start.sh` from the repository root and open [the local workspace](http://127.0.0.1:8796/).
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
-    <img alt="" src="./assets/divider-light.svg" width="100%">
-  </picture>
-</p>
+</details>
 
 <a id="quickstart"></a>
-## <img src="https://api.iconify.design/lucide/rocket.svg?color=%23eab308&width=22&height=22" width="22" height="22" align="absmiddle" /> 04 · Quick Start: Using Your Own Market Data
+## Python quick start
 
-Sandevistan works directly on your own **CSV / Parquet** files — no manual pivoting into 2D matrices required.
+Run the formula behind **`#02`** from the repository root. The example reads a daily CSV with `date,code,close,volume` and one row per instrument per day. Use the simulated data below or substitute your own file and adjust the dates.
 
-### What Input Layouts Are Supported?
+<details>
+<summary>Generate demo-daily.csv from Studio’s built-in market</summary>
 
-- **Flexible path inputs**: a single Parquet / CSV file, a directory (recursively scanned, with automatic file-level date pruning for date-named files like 2024-01-02.parquet or 20240102.parquet), a glob pattern (my_data/*.parquet), or a list of paths.
-- **Long-form table schema**: just include a **timestamp column**, a **symbol/code column**, and **OHLCV/amount fields** (open / high / low / close / volume / amount):
-  - Timestamp columns auto-detect across **trade_time**, **datetime**, **timestamp**, and **date** when date_col=None;
-  - **vol** automatically maps to **volume**;
-  - Per-symbol CSV files without a code column automatically use the **filename stem** as the symbol code;
-  - Any custom column naming maps cleanly via **column_map={"your_col": "standard_col"}**.
+With the source checkout and CUDA available, run this once. It includes data before 2024 to warm up the rolling window. The file opens in exclusive creation mode to protect any existing copy.
 
-### Workflow 1: Load Your Data → Express a Factor → Backtest on GPU
+```python
+import csv
+import torch
+from studio.market import DEMO_DATES, demo
+
+market = demo(torch.device("cuda"))
+close = market["close"].cpu().numpy()
+volume = market["volume"].cpu().numpy()
+with open("demo-daily.csv", "x", newline="") as f:
+    out = csv.writer(f)
+    out.writerow(["date", "code", "close", "volume"])
+    for day, prices, sizes in zip(DEMO_DATES, close, volume):
+        for i, (price, size) in enumerate(zip(prices, sizes), 1):
+            out.writerow([day, f"SDV{i:03}", price, size])
+```
+
+</details>
 
 ```python
 import sandevistan as sdv
 
-# 1. Load your own CSV / Parquet file or directory
-#    If raw files are minute bars, pass freq="1d" (or "15m" / "60m") to resample
-#    in parallel on the fly and persist an instant mmap cache for subsequent runs
+data = sdv.load("demo-daily.csv")
+ret = sdv.pct_change(data.close, 3)
+vol = data.volume / sdv.rolling_mean(data.volume, 10)
+score = -sdv.cs_rank(ret) - 0.4 * sdv.cs_rank(vol)
+
+report = sdv.quick_backtest(
+    sdv.delay(score, 1),
+    data,
+    start="2024-01-02",
+    end="2025-12-30",
+    end_mode="signal",
+    compute_dtype="float64",
+    mode="long_short",
+    quantiles=5,
+    rebalance_every=5,
+    fee_rate=0.0003,
+)
+report.show()
+```
+
+The score is delayed by one trading day. With `end_mode="signal"`, the last position date is December 30 and its return settles on December 31. In the illustrated run, the two-year Sharpe ratio was **−0.44** and maximum drawdown was **18.15%**. To use the entire file, omit `start`, `end` and `end_mode`.
+
+<a id="api-reference"></a>
+## API
+
+The [Python reference](./docs/api.md) covers loading, compilation, backtesting, parameter sweeps and exports. The examples below use your own market data. Replace the sample paths before running them.
+
+<details>
+<summary>Load CSV or Parquet, resample intraday bars and backtest a Top-30 portfolio</summary>
+
+`sdv.load` reads a file, a directory, a glob pattern or a list of paths. It detects `trade_time`, `datetime`, `timestamp` or `date`, recognizes `vol` as `volume` and can use the filename stem for a single-instrument CSV without `code`. Set `date_partitioned=True` only for files partitioned by day.
+
+```python
+import sandevistan as sdv
+
 data = sdv.load(
     "path/to/your_market_data",
-    column_map={"ts": "date", "symbol": "code", "turnover": "amount"},  # omit if already standard
-    freq="1d",                        # set None if source is already at target frequency
-    session="calendar",               # use "cn_a" for China A-share intraday sessions
+    column_map={"ts": "date", "symbol": "code", "turnover": "amount"},
+    freq="1d",
+    session="calendar",
     start_date="2022-01-01",
     end_date="2025-01-01",
-    price_mode="close_to_close",      # automatically builds data.fwd_ret labels
+    price_mode="close_to_close",
     cache_dir=".sdv_cache",
 )
-
-# 2. Write a lazy factor expression directly on data fields (data.close / data["amount"])
-ret_20 = data.close / sdv.delay(data.close, 20) - 1.0
+ret_20 = sdv.pct_change(data.close, 20)
 liquid = sdv.where(sdv.ge(data.amount, 5e7), ret_20, float("nan"))
-factor = -sdv.cs_rank(liquid)
-
-# 3. Run suspension-aware GPU backtest (automatically respects data.tradable_mask & fees)
 report = sdv.quick_backtest(
-    factor,
+    sdv.delay(-sdv.cs_rank(liquid), 1),
     data,
-    start="2022-06-01",               # omit to auto-start right after expression lookback
+    start="2022-06-01",
     end="2025-01-01",
-    mode="top_k",                     # "top_k" | "quantiles" | "long_short"
+    mode="top_k",
     top_k=30,
     rebalance_every=5,
     fee_rate=0.001,
 )
-report.show()                         # prints tear-sheet table (including H1/H2 stability split)
-nav_df = report.to_dataframe()        # pandas DataFrame (net_return / turnover / nav / cum_pnl)
+report.show()
 ```
 
-### Workflow 2: Parameter Grid Search on Your Data (sdv.grid_search)
+Use `session="cn_a"` for intraday Chinese A-share sessions. Drop `column_map` for standard column names and `freq` for native bars. With pandas installed, `report.to_dataframe()` returns daily returns, turnover and net asset value.
 
-Declare sweepable parameters with **sdv.param("name")** and let **sdv.grid_search()** handle automatic VRAM chunking and online IC fusion:
+</details>
+
+<details>
+<summary>Search 64 MACD parameter sets on one GPU</summary>
+
+`sdv.grid_search` takes aligned parameter vectors. Form the Cartesian product first, then read ICIR and portfolio Sharpe in the same order as the input combinations.
 
 ```python
 import itertools
@@ -275,7 +593,12 @@ icir = res.ic_slices["all"].icir                  # shape: [P]
 sharpe = res.portfolio.summary["all"].sharpe      # shape: [P]
 ```
 
-### Workflow 3: Batch Factor Evaluation & Multi-GPU Scale-Out
+</details>
+
+<details>
+<summary>Evaluate multiple factors, then distribute a grid or Alpha101 with Ray</summary>
+
+Only the last two calls require Ray and two GPUs. Each worker needs access to the source files. For direct access to local or remote GPUs, see the [multi-GPU guide](./docs/remote-grid.md#running-the-example).
 
 ```python
 import sandevistan as sdv
@@ -298,7 +621,7 @@ eval_res = sdv.eval_factors(
 cluster_grid = sdv.cluster_grid_search(
     lambda d: sdv.macd(d.close, fast=sdv.param("fast"), slow=sdv.param("slow"), signal=sdv.param("signal"))[2],
     params={"fast": [6, 8, 12, 16], "slow": [20, 26, 36, 52], "signal": [5, 7, 9]},
-    data_source="path/to/your_market_data",
+    data_source="path/to/your_daily_data.parquet",
     load_kwargs={"freq": "1d", "start_date": "2020-01-01"},
     metrics=("ic",),
     num_gpus=2,
@@ -307,25 +630,22 @@ cluster_grid = sdv.cluster_grid_search(
 # 3) Multi-GPU evaluation of all 101 built-in Alpha101 factors (or your own factor dict)
 cluster_zoo = sdv.cluster_eval_factors(
     sdv.ALPHA101,
-    data_source="path/to/your_market_data",
+    data_source="path/to/your_daily_data.parquet",
     load_kwargs={"freq": "1d", "start_date": "2020-01-01"},
     metrics=("ic", "rank_ic"),
     num_gpus=2,
 )
 ```
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
-    <img alt="" src="./assets/divider-light.svg" width="100%">
-  </picture>
-</p>
+</details>
 
-<a id="api-reference"></a>
-## <img src="https://api.iconify.design/lucide/book-open.svg?color=%2300c8d7&width=22&height=22" width="22" height="22" align="absmiddle" /> 05 · Common Functions, Modes & Default Parameters
+<a id="defaults"></a>
+### Parameters and operators
 
-### 1. Data Loading: sdv.load(...) → MarketData
+The Studio example sets its own fees, signal lag and rebalance interval. When using Python, check the defaults for the function you call.
+
+<details>
+<summary>sdv.load · Fields, dates, sessions and caching</summary>
 
 Returns a **MarketData** object exposing data.dates, data.codes, data.close (or data["field"]), data.fwd_ret, data.tradable_mask, and data.annual_periods.
 
@@ -346,11 +666,10 @@ Returns a **MarketData** object exposing data.dates, data.codes, data.close (or 
 | **cache_dir** | ".sdv_cache" | mmap cache directory (cache hits skip Polars entirely); set None to disable caching |
 | **device** | "cuda" | Target PyTorch device ("cuda", "cuda:0", "cpu", etc.) |
 
----
+</details>
 
-### 2. Backtesting & Portfolio Config: sdv.quick_backtest(...) / sdv.PortfolioConfig
-
-#### sdv.quick_backtest(signal, data, ...) → StrategyReport
+<details>
+<summary>sdv.quick_backtest · Trading dates, portfolio and costs</summary>
 
 | Parameter | Default | Modes & Description |
 | :--- | :--- | :--- |
@@ -372,7 +691,10 @@ Returns a **MarketData** object exposing data.dates, data.codes, data.close (or 
 
 > **StrategyReport** exposes **report.show(digits=2)**, **report.to_dataframe()**, and **report.metrics** (annual_return, annual_vol, sharpe, max_drawdown, calmar, avg_turnover, win_rate).
 
-#### Low-Level sdv.PortfolioConfig(...) (shared by grid_search, eval_factors, and backtest)
+</details>
+
+<details>
+<summary>sdv.PortfolioConfig · Grid search and factor evaluation</summary>
 
 | Parameter | Default | Description |
 | :--- | :--- | :--- |
@@ -384,9 +706,10 @@ Returns a **MarketData** object exposing data.dates, data.codes, data.close (or 
 | **annual_periods** | 252 | Annualization factor |
 | **return_mode** | "daily" | Return accounting mode: **daily** (mark-to-market every bar) or **rebalance** |
 
----
+</details>
 
-### 3. Execution, Compilation, Grid Search & Factor Combination
+<details>
+<summary>Execution, compilation, metrics and factor combination</summary>
 
 | Function / Config | Parameters & Defaults | Modes & Behavior |
 | :--- | :--- | :--- |
@@ -399,9 +722,10 @@ Returns a **MarketData** object exposing data.dates, data.codes, data.close (or 
 
 With unmodified data.fwd_ret from load, IC weights lag by h bars for close-to-close or h + 1 for next-open labels. Supply a safe lag for external or transformed tensors. Equal weighting ignores labels.
 
----
+</details>
 
-### 4. Multi-GPU Distributed APIs: sdv.cluster_grid_search & sdv.cluster_eval_factors
+<details>
+<summary>sdv.cluster_grid_search and sdv.cluster_eval_factors · Scheduling and devices</summary>
 
 | Parameter | Default | Modes & Description |
 | :--- | :--- | :--- |
@@ -417,12 +741,10 @@ With unmodified data.fwd_ret from load, IC weights lag by h bars for close-to-cl
 | **out_memmap_path** | None | Optional .npy path for streaming huge grid summaries directly to disk (zero-copy mmap read) |
 | **placement** | "auto" | Ray placement strategy; auto spans cluster nodes when the local node has no GPUs |
 
----
-
-### 5. Built-In Operators (60+ Operators + Alpha101)
+</details>
 
 <details>
-<summary><strong>Click to expand the full operator catalog</strong></summary>
+<summary>Operator catalog and Alpha101</summary>
 
 | Category | Available Operators |
 | :--- | :--- |
@@ -435,57 +757,45 @@ With unmodified data.fwd_ret from load, IC weights lag by h bars for close-to-cl
 
 </details>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
-    <img alt="" src="./assets/divider-light.svg" width="100%">
-  </picture>
-</p>
+<a id="why"></a>
+## How the engine works
 
-<a id="community"></a>
-## <img src="https://api.iconify.design/lucide/git-pull-request.svg?color=%23ff003c&width=22&height=22" width="22" height="22" align="absmiddle" /> 06 · Try It, Break It, Help Overclock It!
+Sandevistan builds a lazy graph from your Python expressions. It finds repeated calculations, splits the graph into stages and generates Triton kernels. You can change a formula without building a C++ extension.
 
-> [!TIP]
-> Chrome only gets battle-tested in the wild. Run Sandevistan on your own market files, weirdest alpha expressions, and local GPUs — then drop every bug and optimization idea into **Issues / PRs**!
+- **Market data** · Load CSV or Parquet, align dates and symbols, resample bars and cache the panel for later runs.
+- **Grid search** · Process parameter sets in batches and accumulate Pearson IC without storing the full time × instrument × parameter tensor.
+- **Factor batches** · Reuse shared calculations across factors. For larger jobs, distribute work across GPUs with [direct scheduling](./docs/remote-grid.md#running-the-example) or Ray.
 
-### <img src="https://api.iconify.design/lucide/bug.svg?color=%23ff003c&width=18&height=18" width="18" height="18" align="absmiddle" /> Bug Reports We Love
+<a id="architecture"></a>
+### Engine architecture
 
-- **Numerical parity**: discrepancies vs NumPy / Pandas / TA-Lib, or edge cases with NaN, ±Inf, ties, suspension masks, or non-contiguous inputs;
-- **VRAM & OOM**: unexpected OOMs, memory spikes, or retention on specific GPUs or [T, N, P] shapes;
-- **Hardware & stacks**: RTX 30/40/50, A100/H100/L40S, heterogeneous multi-GPU rigs, or PyTorch / Triton version issues.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/architecture-en-dark.svg">
+  <img src="./assets/architecture-en-light.svg" alt="CSV and Parquet inputs flow through the factor graph, Triton compilation and GPU execution to portfolio and IC results" width="100%" loading="lazy">
+</picture>
 
-### <img src="https://api.iconify.design/lucide/sparkles.svg?color=%23eab308&width=18&height=18" width="18" height="18" align="absmiddle" /> Optimization Ideas & PRs
-
-- **New operators**: native GPU rolling_quantile (completing Qlib Alpha158 to 158/158), dynamic parameter windows for delay / rolling_*;
-- **Market realism**: asymmetric limit-up/down masks (buyable_mask / sellable_mask), native adjustment factors, benchmark excess & walk-forward pipelines;
-- **Performance & UX**: ultra-wide sorting (N > 8,192), graceful fallback for older Triton versions, interactive HTML Tear Sheets.
-
-> Including your **GPU model & VRAM**, PyTorch / Triton / Python versions, shape [T, N, P], and a minimal repro snippet helps us diagnose and patch bugs fast.
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
-    <img alt="" src="./assets/divider-light.svg" width="100%">
-  </picture>
-</p>
+Explore the [architecture diagrams](./docs/architecture.md#architecture-en) for the engine layers, Ray deployment, grid search and module dependencies.
 
 <a id="benchmarks"></a>
-## <img src="https://api.iconify.design/lucide/bar-chart-3.svg?color=%2300c8d7&width=22&height=22" width="22" height="22" align="absmiddle" /> 07 · Audited Benchmarks & Multi-GPU Telemetry
+## GPU benchmarks
 
-> [!IMPORTANT]
-> Every figure below comes from real GPU hardware runs backed by independent audits (locked source SHA-256 manifests, zero-spill verification 0 spills, physical VRAM polling, and independent numerical oracles) — zero synthetic extrapolations.
+The runs below measure different workloads. Compare timings within a workload. The [benchmark report](./docs/benchmarks.md#benchmarks-en) records input sizes, cache conditions, memory use and checks against reference outputs.
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/metrics-en-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/metrics-en-light.svg">
-    <img src="./assets/metrics-en-light.svg" alt="Sandevistan Key Audited Metrics" width="100%">
-  </picture>
-</p>
+| Hardware | Workload | Measured time |
+| --- | --- | ---: |
+| RTX 4060 Laptop · 8 GB | 435 daily factors, IC and Rank IC, warm cache, shared stages off → on | 15.709 s → **12.752 s** |
+| 2 × RTX 3080 · 10 GiB each | 100,000 combinations, online Pearson IC, one GPU → two with guided scheduling | 248.740 s → **137.589 s** |
+| 2 × A100-SXM4 · 40 GB each | 16 strategy families, 180,384 combinations in one Ray session | **242.32 s** |
 
-### <img src="https://api.iconify.design/lucide/shield-check.svg?color=%23eab308&width=18&height=18" width="18" height="18" align="absmiddle" /> 1. Accuracy & Correctness Verification
+[Dual A100 results](#a100-benchmarks) · [Hardware compatibility](./docs/compatibility.md#choosing-a-build)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/metrics-en-dark.svg">
+  <img src="./assets/metrics-en-light.svg" alt="Factor accuracy checks, parameter search throughput and GPU memory measurements" width="100%" loading="lazy">
+</picture>
+
+<details>
+<summary>Correctness · 435 factors and 709 randomized expressions</summary>
 
 | Verification Scope | Coverage | Audited Result |
 | :--- | :--- | :--- |
@@ -493,14 +803,16 @@ With unmodified data.fwd_ret from load, IC weights lag by h bars for close-to-cl
 | **Cross-Factor CSE Bitwise Parity** | All 435 open factors (FP64 / FP32) + 200 random complex expressions (including 1 MiB extreme cache eviction) | Reuse ON vs OFF: **0 bits mismatch**, 0 new kernels, **0 spills**, **0 bytes** VRAM leak |
 | **Random Expression Differential Fuzzing** | Covers all 52 operator classes and 9 widths (1..5,718), 3-way verified (pure NumPy interpreter vs optimizations ON vs OFF) | **709 / 709 PASS**; bitwise identical ON vs OFF; **0 spills** across all sorting kernels; **0 bytes** VRAM growth |
 
----
+</details>
 
 <a id="a100-benchmarks"></a>
-### <img src="https://api.iconify.design/lucide/server.svg?color=%23ff003c&width=18&height=18" width="18" height="18" align="absmiddle" /> 2. Dual-GPU 2× NVIDIA A100-SXM4-40GB Benchmarks
+
+<details>
+<summary>Two A100 GPUs · Daily, five-minute and one-minute reversal grids</summary>
 
 **Environment**: 2× NVIDIA A100-SXM4-40GB (sm_80, 108 SMs / 40,536 MiB VRAM per GPU, PHB interconnect **without NVLink**), Python 3.12.3, PyTorch 2.11.0+cu128, Triton 3.6.0, Ray 2.61.0.
 
-#### Full-Market (N = 5,718) Three-Tier Reversal Scaling (v1.6.0 → v1.7.0)
+**Reversal grid at 5,718 instruments, v1.6.0 → v1.7.0**
 
 Workload: 2× wide cross-sectional ranking (average tie) + 3-slice Pearson IC (FP32). v1.7.0 combines Partial-Param CSE + 1-Slot prefix cache, pure Gluon 4-bit LSD Radix Sort (0 spills), and double-buffered async pinned DMA.
 
@@ -515,10 +827,10 @@ Workload: 2× wide cross-sectional ranking (average tie) + 3-slice Pearson IC (F
 - **Isolated Radix Sort Ablation (A100)**: Enabling Gluon Radix Sort alone cut Tier 1 compute from 68.510 s to 32.881 s (**2.084×**); kernel-level N = 5,718 speedups hit 2.08×–2.25× (masked), 2.64×–3.10× (tied), and **2.22×–3.63×** (spearman), all **0 spills**.
 - **Dual-GPU 435-Factor Evaluation (1,523 × 5,718)**: cold 45.96 s (9.46 factors/s), warm **17.90 s** (**24.31 factors/s**), peak VRAM 2,338.73 MiB, single- vs dual-GPU error **0.0**.
 
-<details>
-<summary><strong>Click to expand: 2× A100 16-Strategy 180,384-Combo Endurance Run (242.32 s, 100% PASS)</strong></summary>
+</details>
 
-<br />
+<details>
+<summary>Two A100 GPUs · 180,384 parameter sets across 16 strategy families</summary>
 
 16 strategy families (**180,384** total combos) executed back-to-back in a single Ray session in **242.32 s**. Continuous 50 ms nvidia-smi polling (4,844 samples/GPU) recorded physical peaks of **GPU 0: 33,076 MiB / GPU 1: 33,020 MiB** (< 34,000 MiB), with steady-state memory locked at **[634.375, 578.375] MiB** (**zero leak**).
 
@@ -537,11 +849,8 @@ Workload: 2× wide cross-sectional ranking (average tie) + 3-slice Pearson IC (F
 
 </details>
 
----
-
-### <img src="https://api.iconify.design/lucide/cpu.svg?color=%2300c8d7&width=18&height=18" width="18" height="18" align="absmiddle" /> 3. Single-GPU Consumer Baseline (1× RTX 4060 Laptop 8 GB + i9-12900HX)
-
-#### Single-GPU Multi-Factor Stage CSE
+<details>
+<summary>RTX 4060 Laptop · Reuse across 435 and 1,035 factors</summary>
 
 | Workload | Factors & Panel | Metrics | Reuse OFF (Warm) | Reuse ON (Warm) | Speedup | Stage Skip Rate | Peak VRAM | Bitwise Diff / Leak |
 | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :---: |
@@ -551,10 +860,10 @@ Workload: 2× wide cross-sectional ranking (average tie) + 3-slice Pearson IC (F
 
 > Combining cross-factor Stage CSE (46% stages skipped) with shared return pre-sorting lets a single **8 GB laptop RTX 4060** finish all 435 full-market daily factors in **12.75 s**.
 
-<details>
-<summary><strong>Click to expand: 50,000-Bar Cross-Engine Benchmarks (vs VectorBT / KunQuant) & 1.786B-Row Resampling</strong></summary>
+</details>
 
-<br />
+<details>
+<summary>RTX 4060 Laptop · 50,000 bars and resampling 1.786 billion rows</summary>
 
 **50,000-Bar Stress Tracks (RTX 4060 Laptop 8 GB + 16-Core i9-12900HX)**
 
@@ -576,12 +885,10 @@ Workload: 2× wide cross-sectional ranking (average tie) + 3-slice Pearson IC (F
 
 </details>
 
----
+<details>
+<summary>Two RTX 3090 GPUs · v1.9 development measurements</summary>
 
-### <img src="https://api.iconify.design/lucide/activity.svg?color=%23eab308&width=18&height=18" width="18" height="18" align="absmiddle" /> 4. Dual-GPU 2× RTX 3090 (24 GB) Hardware-Adaptive Preview (v1.9, In Progress)
-
-> [!WARNING]
-> Measured on **2× NVIDIA GeForce RTX 3090 (24 GB, sm_86, 82 SMs)** for the upcoming v1.9 hardware-adaptive & heterogeneous scheduling release (all 0 spills, 0 VRAM leak, bitwise 0.0 IC / RankIC parity). Final dual-GPU re-verification of the dynamic online-IC workspace budget fix is underway before merging to main.
+These earlier development results used two RTX 3090 GPUs with 24 GB each. See the [RTX 3080 report](./docs/benchmarks.md#benchmarks-en) for a separate test of the scheduler.
 
 | Capability | Scenario (2× RTX 3090) | Measured Result | Engineering Highlight |
 | :--- | :--- | :--- | :--- |
@@ -591,33 +898,34 @@ Workload: 2× wide cross-sectional ranking (average tie) + 3-slice Pearson IC (F
 | **Heterogeneous VRAM Cap** | Hardware-capped GPU1 VRAM to 6% / 10% of GPU0 | Top-K: static 15.16 s → guided 14.55 s<br>1,035 factors: 20.18 s → 16.06 s (1.44× dispatch) | **Zero straggler bottleneck**: GPU0 keeps full batch/cache while GPU1 auto-scales down, zero OOM |
 | **Multi-GPU Factor CSE** | 435 open factors / 1,035 mining factors | 435 cold 118.67 s → 23.01 s (**5.16×**)<br>1,035 factors 25.14 s → 13.10 s (**1.92×** E2E / 2.18× dispatch) | Per-GPU Belady Stage cache, 49%–64% stages skipped |
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
-    <img alt="" src="./assets/divider-light.svg" width="100%">
-  </picture>
-</p>
+</details>
 
-## <img src="https://api.iconify.design/lucide/alert-triangle.svg?color=%23ff003c&width=22&height=22" width="22" height="22" align="absmiddle" /> 08 · Known Boundaries & Practical Notes
+<a id="limitations"></a>
+## Research assumptions
 
-1. **Price Adjustment**: sdv.load() reads raw OHLCV columns without automatic adj_factor adjustment; apply forward-adjustment factors before cross-day production research.
-2. **Symmetric Tradability Mask**: tradable_mask is currently symmetric (ideal for halted/suspended stocks) and does not yet distinguish asymmetric limit-up/limit-down rules.
-3. **Static Rolling/Delay Windows**: delay, shift, and rolling_* window lengths currently require static integers (thresholds and stateful indicator periods like ema / rsi / macd support sdv.param()).
-4. **Rolling Quantile**: Native GPU rolling_quantile is not yet implemented.
-5. **Triton version**  The older sorting fallback is experimental.
+- **Prices** · Data loads as supplied. Apply any required price adjustments before calculating returns.
+- **Trading** · The tradability mask treats buys and sells symmetrically. Studio does not model asymmetric price limits, market impact or borrow costs.
+- **Windows** · Use fixed integer windows for `delay`, `shift` and `rolling_*` in Python. Studio groups grid entries by fixed windows. Native `rolling_quantile` is unavailable.
+- **Validation** · A parameter search selects on historical data. Reserve an independent period when evaluating a chosen strategy.
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
-    <img alt="" src="./assets/divider-light.svg" width="100%">
-  </picture>
-</p>
+<a id="trailer"></a>
+## Project trailer
+
+https://github.com/user-attachments/assets/db204672-33ae-4ddd-afaf-be81d5ebc6ab
 
 <div align="center">
 
-<img src="https://api.iconify.design/lucide/zap.svg?color=%23eab308&width=18&height=18" width="18" height="18" align="absmiddle" /> **WAKE UP, QUANT. WE HAVE FACTORS TO BURN.**<br />
-Like the chrome? Drop a **Star**, overclock your own data, and open an **Issue** with any bugs or optimization ideas!
+**48-second trailer** · Unmute for sound · [Download MP4 (1080p60, 46 MB)](https://github.com/2077wateR/Sandevistan/raw/refs/heads/media/Sandevistan.mp4) · [Silent preview and benchmark notes](https://github.com/2077wateR/Sandevistan/blob/media/README.md)
 
 </div>
+
+Project artwork · [Dark cover](./assets/hero-dark.svg) · [Light cover](./assets/hero-light.svg)
+
+<a id="community"></a>
+## Feedback and contributions
+
+For a numerical discrepancy, memory spike or performance regression, [open an issue](https://github.com/2077wateR/Sandevistan/issues) with a minimal example, expected and observed results, GPU and VRAM, Python/PyTorch/Triton versions and the input dimensions. For UI issues, include the browser, language and steps to reproduce.
+
+Contributions to operators, market simulation and multi-GPU scheduling are welcome. Include a correctness test or a reproducible timing comparison with your [pull request](https://github.com/2077wateR/Sandevistan/pulls).
+
+[MIT license](./LICENSE) · [Back to Studio](#studio) · [简体中文](./README_ZH.md)

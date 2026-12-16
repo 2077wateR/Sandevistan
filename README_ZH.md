@@ -1,242 +1,560 @@
-<div align="center">
+<div align="left">
+  <h1><img src="./assets/studio-mark.svg" width="32" height="36" align="absmiddle" alt=""> Sandevistan</h1>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./assets/hero-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="./assets/hero-light.svg">
-  <img alt="SANDEVISTAN — Lazy GPU Factor Graph Compiler & Backtest Engine" src="./assets/hero-light.svg" width="100%">
-</picture>
-
-<br />
-
-[English](./README.md) &nbsp;·&nbsp; **简体中文**
-
-<br />
-
-[![Python](https://img.shields.io/badge/Python-%E2%89%A53.10-FCEE0A?style=flat-square&labelColor=05050A&logo=python&logoColor=FCEE0A)](#install)
-[![PyTorch](https://img.shields.io/badge/PyTorch-2.8%20to%202.15-FF003C?style=flat-square&labelColor=05050A&logo=pytorch&logoColor=FF003C)](#install)
-[![Triton](https://img.shields.io/badge/Triton-3.4%20to%203.9-00F0FF?style=flat-square&labelColor=05050A&logo=nvidia&logoColor=00F0FF)](#install)
-[![Factor Zoo](https://img.shields.io/badge/Factor%20Zoo-435%2F435%20PASS-FCEE0A?style=flat-square&labelColor=05050A)](#benchmarks)
-[![Multi-GPU](https://img.shields.io/badge/2%C3%97%20A100-7.93B%20CELLS%2FS-00F0FF?style=flat-square&labelColor=05050A)](#a100-benchmarks)
-[![License](https://img.shields.io/badge/LICENSE-MIT-FF003C?style=flat-square&labelColor=05050A)](./LICENSE)
-
-<br />
-
-**给量化研究装上斯安威斯坦** —— 在别人 CPU 风扇刚起飞的一瞬间，让你的单卡与多卡 GPU 把全市场因子和十万组参数直接跑穿。
-
-<br />
-
-**[宣传片](#trailer)** &ensp;·&ensp; **[工作台](#studio)** &ensp;·&ensp; **[安装](#install)** &ensp;·&ensp; **[快速上手](#quickstart)** &ensp;·&ensp; **[API](#api-reference)** &ensp;·&ensp; **[特性](#why)** &ensp;·&ensp; **[架构](#architecture)** &ensp;·&ensp; **[实测数据](#benchmarks)** &ensp;·&ensp; **[反馈](#community)**
+[English](./README.md) · **简体中文** &nbsp; / &nbsp; **[安装](#install)** · [Python 示例](#quickstart) · [API](#api-reference) · [架构](#architecture) · [性能实测](#benchmarks) · [宣传片](#trailer) · [反馈](#community)
 
 </div>
 
-<a id="trailer"></a>
-
-https://github.com/user-attachments/assets/db204672-33ae-4ddd-afaf-be81d5ebc6ab
-
-<div align="center">
-
-**48 秒宣传片** · 点击扬声器开启声音 · [下载原片（1080p60，46 MB）](https://github.com/2077wateR/Sandevistan/raw/refs/heads/media/Sandevistan.mp4) · [静音预览与测试说明](https://github.com/2077wateR/Sandevistan/blob/media/README.md)
-
-</div>
+用 NVIDIA GPU 批量回测因子策略。可以直接在本机浏览器里使用 **Studio**，也可以用 **Python** 写因子表达式，由 Sandevistan [编译成 Triton 内核](#why)。
 
 <a id="studio"></a>
 ## Sandevistan Studio
 
-在本机浏览器中打开策略工作台，编写因子、选择 GPU 并运行回测。界面支持简体中文、英语、日语和韩语。下面用内置「模拟市场」中的 160 个标的，比较同一组参数在不同年份的表现。
+[策略工作台](#workbench) · [策略库](#library) · [数据库](#database) · [回测记录](#history) · [计算资源](#compute) · [回测报告](#reports) · [AI 助手](#assistant) · [因子挖掘](#rd-agent)
 
-从 `main` 源码启动新版 Studio，打开 [AI 助手](./studio/README.md#ai-助手)，输入 `/skills` 查看可用技能。输入 `/backtest` 可预览当前策略的回测设置，确认后再运行。要用 [RD-Agent 研究新策略](./studio/README.md#聊天里的-rd-agent-工具)，请先配置模型 API，再核对研究时段、预算和显卡。确认后，Studio 会回测候选因子，并用独立的留出期检验入围策略。
+<a id="workbench"></a>
+### 策略工作台 · 量价反转
 
-[从源码启动](#install) · [工作台指南](./studio/README.md) · [Windows 和 Linux 预览版安装包](https://github.com/2077wateR/Sandevistan/releases/tag/v1.7.0-preview.1) · [多卡并行设置](./studio/README.md#本机和远程显卡一起回测)
-
-### 运行参数网格
-
-选择「量价反转策略」，保留默认的 12 组参数。在「设置时段」里选定 2024-01-02 至 2025-12-31，点击「按年添加 → 应用区间」，再点「运行回测」。工作台会分别计算完整区间、2024 年和 2025 年，共 **36 次回测**。
+在右上角的语言菜单选择**简体中文**。进入**回测配置**，选择包含 160 个标的的**模拟市场**，再打开**策略模板 → 量价反转策略**。这个因子给近期跌幅较大的标的打高分，遇到异常放量则扣分。
 
 <picture>
-  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/workbench-mobile-dark.png">
-  <source media="(max-width: 600px) and (prefers-color-scheme: light)" srcset="./assets/studio/workbench-mobile-light.png">
-  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/workbench-dark.png">
-  <img src="./assets/studio/workbench-light.png" alt="量价反转策略的因子编辑器、12 组参数和 2024 年的策略收益与等权基准曲线" width="100%">
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-workbench-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/zh-workbench-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-workbench-dark.png">
+  <img src="./assets/studio/zh-workbench-light.png" alt="因子编辑器、12 组参数，以及组合 #02 在 2024 年的策略收益曲线与等权基准" width="100%">
 </picture>
 
-### 用热图选参数
+点**设置时段**，把主时段设为 **2024-01-02 至 2025-12-31**，依次点**按年添加 → 应用区间 → 运行回测**。主时段和两个年度分别回测，共 **12 组 × 3 段 = 36 次**。选中 `#02` 和**时段 2**（2024 年），就能看到上图的曲线。
 
-在「参数热图」中选择 2024 年，固定 `weight = 0.4`，比较不同 `window` 和 `period` 下的夏普比率。点左上角的 `#02`，上方曲线就会切换到这组参数。
+<details>
+<summary>因子编辑器 · 算子库与参数网格</summary>
+
+在**算子库**搜索 `rolling_`，点击函数即可插入光标所在位置。用 `score = ...` 输出最终分数。
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-operators-dark.png">
+  <img src="./assets/studio/zh-operators-light.png" alt="搜索滚动算子，查看移动平均、求和和标准差的用法" width="540" loading="lazy"></picture></p>
+
+**编辑网格**支持枚举和范围。本例取 `window = 3, 5, 10`、`period = 10, 20`、`weight = 0.2, 0.4`。
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-grid-editor-dark.png">
+  <img src="./assets/studio/zh-grid-editor-light.png" alt="三个参数的取值与 12 组组合预览" width="660" loading="lazy"></picture></p>
+
+</details>
+
+<details>
+<summary>回测配置 · 日历、对比时段、组合与费率</summary>
+
+在日历里依次选起止日期，也可以点键盘图标直接输入。
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-calendar-dark.png">
+  <img src="./assets/studio/zh-calendar-light.png" alt="日历选择跨年区间，结束日期为 2025 年 12 月 31 日" width="377" loading="lazy"></picture></p>
+
+**按年添加**会保留主时段，并为每一年另建一个独立的对比时段。
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-dates-dark.png">
+  <img src="./assets/studio/zh-dates-light.png" alt="主时段、两个年度对比时段和 36 次回测预览" width="660" loading="lazy"></picture></p>
+
+本例采用五分组多空，做多排名前 20% 的标的、做空后 20%。每 5 个交易日调仓，单边费率 3 bp，信号滞后 1 个交易日。
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-settings-dark.png">
+  <img src="./assets/studio/zh-settings-light.png" alt="模拟日线、回测区间、五分组多空、调仓周期、单边费率与信号滞后" width="660" loading="lazy"></picture></p>
+
+</details>
+
+<a id="library"></a>
+### 策略库 · 模板与草稿
+
+从六个内置模板开始，收藏常用策略，或复制一份再修改公式。导出的策略 JSON 保留代码和配置，不包含行情、密钥和回测记录。
 
 <picture>
-  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/heatmap-mobile-dark.png">
-  <source media="(max-width: 600px) and (prefers-color-scheme: light)" srcset="./assets/studio/heatmap-mobile-light.png">
-  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/heatmap-dark.png">
-  <img src="./assets/studio/heatmap-light.png" alt="2024 年夏普比率热图，选中的 #02 组合使用 3 日反转窗口、10 日均量和 0.4 的权重" width="100%">
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-library-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/zh-library-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-library-dark.png">
+  <img src="./assets/studio/zh-library-light.png" alt="策略卡片显示收藏状态、参数组数和组合配置" width="100%" loading="lazy">
 </picture>
 
-### 对比不同年份
+<details>
+<summary>查看策略模板与策略编辑窗口</summary>
 
-打开「时段对比」，保持 `#02` 不变。这次模拟中，同一组参数在 2024 年的累计收益为 **+6.69%**，在 2025 年为 **−13.55%**。各时段独立建仓和结算，点击「导出 CSV」可保存全部 36 行结果。
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-templates-dark.png">
+  <img src="./assets/studio/zh-templates-light.png" alt="量价反转、双均线动量、低波动、MACD 趋势、RSI 反转和价格动量六个模板" width="540" loading="lazy"></picture></p>
+
+点击**编辑**，可以修改其他草稿，工作台仍保留当前策略。
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-library-editor-dark.png">
+  <img src="./assets/studio/zh-library-editor-light.png" alt="直接从卡片编辑策略名、因子表达式、参数网格和回测配置" width="844" loading="lazy"></picture></p>
+
+</details>
+
+<a id="workspace"></a>
+## 行情、回测记录与计算资源
+
+<a id="database"></a>
+### 数据库 · 检查行情
+
+导入 CSV 后，搜索标的、检查日线覆盖范围，再点击**用于回测**。图中的 `SDV-160.csv` 是为演示导入流程从模拟市场生成的文件。
 
 <picture>
-  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/periods-mobile-dark.png">
-  <source media="(max-width: 600px) and (prefers-color-scheme: light)" srcset="./assets/studio/periods-mobile-light.png">
-  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/periods-dark.png">
-  <img src="./assets/studio/periods-light.png" alt="时段对比表列出 #02 在完整区间和两个年度的收益、夏普比率、最大回撤和胜率" width="100%">
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-database-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/zh-database-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-database-dark.png">
+  <img src="./assets/studio/zh-database-light.png" alt="搜索结果中的 9 个标的及其数据时间段、近 60 日走势、收盘价和成交量" width="100%" loading="lazy">
 </picture>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
-    <img alt="" src="./assets/divider-light.svg" width="100%">
-  </picture>
-</p>
+<details>
+<summary>查看单个标的的日线并导出历史行情</summary>
 
-<a id="why"></a>
-## <img src="https://api.iconify.design/lucide/zap.svg?color=%23eab308&width=22&height=22" width="22" height="22" align="absmiddle" /> 01 · 为什么装上 Sandevistan？
+打开 `SDV003`，点击走势图上的点即可定位到对应交易日。点**导出全部日线**只保存当前标的。
 
-在夜之城，慢一拍就会丢命；在量化研究里，慢一拍就会错过整段行情。传统研究流程最容易卡死在三个瓶颈上：
+<p align="center"><picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-prices-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/zh-prices-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-prices-dark.png">
+  <img src="./assets/studio/zh-prices-light.png" alt="SDV003 收盘价走势及每日开盘价、最高价、最低价、收盘价、成交量和成交额" width="824" loading="lazy">
+</picture></p>
 
-- 因子公式明明就几行，一跑到 **几千只标的 × 几万根 Bar × 上万组参数**，CPU 跑半小时还没吐出结果；
-- 裸写 GPU 张量计算，中间三维矩阵一物化就直接炸穿显存 **OOM**；
-- 手搓 CUDA / C++ 算子，改一个公式就要重编译、调构建链、排查隐蔽的精度漂移。
+</details>
 
-**Sandevistan** 是为中高频与日频量化研究打造的 **GPU 惰性因子计算图编译与向量化回测引擎**。接上你自己的 CSV / Parquet 行情数据，像写 NumPy / Pandas 一样写表达式，其余超频工作全部交给底层义体：
+<a id="history"></a>
+### 回测记录 · 对比历史报告
 
-- <img src="https://api.iconify.design/lucide/cpu.svg?color=%2300c8d7&width=18&height=18" width="18" height="18" align="absmiddle" /> **惰性计算图 + Triton 算子融合**：自动公共子表达式消除（CSE）、图切分与动态 Triton / Gluon 核生成，**零 C++ / NVCC 编译依赖**，编译产物跨尺寸直接复用。
-- <img src="https://api.iconify.design/lucide/gauge.svg?color=%23ff003c&width=18&height=18" width="18" height="18" align="absmiddle" /> **在线归约 + 显存精准控盘**：大规模参数网格直接在线归约 Pearson IC，不物化巨型三维中间张量；**8 GB 笔记本 GPU** 也能零 OOM 跑穿全市场。
-- <img src="https://api.iconify.design/lucide/database.svg?color=%23eab308&width=18&height=18" width="18" height="18" align="absmiddle" /> **一行接入自有行情 + 原生降频**：**sdv.load()** 原生支持 CSV / Parquet 目录自动对齐、日期剪枝、多周期并行降频与 mmap 秒级二次缓存。
-- <img src="https://api.iconify.design/lucide/server.svg?color=%2300c8d7&width=18&height=18" width="18" height="18" align="absmiddle" /> **跨因子复用 + 多卡无缝扩展**：批量评估数百上千因子自动共享公共阶段（逐比特 **0.0** 误差）；通过 Ray Core 无缝扩展多卡（无需 NVLink）。
+勾选 2 至 4 份报告即可并排对比。每行展示该次回测在**主时段**内夏普比率最高的组合，因此这里的最优参数可能和单看 2024 年时不同。
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
-    <img alt="" src="./assets/divider-light.svg" width="100%">
-  </picture>
-</p>
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-history-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/zh-history-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-history-dark.png">
+  <img src="./assets/studio/zh-history-light.png" alt="回测记录中已选中三份报告，准备并排对比" width="100%" loading="lazy">
+</picture>
 
-<a id="architecture"></a>
-## <img src="https://api.iconify.design/lucide/layers.svg?color=%2300c8d7&width=22&height=22" width="22" height="22" align="absmiddle" /> 02 · 系统架构
+<details>
+<summary>并排对比量价反转、双均线动量与低波动策略</summary>
 
-从你本地的 CSV / Parquet 行情目录出发，经惰性表达式编译与 Triton 算子融合，直达单卡 / 多卡 GPU 执行与策略输出：
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-compare-dark.png">
+  <img src="./assets/studio/zh-compare-light.png" alt="三份回测在相同两年区间的收益、风险指标与曲线对比" width="860" loading="lazy"></picture></p>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/architecture-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/architecture-light.svg">
-    <img src="./assets/architecture-light.svg" alt="Sandevistan 系统全景架构图" width="100%">
-  </picture>
-</p>
+</details>
 
-> 更多分层设计、Ray 双卡部署拓扑、网格搜索流转与模块依赖图，请查看完整 [**架构图集**](./docs/architecture.md)。
+<a id="compute"></a>
+### 计算资源 · 选择显卡
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
-    <img alt="" src="./assets/divider-light.svg" width="100%">
-  </picture>
-</p>
+先检查 CUDA 可用状态、显存占用和负载，再选择显卡。本例使用一张本机 **RTX 4060 Laptop GPU**。切换到**多卡并行**可组合使用符合条件的本机显卡与可信远程节点。
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-compute-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/zh-compute-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-compute-dark.png">
+  <img src="./assets/studio/zh-compute-light.png" alt="单卡模式下选中本机 RTX 4060 Laptop GPU，未添加远程节点" width="100%" loading="lazy">
+</picture>
+
+<details>
+<summary>选择计算设备与添加远程 GPU</summary>
+
+点击顶栏的显卡按钮即可选择计算设备。图中已切换到**多卡并行**模式，只勾选了一张本机显卡。
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-gpu-picker-dark.png">
+  <img src="./assets/studio/zh-gpu-picker-light.png" alt="选择计算设备窗口，多卡并行模式下只勾选了本机 GPU 0" width="540" loading="lazy"></picture></p>
+
+点击**添加远程 GPU**填写连接信息。确认传输前请阅读[多卡并行指南](./studio/README.md#本机和远程显卡一起回测)。Studio 使用导入 CSV 的普通回测只在本机运行。
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-node-dark.png">
+  <img src="./assets/studio/zh-node-light.png" alt="添加远程 GPU 的空白表单，包括 SSH 认证、回测环境与远程系统选项" width="540" loading="lazy"></picture></p>
+
+</details>
+
+<a id="reports"></a>
+## 回测报告
+
+[网格结果](#grid-results) · [时段对比](#periods) · [参数热图](#heatmap) · [因子分析](#factor-analysis) · [月度收益](#monthly) · [逐日明细](#daily) · [曲线与筛选](#report-details)
+
+<a id="grid-results"></a>
+### 网格结果 · 查看参数排名
+
+选中 2024 年，按夏普比率降序排列 12 组参数。**`#02` 以 0.92 排在首位**。点击该行，工作台上方的收益曲线会同步切换。
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-grid-results-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/zh-grid-results-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-grid-results-dark.png">
+  <img src="./assets/studio/zh-grid-results-light.png" alt="按 2024 年夏普比率排序，前三组依次为 #02、#06 和 #05" width="100%" loading="lazy">
+</picture>
+
+<a id="periods"></a>
+### 时段对比 · 用同一组参数跨年验证
+
+固定 `#02` 后，2024 年收益 **+6.69%**，2025 年 **−13.55%**，两年连续回测 **−6.77%**。三个时段各自独立建仓。在这里点**导出 CSV**，可以一次拿到所有时段和参数组合的 36 行结果。
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-periods-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/zh-periods-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-periods-dark.png">
+  <img src="./assets/studio/zh-periods-light.png" alt="同一组参数在完整区间和两个年度的累计收益、最大回撤与夏普比率" width="100%" loading="lazy">
+</picture>
+
+<a id="heatmap"></a>
+### 参数热图 · 看窗口变化的影响
+
+切回 2024 年，固定 `weight = 0.4`。沿着 `period = 10` 这一行看，`window` 从 3 天增至 5 天、10 天时，夏普比率从 **0.92 降到 0.66，再降到 0.18**。点任意格子可查看对应曲线。
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-heatmap-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/zh-heatmap-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-heatmap-dark.png">
+  <img src="./assets/studio/zh-heatmap-light.png" alt="固定权重 0.4 后，三个反转窗口与两个均量周期对应的 2024 年夏普比率" width="100%" loading="lazy">
+</picture>
+
+<a id="factor-analysis"></a>
+### 因子分析 · 对照 IC 与 Rank IC
+
+IC 衡量因子分数与未来收益的相关性，Rank IC 比较两者的排名。2024 年，平均 IC 最高的是 **`#03`**，组合夏普比率最高的则是 **`#02`**。
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-factor-analysis-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/zh-factor-analysis-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-factor-analysis-dark.png">
+  <img src="./assets/studio/zh-factor-analysis-light.png" alt="12 组参数的平均 IC、ICIR、Rank IC、胜率和有效交易日数" width="100%" loading="lazy">
+</picture>
+
+<a id="monthly"></a>
+### 月度收益 · 追踪跨年持仓
+
+选回**主时段**与 `#02`。月表中 2025 年的扣费后累计收益为 **−12.61%**，因为年初沿用了 2024 年末的持仓。上面的 2025 年独立回测从空仓开始，收益为 **−13.55%**。
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-monthly-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/zh-monthly-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-monthly-dark.png">
+  <img src="./assets/studio/zh-monthly-light.png" alt="两年连续回测中各月的扣费后复合收益与年内累计收益" width="100%" loading="lazy">
+</picture>
+
+<a id="daily"></a>
+### 逐日明细 · 核对单日收益
+
+按结算日对照策略和等权基准。以 **2025-12-31** 为例，策略当日收益 **−0.19%**，基准 **+1.00%**。从该页导出的是当前组合在所选时段内的逐日数据。
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-daily-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/zh-daily-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-daily-dark.png">
+  <img src="./assets/studio/zh-daily-light.png" alt="组合 #02 的逐日策略与基准收益、回撤、双边换手、IC 和 Rank IC" width="100%" loading="lazy">
+</picture>
+
+<a id="report-details"></a>
+## 报表操作与曲线图
+
+<details>
+<summary>筛选参数组合并新建策略</summary>
+
+在 2024 年的网格结果中点**筛选**，把**最低夏普**设为 `0.5`，表格里会剩下 4 组。导出的 CSV 仍包含该时段全部 12 组参数。
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-filter-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/zh-filter-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-filter-dark.png">
+  <img src="./assets/studio/zh-filter-light.png" alt="将最低夏普设为 0.5 后保留的 4 组参数" width="100%" loading="lazy">
+</picture>
+
+打开 `#02` 的**详情**，点**用此组合新建策略**，可把这组参数固定到一份新策略中。
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-set-detail-dark.png">
+  <img src="./assets/studio/zh-set-detail-light.png" alt="组合 #02 的风险收益、换手率与因子统计，以及用此组合新建策略的入口" width="540" loading="lazy"></picture></p>
+
+</details>
+
+<details>
+<summary>横向比较全部组合的各时段收益</summary>
+
+在**时段对比**中选择**全部组合**，对比指标选**累计收益**。点击一个数值即可查看该组参数在对应时段的曲线。
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-all-sets-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/zh-all-sets-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-all-sets-dark.png">
+  <img src="./assets/studio/zh-all-sets-light.png" alt="每组参数的主时段、2024 年和 2025 年累计收益对照" width="100%" loading="lazy">
+</picture>
+
+</details>
+
+<details>
+<summary>放大查看回撤、日收益和 IC 曲线</summary>
+
+切换到**主时段**的 `#02`，放大回测图表。聚焦曲线后可用左右方向键逐日浏览，按 `End` 定位到最后一个结算日。
+
+**回撤**最深时为 **−18.15%**，最后一个结算日为 **−13.82%**。
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-drawdown-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/zh-drawdown-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-drawdown-dark.png">
+  <img src="./assets/studio/zh-drawdown-light.png" alt="两年内策略与等权基准的回撤曲线，光标停在最后一个结算日" width="100%" loading="lazy">
+</picture>
+
+**日收益**逐日对照策略与等权基准的表现。
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-daily-chart-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/zh-daily-chart-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-daily-chart-dark.png">
+  <img src="./assets/studio/zh-daily-chart-light.png" alt="策略和等权基准的日收益曲线，标出 2025 年 12 月 31 日的数值" width="100%" loading="lazy">
+</picture>
+
+**IC** 同时显示每日的 IC 与 Rank IC。
+
+<picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-ic-chart-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/zh-ic-chart-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-ic-chart-dark.png">
+  <img src="./assets/studio/zh-ic-chart-light.png" alt="521 个结算日的 IC 与 Rank IC 波动" width="100%" loading="lazy">
+</picture>
+
+</details>
+
+[返回六个报告页](#reports) · [返回工作台导览](#studio)
+
+<a id="assistant"></a>
+## AI 助手
+
+打开 **AI 助手**，输入 `/skills` 查看可用操作。用 `/workspace` 查看当前策略，或用 `/backtest` 预览公式、参数网格、时段和显卡，确认后再启动回测。
+
+<p align="center"><picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-assistant-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/zh-assistant-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-assistant-dark.png">
+  <img src="./assets/studio/zh-assistant-light.png" alt="AI 助手展示因子挖掘、回测当前策略和查看工作台三个快捷指令" width="620" loading="lazy">
+</picture></p>
+
+<details>
+<summary>查看当前策略与回测确认卡片</summary>
+
+发送 `/workspace 查看当前策略`，可核对公式、参数取值与组合规则。
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-workspace-dark.png">
+  <img src="./assets/studio/zh-workspace-light.png" alt="查看当前策略的回复，包含量价反转公式和三个参数的取值" width="620" loading="lazy"></picture></p>
+
+**回测计划**还提供显卡选择与启动回测的确认按钮。
+
+<p align="center"><picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-backtest-plan-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/zh-backtest-plan-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-backtest-plan-dark.png">
+  <img src="./assets/studio/zh-backtest-plan-light.png" alt="回测计划列出量价反转公式、12 组参数、3 个时段及所选本机显卡" width="660" loading="lazy">
+</picture></p>
+
+</details>
+
+<details>
+<summary>搜索聊天与查看研究记录</summary>
+
+**聊天记录**保存在当前浏览器。点**查看研究记录**，可以回看已保存的因子研究。
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-chat-history-dark.png">
+  <img src="./assets/studio/zh-chat-history-light.png" alt="聊天记录搜索与研究记录入口，列表中有策略、研究、回测和技能对话" width="620" loading="lazy"></picture></p>
+
+</details>
+
+<details>
+<summary>帮助与偏好 · 界面语言和主题</summary>
+
+通过顶栏的语言菜单可切换**简体中文**、英语、日语或韩语。在**帮助与偏好**中选择浅色、深色或跟随系统。
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-preferences-dark.png">
+  <img src="./assets/studio/zh-preferences-light.png" alt="帮助与偏好界面，显示简体中文、主题切换、操作快捷键和报告说明" width="540" loading="lazy"></picture></p>
+
+</details>
+
+<a id="rd-agent"></a>
+## RD-Agent 因子挖掘
+
+试试 `/rd-agent 研究价格与成交量中的短期反转信号`。要启动研究，先配置兼容 Chat Completions 的模型，按提示安装 RD-Agent，再核对研究时段、目标指标与 API 调用预算。
+
+<details>
+<summary>查看 API 设置、研究请求和研究计划</summary>
+
+在 **API 设置**里连接模型服务。服务商可能按请求收费。
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-api-settings-dark.png">
+  <img src="./assets/studio/zh-api-settings-light.png" alt="空白的模型服务配置，包含服务地址、可选密钥和模型 ID" width="540" loading="lazy"></picture></p>
+
+<p align="center"><picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-rd-agent-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/zh-rd-agent-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-rd-agent-dark.png">
+  <img src="./assets/studio/zh-rd-agent-light.png" alt="基于价格与成交量的反转研究请求和模型设置提示" width="620" loading="lazy">
+</picture></p>
+
+在**调整研究计划**中设置两个研究期，末段留作验证。Studio 按两个研究期中较低的分数排名，名单确定后才在留出期测试入围者。
+
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-research-settings-dark.png">
+  <img src="./assets/studio/zh-research-settings-light.png" alt="两个研究期、一个留出期、三轮研究、每轮三个候选及两个入围名额" width="660" loading="lazy"></picture></p>
+
+</details>
+
+本例由本机测试服务提供 9 个预设公式，RD-Agent 和 Studio 在模拟市场上实际评估。三日反转在研究期排名第一，但两个入围因子都没能在三个时段取得正的 Rank IC。
+
+<p align="center"><picture>
+  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-research-result-mobile-dark.png">
+  <source media="(max-width: 600px)" srcset="./assets/studio/zh-research-result-mobile-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-research-result-dark.png">
+  <img src="./assets/studio/zh-research-result-light.png" alt="9 个候选、2 个入围因子，以及排名第一的三日反转公式在研究期和留出期的指标" width="660" loading="lazy">
+</picture></p>
+
+[工作台指南](./studio/README.md) · [助手指令](./studio/README.md#ai-助手) · [RD-Agent 安装与数据范围](./studio/README.md#聊天里的-rd-agent-工具) · [返回工作台导览](#studio)
 
 <a id="install"></a>
-## <img src="https://api.iconify.design/lucide/terminal.svg?color=%23ff003c&width=22&height=22" width="22" height="22" align="absmiddle" /> 03 · 环境要求与安装
+## 安装与启动
 
-- **硬件规格**：支持 CUDA 的 NVIDIA GPU（已在消费级 RTX 4060 8 GB、RTX 3090 24 GB 与数据中心 A100-SXM4-40GB 实测）
-- **Linux x86-64**　Python ≥ 3.10 · NumPy ≥ 1.24 · `torch>=2.8,<2.16` · `triton>=3.4,<3.10`
-- **[原生 Windows x64 预览版](./docs/windows.md)**　推荐 Python 3.12、PyTorch 2.11.0+cu128 和 `triton-windows==3.6.0.post26`。无需 WSL。Windows 10 上的 RTX 2080 Ti 已通过安装自检、Studio 回测及与 Linux 双向协作的 GPU 测试。SM 7.5 属于实验支持。[Windows 预览版测试](https://github.com/2077wateR/Sandevistan/releases/tag/v1.7.0-preview.1)中，同机两张 RTX 2080 Ti 按两种顺序运行，52 组参数的结果均与单卡一致。
+回测需要**支持 CUDA 的 NVIDIA 显卡**。没有可用显卡时仍可编辑策略、查看已保存的报告。从源码构建 Studio 需要 **Node.js 24 和 npm**。[Windows 与 Linux 预览版安装包](https://github.com/2077wateR/Sandevistan/releases/tag/v1.7.0-preview.1)可能尚未包含上图中的部分功能。
 
-在项目根目录打开 PowerShell。第一行会安装依赖并检查第 0 号显卡。第二行启动 [Studio 工作台](./studio/README.md)，随后即可打开[本机页面](http://127.0.0.1:8796/)。从源码首次启动 Studio 需安装 Node.js 24 和 npm。使用自行构建的离线包时，第一行改用 `.\install-offline.cmd`。
+<a id="linux"></a>
+### Linux x86-64
+
+使用 Python 3.10 或更高版本。项目依赖 NumPy ≥ 1.24、`torch>=2.8,<2.16` 和 `triton>=3.4,<3.10`。让 PyTorch 选择[匹配的 Triton 版本](./docs/compatibility.md#如何选择版本)。
+
+```bash
+git clone https://github.com/2077wateR/Sandevistan.git
+cd Sandevistan
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[io]"
+./studio/start.sh
+```
+
+只使用 Python 时可以跳过最后一行。若要使用 Ray，将安装命令换成 `python -m pip install -e ".[io,cluster]"`。Triton 3.4 和 3.5 使用实验性排序回退路径，可能增加耗时和显存占用。
+
+<a id="windows"></a>
+### 原生 Windows x64 预览版
+
+在仓库根目录打开 PowerShell。[Windows 指南](./docs/windows.md)推荐 Python 3.12、PyTorch 2.11.0+cu128 和 `triton-windows==3.6.0.post26`。无需 WSL。使用离线包时，将第一条命令换成 `.\install-offline.cmd`。
 
 ```powershell
 .\install-windows.cmd
 .\studio\start.cmd
 ```
 
-有两张可见显卡时，可用 `.\.venv\Scripts\python.exe -m sandevistan.check --devices 0 1` 同时检查两张卡。
+打开 **[本机工作台](http://127.0.0.1:8796/)**，即可[跟着示例运行](#workbench)。本次回测无需准备行情文件或模型密钥。
 
-在 Linux 上使用原有安装方式。
+<details>
+<summary>检查 Windows 上的一张或两张显卡</summary>
 
-> [!NOTE]
-> **如何选择 Triton 版本？**
-> 请使用 PyTorch 在 Linux x86-64 上指定的 Triton 版本。Triton 3.4 和 3.5 上使用实验性排序回退，绕过 Gluon 的基数与双调排序，可能增加显存用量和耗时。
+安装脚本检查 GPU 0。若有两张可见显卡，可执行 `.\.venv\Scripts\python.exe -m sandevistan.check --devices 0 1`。SM 7.5 支持仍属实验性质。[预览版测试](https://github.com/2077wateR/Sandevistan/releases/tag/v1.7.0-preview.1)在两张 RTX 2080 Ti 上分别按两种设备顺序运行 52 组参数，并与单卡结果核对。
 
-[查看可用的 PyTorch 和 Triton 配对](./docs/compatibility.md)。使用 [RemoteGPU](./docs/remote-grid.md) 可将参数网格分给本机 GPU 和一台或多台有 NVIDIA 驱动的可信 SSH 主机。
-
-```bash
-git clone https://github.com/2077wateR/Sandevistan.git
-cd Sandevistan
-
-# 推荐：基础 GPU 引擎 + 本地 CSV/Parquet 加载与原生降频（polars）
-pip install -e ".[io]"
-
-# 如需多卡 Ray 分布式扩展
-pip install -e ".[io,cluster]"
-```
-
-在 Linux 上从源码启动 Studio 还需 Node.js 24 和 npm。在仓库根目录执行 `./studio/start.sh`，然后打开[本机工作台](http://127.0.0.1:8796/)。
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
-    <img alt="" src="./assets/divider-light.svg" width="100%">
-  </picture>
-</p>
+</details>
 
 <a id="quickstart"></a>
-## <img src="https://api.iconify.design/lucide/rocket.svg?color=%23eab308&width=22&height=22" width="22" height="22" align="absmiddle" /> 04 · 如何使用：接入你自己的行情数据
+## Python 快速上手
 
-Sandevistan 原生面向用户本地的 **CSV / Parquet 行情数据**，无需手动把长表透视成二维矩阵。
+在仓库根目录用 Python 跑一遍 **`#02`** 的公式。示例读取日线 CSV，每个标的每天一行，包含 `date,code,close,volume` 四列。可以先生成下方的模拟行情，也可以换成自己的文件并调整日期。
 
-### 你的数据长什么样都能直接接？
+<details>
+<summary>用 Studio 内置的模拟市场生成 demo-daily.csv</summary>
 
-- **路径形式全兼容**：单个 Parquet / CSV 文件、目录（自动递归扫描，按日期文件名如 2024-01-02.parquet 或 20240102.parquet 自动剪枝）、通配符（如 my_data/*.parquet）或路径列表。
-- **长表结构极简**：只需包含 **时间列**、**标的代码列** 和 **量价字段**（open / high / low / close / volume / amount）：
-  - 时间列默认自动识别 **trade_time**、**datetime**、**timestamp**、**date** 中的首个匹配列；
-  - 成交量列自动兼容 **vol → volume**；
-  - 按单标的分文件存放的 CSV 若缺少代码列，自动取**文件名**作为标的代码；
-  - 任意自定义列名，通过 **column_map={"你的列名": "标准名"}** 一行映射即可。
+在有 CUDA 的源码环境中执行一次即可。生成的数据包含 2024 年以前的行情，供滚动窗口预热。文件使用独占创建模式，已有同名文件时会停止写入。
 
-### 场景 1：接入自有行情 → 写因子 → 一行 GPU 回测
+```python
+import csv
+import torch
+from studio.market import DEMO_DATES, demo
+
+market = demo(torch.device("cuda"))
+close = market["close"].cpu().numpy()
+volume = market["volume"].cpu().numpy()
+with open("demo-daily.csv", "x", newline="") as f:
+    out = csv.writer(f)
+    out.writerow(["date", "code", "close", "volume"])
+    for day, prices, sizes in zip(DEMO_DATES, close, volume):
+        for i, (price, size) in enumerate(zip(prices, sizes), 1):
+            out.writerow([day, f"SDV{i:03}", price, size])
+```
+
+</details>
 
 ```python
 import sandevistan as sdv
 
-# 1. 加载你自己的 CSV / Parquet 文件或目录
-#    源数据为分钟线时传 freq="1d"（或 "15m" / "60m"）即可边读边并行降频，
-#    并自动落盘 mmap 二次缓存，下次启动秒开
+data = sdv.load("demo-daily.csv")
+ret = sdv.pct_change(data.close, 3)
+vol = data.volume / sdv.rolling_mean(data.volume, 10)
+score = -sdv.cs_rank(ret) - 0.4 * sdv.cs_rank(vol)
+
+report = sdv.quick_backtest(
+    sdv.delay(score, 1),
+    data,
+    start="2024-01-02",
+    end="2025-12-30",
+    end_mode="signal",
+    compute_dtype="float64",
+    mode="long_short",
+    quantiles=5,
+    rebalance_every=5,
+    fee_rate=0.0003,
+)
+report.show()
+```
+
+信号滞后一个交易日。设置 `end_mode="signal"` 后，最后一个持仓日为 12 月 30 日，对应收益在 12 月 31 日结算。本例两年的夏普比率为 **−0.44**，最大回撤幅度为 **18.15%**。如需使用文件的全部可用区间，去掉 `start`、`end` 和 `end_mode` 即可。
+
+<a id="api-reference"></a>
+## API
+
+[Python 接口文档](./docs/api.md)介绍数据加载、编译、回测、参数搜索和导出。下面的示例使用自有行情，运行前请替换数据路径。
+
+<details>
+<summary>加载 CSV 或 Parquet、对分钟线降频并回测前 30 名等权组合</summary>
+
+`sdv.load` 接受文件、目录、通配符或路径列表。时间列可自动识别 `trade_time`、`datetime`、`timestamp` 或 `date`，`vol` 会自动映射为 `volume`。单标的 CSV 缺少 `code` 时可用不带扩展名的文件名。只有按日分区的数据才适合启用 `date_partitioned=True`。
+
+```python
+import sandevistan as sdv
+
 data = sdv.load(
     "path/to/your_market_data",
-    column_map={"ts": "date", "symbol": "code", "turnover": "amount"},  # 列名标准时可省略
-    freq="1d",                        # 源数据已是目标频率时设为 None
-    session="cn_a",                   # A 股分钟降频按交易时段对齐；其他市场用默认 "calendar"
+    column_map={"ts": "date", "symbol": "code", "turnover": "amount"},
+    freq="1d",
+    session="calendar",
     start_date="2022-01-01",
     end_date="2025-01-01",
-    price_mode="close_to_close",      # 自动生成未来收益标签 data.fwd_ret
+    price_mode="close_to_close",
     cache_dir=".sdv_cache",
 )
-
-# 2. 像写 NumPy 一样写惰性因子表达式（直接用 data.close / data.volume / data["amount"]）
-ret_20 = data.close / sdv.delay(data.close, 20) - 1.0
+ret_20 = sdv.pct_change(data.close, 20)
 liquid = sdv.where(sdv.ge(data.amount, 5e7), ret_20, float("nan"))
-factor = -sdv.cs_rank(liquid)
-
-# 3. GPU 组合回测（自动启用 data.tradable_mask 停牌锁仓并扣除换手费率）
 report = sdv.quick_backtest(
-    factor,
+    sdv.delay(-sdv.cs_rank(liquid), 1),
     data,
-    start="2022-06-01",               # 留出前段做因子预热；不写则自动按 lookback 跳过
+    start="2022-06-01",
     end="2025-01-01",
-    mode="top_k",                     # 支持 "top_k" | "quantiles" | "long_short"
+    mode="top_k",
     top_k=30,
     rebalance_every=5,
     fee_rate=0.001,
 )
-report.show()                         # 控制台打印中英双语绩效表（含前后半段稳定性拆解）
-nav_df = report.to_dataframe()        # 导出 pandas DataFrame（net_return / turnover / nav / cum_pnl）
+report.show()
 ```
 
-### 场景 2：在自有数据上扫大规模参数网格（sdv.grid_search）
+A 股分钟线按交易时段降频时使用 `session="cn_a"`。标准列名可去掉 `column_map`，保留原始频率可去掉 `freq`。安装 pandas 后，可调用 `report.to_dataframe()` 查看逐日收益、换手与净值。
 
-用 **sdv.param("参数名")** 声明待扫参数，交给 **sdv.grid_search()** 自动完成显存分块控盘与在线 IC 融合：
+</details>
+
+<details>
+<summary>在单卡上搜索 64 组 MACD 参数</summary>
+
+`sdv.grid_search` 按相同下标对齐各个参数向量。先生成笛卡尔积，再按输入顺序读取各组的 ICIR 与组合夏普比率。
 
 ```python
 import itertools
@@ -275,7 +593,12 @@ icir = res.ic_slices["all"].icir                  # shape: [P]
 sharpe = res.portfolio.summary["all"].sharpe      # shape: [P]
 ```
 
-### 场景 3：批量评估因子库 & 多卡无缝超频
+</details>
+
+<details>
+<summary>批量评估因子，用 Ray 分发参数网格或 Alpha101</summary>
+
+只有最后两个调用需要 Ray 和两张显卡。每个工作进程都需要能读取行情文件。要直连本机或远程 GPU，请参阅[多卡指南](./docs/remote-grid.md)。
 
 ```python
 import sandevistan as sdv
@@ -298,8 +621,8 @@ eval_res = sdv.eval_factors(
 cluster_grid = sdv.cluster_grid_search(
     lambda d: sdv.macd(d.close, fast=sdv.param("fast"), slow=sdv.param("slow"), signal=sdv.param("signal"))[2],
     params={"fast": [6, 8, 12, 16], "slow": [20, 26, 36, 52], "signal": [5, 7, 9]},
-    data_source="path/to/your_market_data",
-    load_kwargs={"freq": "1d", "session": "cn_a", "start_date": "2020-01-01"},
+    data_source="path/to/your_daily_data.parquet",
+    load_kwargs={"freq": "1d", "start_date": "2020-01-01"},
     metrics=("ic",),
     num_gpus=2,
 )
@@ -307,25 +630,22 @@ cluster_grid = sdv.cluster_grid_search(
 # 3) 多卡批量评估内置 101 个 Alpha101（或你的自定义因子字典）
 cluster_zoo = sdv.cluster_eval_factors(
     sdv.ALPHA101,
-    data_source="path/to/your_market_data",
+    data_source="path/to/your_daily_data.parquet",
     load_kwargs={"freq": "1d", "start_date": "2020-01-01"},
     metrics=("ic", "rank_ic"),
     num_gpus=2,
 )
 ```
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
-    <img alt="" src="./assets/divider-light.svg" width="100%">
-  </picture>
-</p>
+</details>
 
-<a id="api-reference"></a>
-## <img src="https://api.iconify.design/lucide/book-open.svg?color=%2300c8d7&width=22&height=22" width="22" height="22" align="absmiddle" /> 05 · 常用函数、模式与默认参数速查
+<a id="defaults"></a>
+### 参数默认值与算子
 
-### 1. 数据接入：sdv.load(...) → MarketData
+前面的 Studio 示例单独指定了费率、信号滞后和调仓频率。直接调用 Python 时，请核对相应接口的默认值。
+
+<details>
+<summary>sdv.load · 字段、日期、交易时段与缓存</summary>
 
 返回 **MarketData** 对象，可直接访问 data.dates、data.codes、data.close（或 data["字段名"]）、data.fwd_ret、data.tradable_mask、data.annual_periods。
 
@@ -346,11 +666,10 @@ cluster_zoo = sdv.cluster_eval_factors(
 | **cache_dir** | ".sdv_cache" | mmap 缓存目录（命中时零 polars 秒开）；设为 None 关闭缓存 |
 | **device** | "cuda" | 目标设备，如 "cuda"、"cuda:0" 或 "cpu" |
 
----
+</details>
 
-### 2. 回测与组合配置：sdv.quick_backtest(...) / sdv.PortfolioConfig
-
-#### sdv.quick_backtest(signal, data, ...) → StrategyReport
+<details>
+<summary>sdv.quick_backtest · 交易区间、组合与成本</summary>
 
 | 参数 | 默认值 | 可选模式 / 说明 |
 | :--- | :--- | :--- |
@@ -372,7 +691,10 @@ cluster_zoo = sdv.cluster_eval_factors(
 
 > 报表对象 **StrategyReport** 提供 **report.show(digits=2)**、**report.to_dataframe()** 与 **report.metrics**（含 annual_return / annual_vol / sharpe / max_drawdown / calmar / avg_turnover / win_rate）。
 
-#### 底层组合配置 sdv.PortfolioConfig(...)（供 grid_search / eval_factors / backtest 共用）
+</details>
+
+<details>
+<summary>sdv.PortfolioConfig · 参数搜索与因子评估</summary>
 
 | 参数 | 默认值 | 说明 |
 | :--- | :--- | :--- |
@@ -384,9 +706,10 @@ cluster_zoo = sdv.cluster_eval_factors(
 | **annual_periods** | 252 | 年化周期基数 |
 | **return_mode** | "daily" | 收益记录模式：**daily**（逐 Bar 盯市）或 **rebalance**（调仓期口径） |
 
----
+</details>
 
-### 3. 因子执行、编译配置、网格搜索与多因子合成
+<details>
+<summary>执行、编译、指标与多因子合成</summary>
 
 | 函数 / 配置类 | 常用参数与默认值 | 模式与关键行为说明 |
 | :--- | :--- | :--- |
@@ -399,9 +722,10 @@ cluster_zoo = sdv.cluster_eval_factors(
 
 直接传入 load 返回的 data.fwd_ret 时，IC 权重默认滞后 h 行，次开盘标签滞后 h + 1 行。外部或变换后的张量可能没有标签信息，请显式传入安全的 lag。等权合成不读取标签。
 
----
+</details>
 
-### 4. 多卡分布式调度：sdv.cluster_grid_search & sdv.cluster_eval_factors
+<details>
+<summary>sdv.cluster_grid_search 与 sdv.cluster_eval_factors · 调度与设备</summary>
 
 | 参数 | 默认值 | 可选模式 / 说明 |
 | :--- | :--- | :--- |
@@ -417,12 +741,10 @@ cluster_zoo = sdv.cluster_eval_factors(
 | **out_memmap_path** | None | 指定 .npy 路径将超大网格汇总流式落盘（支持 mmap 零拷贝读取） |
 | **placement** | "auto" | Ray 调度策略，默认 auto（本地无卡时自动跨节点调度） |
 
----
-
-### 5. 内置量化算子一览（60+ 算子 + Alpha101）
+</details>
 
 <details>
-<summary><strong>点击展开全部内置算子分类清单</strong></summary>
+<summary>内置算子与 Alpha101</summary>
 
 | 分类 | 可用算子 |
 | :--- | :--- |
@@ -435,57 +757,45 @@ cluster_zoo = sdv.cluster_eval_factors(
 
 </details>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
-    <img alt="" src="./assets/divider-light.svg" width="100%">
-  </picture>
-</p>
+<a id="why"></a>
+## 引擎如何执行回测
 
-<a id="community"></a>
-## <img src="https://api.iconify.design/lucide/git-pull-request.svg?color=%23ff003c&width=22&height=22" width="22" height="22" align="absmiddle" /> 06 · 欢迎上手折腾！来提 Bug、吐槽、聊优化
+Sandevistan 先把 Python 表达式转成惰性计算图，识别重复计算，再分阶段生成 Triton 内核。修改因子公式无需重新构建 C++ 扩展。
 
-> [!TIP]
-> 义体装上去才知道哪根线会过载。欢迎把你自己的真实行情、奇葩因子和手头显卡丢进来猛操一顿，把所有 Bug 和优化灵感砸进 **Issues / PRs**！
+- **行情处理** · 读取 CSV 或 Parquet，按日期和标的对齐数据，降频后缓存行情面板，便于后续复用。
+- **参数搜索** · 分批执行参数组合，在线汇总 Pearson IC，避免保存完整的时间 × 标的 × 参数三维张量。
+- **批量因子评估** · 复用不同因子的公共计算。较大的任务可以通过[多卡直连](./docs/remote-grid.md)或 Ray 分发给多张显卡。
 
-### <img src="https://api.iconify.design/lucide/bug.svg?color=%23ff003c&width=18&height=18" width="18" height="18" align="absmiddle" /> 最欢迎的 Bug 反馈
+<a id="architecture"></a>
+### 系统架构
 
-- **数值对账偏差**：因子计算或回测结果与 NumPy / Pandas / TA-Lib 存在异常差异，或 NaN / ±Inf / 平局 / 停牌掩码边界问题；
-- **显存与 OOM**：在特定卡型或大规模 [T, N, P] 尺寸下出现意外 OOM 或显存释放异常；
-- **硬件与环境兼容**：RTX 30/40/50、A100/H100/L40S、多卡异构或不同 PyTorch / Triton 版本报错。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/architecture-dark.svg">
+  <img src="./assets/architecture-light.svg" alt="从 CSV 与 Parquet 输入，经因子计算图、Triton 编译和 GPU 执行，得到组合回测和 IC 结果" width="100%" loading="lazy">
+</picture>
 
-### <img src="https://api.iconify.design/lucide/sparkles.svg?color=%23eab308&width=18&height=18" width="18" height="18" align="absmiddle" /> 期待的优化方向与 PR
-
-- **算子补齐**：原生 GPU rolling_quantile（补全 Qlib Alpha158 剩余 10 个因子）、delay / rolling_* 动态参数窗口；
-- **实盘真实度**：A 股非对称涨跌停掩码（buyable_mask / sellable_mask）、原生复权因子、基准超额与 Walk-Forward 滚动验证；
-- **体验与生态**：超宽截面排序（N > 8,192）、旧版 Triton 优雅回退、交互式 HTML Tear Sheet。
-
-> 提 Issue 时附上你的 **GPU 型号与显存**、PyTorch / Triton / Python 版本、数据维度 [T, N, P] 与最小复现代码，能帮我们秒速定位根因。
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
-    <img alt="" src="./assets/divider-light.svg" width="100%">
-  </picture>
-</p>
+[架构图集](./docs/architecture.md)展示引擎分层、Ray 部署拓扑、参数网格的数据流和模块依赖。
 
 <a id="benchmarks"></a>
-## <img src="https://api.iconify.design/lucide/bar-chart-3.svg?color=%2300c8d7&width=22&height=22" width="22" height="22" align="absmiddle" /> 07 · 严谨实测性能与双卡遥测数据
+## GPU 性能实测
 
-> [!IMPORTANT]
-> 以下所有数据均来自真实 GPU 硬件运行与独立审计记录（锁定源码 SHA-256、核验寄存器零溢出 0 spills、物理显存峰值与独立 Oracle 精度对账），不含任何理论估算。
+下表各行的任务不同，比较耗时请看同一项任务。[实测报告](./docs/benchmarks.md)记录了输入规模、缓存条件、显存占用与数值核对结果。
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/metrics-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/metrics-light.svg">
-    <img src="./assets/metrics-light.svg" alt="Sandevistan 核心实测指标卡片" width="100%">
-  </picture>
-</p>
+| 硬件 | 任务 | 实测耗时 |
+| --- | --- | ---: |
+| RTX 4060 Laptop · 8 GB | 435 个日线因子的 IC 与 Rank IC，热缓存，关闭 → 开启公共计算复用 | 15.709 秒 → **12.752 秒** |
+| 2 × RTX 3080 · 每卡 10 GiB | 10 万组参数的在线 Pearson IC，单卡 → 双卡动态调度 | 248.740 秒 → **137.589 秒** |
+| 2 × A100-SXM4 · 每卡 40 GB | 在同一个 Ray 会话连续运行 16 类策略，共 180,384 组参数 | **242.32 秒** |
 
-### <img src="https://api.iconify.design/lucide/shield-check.svg?color=%23eab308&width=18&height=18" width="18" height="18" align="absmiddle" /> 1. 因子精度与稳定性验证概览
+[双 A100 实测](#a100-benchmarks) · [硬件兼容性](./docs/compatibility.md#如何选择版本)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/metrics-dark.svg">
+  <img src="./assets/metrics-light.svg" alt="因子精度校验、参数搜索吞吐与显存实测结果" width="100%" loading="lazy">
+</picture>
+
+<details>
+<summary>正确性 · 435 个因子与 709 个随机表达式</summary>
 
 | 验证维度 | 覆盖范围 | 实测结论 |
 | :--- | :--- | :--- |
@@ -493,14 +803,16 @@ cluster_zoo = sdv.cluster_eval_factors(
 | **跨因子 CSE 逐比特等价** | 435 开源因子（FP64 / FP32）+ 200 随机复杂表达式（含 1 MiB 极限缓存驱逐） | 开启 vs 关闭跨因子 Stage 复用：**0 bits 差异**、0 新增核、0 spills、0 bytes 显存泄漏 |
 | **随机表达式差分压力验证** | 覆盖全部 52 类算子与 1..5,718 共 9 种截面宽度，三路比对（纯 NumPy 解释器 vs 优化全开 vs 优化全关） | **709 / 709 通过**；优化开/关逐比特一致；所有排序核 **0 spills**；显存增长 **0 bytes** |
 
----
+</details>
 
 <a id="a100-benchmarks"></a>
-### <img src="https://api.iconify.design/lucide/server.svg?color=%23ff003c&width=18&height=18" width="18" height="18" align="absmiddle" /> 2. 双卡 2× NVIDIA A100-SXM4-40GB 实测数据
+
+<details>
+<summary>双 A100 · 日线、5 分钟与 1 分钟反转策略网格</summary>
 
 **硬件与软件环境**：2× NVIDIA A100-SXM4-40GB（sm_80，单卡 108 SMs / 40,536 MiB VRAM，卡间拓扑 PHB **无 NVLink**），Python 3.12.3，PyTorch 2.11.0+cu128，Triton 3.6.0，Ray 2.61.0。
 
-#### 全市场宽度（N = 5,718）三档反转网格演进对比（v1.6.0 → v1.7.0）
+**5,718 个标的的反转网格，v1.6.0 → v1.7.0**
 
 工作负载：含 2× 宽截面排序（average tie）+ 3 切片 Pearson IC（FP32）。v1.7.0 叠加参数子图复用（Partial-Param CSE + 1-Slot 前缀缓存）、纯 Gluon 4-bit LSD 基数排序（0 spills）与双缓冲异步 Pinned DMA。
 
@@ -515,10 +827,10 @@ cluster_zoo = sdv.cluster_eval_factors(
 - **单核基数排序消融（A100）**：仅开启 Gluon Radix Sort 在 Tier 1 即贡献 **2.084×** 计算提速（68.510 s → 32.881 s）；单核 N = 5,718 实测提速：masked 2.08×–2.25×、tied 2.64×–3.10×、spearman **2.22×–3.63×**，全部 **0 spills**。
 - **双卡 435 因子库评估（1,523 × 5,718）**：冷启动 45.96 s（9.46 factors/s）、热缓存 **17.90 s**（**24.31 factors/s**），峰值 VRAM 2,338.73 MiB，单双卡对账误差 **0.0**。
 
-<details>
-<summary><strong>点击展开：双卡 2× A100 16 类策略 180,384 参数组合连续耐力明细（242.32 s 全绿）</strong></summary>
+</details>
 
-<br />
+<details>
+<summary>双 A100 · 16 类策略的 180,384 组参数连续测试</summary>
 
 单一 Ray 会话连续执行 16 类策略共 **180,384** 组参数，总耗时 **242.32 s**，全部通过。全程 50 ms nvidia-smi 物理采样（每卡 4,844 次）峰值 **GPU 0: 33,076 MiB / GPU 1: 33,020 MiB**（严格低于 34,000 MiB），策略间稳态占存锁定在 **[634.375, 578.375] MiB**，**零泄漏**。
 
@@ -537,11 +849,8 @@ cluster_zoo = sdv.cluster_eval_factors(
 
 </details>
 
----
-
-### <img src="https://api.iconify.design/lucide/cpu.svg?color=%2300c8d7&width=18&height=18" width="18" height="18" align="absmiddle" /> 3. 单卡消费级 GPU 基线（1× RTX 4060 Laptop 8 GB + i9-12900HX）
-
-#### 单卡跨因子公共子图复用（Multi-Factor Stage CSE）
+<details>
+<summary>RTX 4060 Laptop · 435 和 1,035 个因子的公共计算复用</summary>
 
 | 场景 | 因子数 & 面板 | 评估指标 | 关闭复用（热态） | 开启复用（热态） | 加速比 | Stage 跳过率 | 峰值 VRAM | 逐比特误差 / 泄漏 |
 | :--- | :--- | :--- | ---: | ---: | ---: | ---: | ---: | :---: |
@@ -551,10 +860,10 @@ cluster_zoo = sdv.cluster_eval_factors(
 
 > 借助跨因子 Stage CSE（跳过 46% 重复阶段）与共享收益预排序，单张 **8 GB 笔记本 RTX 4060** 跑完 435 个全市场日线因子仅需 **12.75 s**。
 
-<details>
-<summary><strong>点击展开：50,000 Bar 跨引擎对标（vs VectorBT / KunQuant）与 17.86 亿行原生降频实测</strong></summary>
+</details>
 
-<br />
+<details>
+<summary>RTX 4060 Laptop · 50,000 根行情与 17.86 亿行数据降频</summary>
 
 **50,000 Bar 长序列压测（RTX 4060 Laptop 8 GB + 16 核 i9-12900HX）**
 
@@ -576,12 +885,10 @@ cluster_zoo = sdv.cluster_eval_factors(
 
 </details>
 
----
+<details>
+<summary>双 RTX 3090 · v1.9 开发阶段的调度实测</summary>
 
-### <img src="https://api.iconify.design/lucide/activity.svg?color=%23eab308&width=18&height=18" width="18" height="18" align="absmiddle" /> 4. 双卡 2× RTX 3090 (24 GB) 硬件自适应与异构调度前瞻（v1.9 开发中）
-
-> [!WARNING]
-> 以下为正在开发中的 v1.9 硬件自适应与异构调度特性在远程 **2× NVIDIA GeForce RTX 3090 (24 GB, sm_86, 82 SMs)** 上的实测数据（全部 0 spills、0 泄漏、IC / RankIC 逐比特 0.0）。目前正进行大显存卡在线工作区动态预算修复后的双卡最终复验，完成后合入主干。
+这组较早的开发测试使用两张 24 GB 的 RTX 3090。另一组调度测试见 [RTX 3080 实测报告](./docs/benchmarks.md)。
 
 | 验证维度 | 场景（2× RTX 3090） | 实测表现 | 工程亮点 |
 | :--- | :--- | :--- | :--- |
@@ -591,33 +898,34 @@ cluster_zoo = sdv.cluster_eval_factors(
 | **硬件级异构限显存** | 将 GPU1 显存强行限制为 GPU0 的 6% / 10% | Top-K：static 15.16 s → guided 14.55 s<br>1,035 因子：20.18 s → 16.06 s（dispatch 1.44×） | **零木桶退化**：GPU0 保持大微批/大缓存，GPU1 自动缩减微批与缓存，零 OOM |
 | **多卡跨因子 CSE** | 435 开源因子 / 1,035 挖掘因子 | 435 因子冷 118.67 s → 23.01 s (**5.16×**)<br>1,035 因子 25.14 s → 13.10 s (**1.92×** E2E / 2.18× dispatch) | 每卡独立 Belady Stage 缓存，Stage 跳过率 49%–64% |
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
-    <img alt="" src="./assets/divider-light.svg" width="100%">
-  </picture>
-</p>
+</details>
 
-## <img src="https://api.iconify.design/lucide/alert-triangle.svg?color=%23ff003c&width=22&height=22" width="22" height="22" align="absmiddle" /> 08 · 当前已知边界与使用提醒
+<a id="limitations"></a>
+## 研究假设与限制
 
-1. **价格复权**：sdv.load() 读取原始行情字段，尚未内置 adj_factor 自动前复权；进行跨日策略研究前请先对 OHLC 做前复权处理。
-2. **交易限制掩码**：当前 tradable_mask 为对称掩码（适合停牌锁仓），尚未原生支持 A 股非对称涨跌停（涨停可卖不可买 / 跌停可买不可卖）。
-3. **动态窗口参数**：delay / shift 与 rolling_* 窗口长度目前需为静态整数（阈值、周期类有状态指标如 ema / rsi / macd 等已支持 sdv.param()）。
-4. **分位数滚动算子**：rolling_quantile 尚未原生实现。
-5. **Triton 版本**　旧版本的排序回退属于实验性功能。
+- **价格处理** · 行情按原值读取。若研究需要复权，请在计算收益前处理。
+- **交易约束** · 交易掩码对买卖双方采用相同规则。Studio 未模拟涨跌停导致的单侧交易限制、冲击成本和借券成本。
+- **窗口参数** · Python 中的 `delay`、`shift` 与 `rolling_*` 使用固定整数窗口。Studio 会按固定窗口对网格分组。暂不支持原生 `rolling_quantile`。
+- **独立验证** · 网格排名使用了历史数据。评估选出的策略时，请保留未参与筛选的独立时段。
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/divider-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./assets/divider-light.svg">
-    <img alt="" src="./assets/divider-light.svg" width="100%">
-  </picture>
-</p>
+<a id="trailer"></a>
+## 项目宣传片
+
+https://github.com/user-attachments/assets/db204672-33ae-4ddd-afaf-be81d5ebc6ab
 
 <div align="center">
 
-<img src="https://api.iconify.design/lucide/zap.svg?color=%23eab308&width=18&height=18" width="18" height="18" align="absmiddle" /> **WAKE UP, QUANT. WE HAVE FACTORS TO BURN.**<br />
-觉得够爽？点个 **Star**，接上你的真实行情超频一把，随时来 **Issues** 扔 Bug 或聊优化！
+**48 秒宣传片** · 点击扬声器开启声音 · [下载原片（1080p60，46 MB）](https://github.com/2077wateR/Sandevistan/raw/refs/heads/media/Sandevistan.mp4) · [静音预览与测试说明](https://github.com/2077wateR/Sandevistan/blob/media/README.md)
 
 </div>
+
+项目封面 · [深色版](./assets/hero-dark.svg) · [浅色版](./assets/hero-light.svg)
+
+<a id="community"></a>
+## 反馈与贡献
+
+遇到数值偏差、显存异常或性能回退时，请在 [Issues](https://github.com/2077wateR/Sandevistan/issues) 提供最小复现示例、预期和实际结果、显卡型号与显存、Python / PyTorch / Triton 版本和输入规模。界面问题请附浏览器、界面语言与复现步骤。
+
+欢迎改进算子、交易模拟和多卡调度。提交 [Pull Request](https://github.com/2077wateR/Sandevistan/pulls) 时，请附正确性测试或可复现的性能对照。
+
+[MIT 许可证](./LICENSE) · [返回工作台导览](#studio) · [English](./README.md)

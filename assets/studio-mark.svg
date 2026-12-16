@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="49 51 138 154" fill="none">
+  <!-- Sandevistan emblem from assets/hero-dark.svg -->
+  <g transform="translate(52, 54)">
+    <polygon points="14,0 132,0 132,134 118,148 0,148 0,14" fill="#080A12" stroke="#00F0FF" stroke-width="1.6"/>
+    <polygon points="14,0 50,0 42,8 8,8 8,42 0,50 0,14" fill="#FCEE0A"/>
+    <polygon points="132,108 132,134 118,148 92,148 100,140 114,140 124,130 124,116" fill="#FF003C"/>
+
+    <g transform="translate(-14, 0)" opacity="0.45">
+      <polygon points="56,22 78,22 72,34 50,34" fill="#FF003C"/>
+      <polygon points="50,42 74,42 68,54 44,54" fill="#FF003C"/>
+      <polygon points="44,62 70,62 64,74 38,74" fill="#FF003C"/>
+      <polygon points="50,82 74,82 68,94 44,94" fill="#FF003C"/>
+      <polygon points="56,102 78,102 72,114 50,114" fill="#FF003C"/>
+    </g>
+
+    <g transform="translate(-6, 0)" opacity="0.72">
+      <polygon points="56,22 78,22 72,34 50,34" fill="#00F0FF"/>
+      <polygon points="50,42 74,42 68,54 44,54" fill="#00F0FF"/>
+      <polygon points="44,62 70,62 64,74 38,74" fill="#00F0FF"/>
+      <polygon points="50,82 74,82 68,94 44,94" fill="#00F0FF"/>
+      <polygon points="56,102 78,102 72,114 50,114" fill="#00F0FF"/>
+    </g>
+
+    <g transform="translate(8, 0)">
+      <polygon points="56,22 82,22 76,34 50,34" fill="#FCEE0A"/>
+      <polygon points="50,42 78,42 72,54 44,54" fill="#FCEE0A"/>
+      <polygon points="44,62 76,62 70,74 38,74" fill="#FCEE0A"/>
+      <polygon points="50,82 78,82 72,94 44,94" fill="#FCEE0A"/>
+      <polygon points="56,102 82,102 76,114 50,114" fill="#FCEE0A"/>
+      <path d="M88 18 L66 68 H84 L62 126 L104 60 H84 L96 18 Z" fill="#00F0FF" opacity="0.95"/>
+      <path d="M86 22 L68 68 H82 L66 118 L99 62 H83 L93 22 Z" fill="#FFFFFF"/>
+    </g>
+  </g>
+
+</svg>
