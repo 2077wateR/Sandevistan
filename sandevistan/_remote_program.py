@@ -156,7 +156,7 @@ class ResidentPrograms:
     def prepare(self, program, limit):
         worker = program.worker = self.worker
         modules, self.pending = self.pending, []
-        layout = modules, tuple((b, panel is None) for b, panel in program._buffers)
+        layout = modules, tuple((b, panel is None, b.id in program._fixed) for b, panel in program._buffers)
         reuse = layout == self.layout and limit <= self.limit
         if not reuse:
             self.close()
@@ -202,6 +202,7 @@ class Program:
         self.worker = worker
         self._buffers = []
         self._panels = {}
+        self._fixed = set()
         self._zero = []
         self._launches = []
         self._modules = {}
@@ -219,8 +220,10 @@ class Program:
             self._panels[key] = self._reserve(tensor.numel(), dtype, tensor)
         return self._panels[key]
 
-    def array(self, elements, dtype=np.float32, *, clear=False):
+    def array(self, elements, dtype=np.float32, *, clear=False, fixed=False):
         buf = self._reserve(elements, dtype)
+        if fixed:
+            self._fixed.add(buf.id)
         if clear:
             self._zero.append(buf)
         return buf
@@ -236,14 +239,14 @@ class Program:
 
     def prepare(self, limit, margin):
         worker = self.worker
-        fixed = sum(b.size for b, panel in self._buffers if panel is not None)
-        per_combo = sum(b.size for b, panel in self._buffers if panel is None)
+        fixed = sum(b.size for b, panel in self._buffers if panel is not None or b.id in self._fixed)
+        per_combo = sum(b.size for b, panel in self._buffers if panel is None and b.id not in self._fixed)
         room = worker.free - memory_reserve(worker.total, margin) - fixed
         self.capacity = min(limit, 65535, room // per_combo)
         if self.capacity < 1:
             raise MemoryError(f"Remote GPU has insufficient free VRAM for {fixed + per_combo:,} bytes plus reserve")
         for buf, panel in self._buffers:
-            size = buf.size * (self.capacity if panel is None else 1)
+            size = buf.size * (self.capacity if panel is None and buf.id not in self._fixed else 1)
             actual = worker.allocate(size // buf.dtype.itemsize, buf.dtype)
             if actual.id != buf.id:
                 raise RuntimeError("Inconsistent worker buffer numbering")

@@ -134,7 +134,7 @@ def build(args):
             "assets/*.svg", "assets/studio/*.png", "docs/assets/*.svg", "docs/windows.md", "docs/api.md",
             "docs/architecture.md", "docs/benchmarks.md", "docs/remote-grid.md", "docs/compatibility.md",
             "sandevistan/*.py", "sandevistan/_cuda_worker.c", "sandevistan/_cuda_cache.h",
-            "sandevistan/_cuda_cache_windows.h",
+            "sandevistan/_cuda_cache_windows.h", "sandevistan/_cuda_market.h",
             "tools/validate_studio.py", "tools/validate_nodes.py",
         ):
             for path in ROOT.glob(pattern):

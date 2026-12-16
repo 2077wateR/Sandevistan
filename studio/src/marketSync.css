@@ -1,0 +1,158 @@
+/* The controller's local receipt is separate from the optional short-lived cache. */
+.daily-sync {
+  container-type: inline-size;
+  padding-block-end: 0;
+}
+.daily-sync .panel-head {
+  flex-wrap: wrap;
+  padding-block: 12px;
+}
+.daily-sync .panel-head h2 {
+  white-space: normal;
+}
+.sync-source,
+.sync-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px 15px;
+}
+.sync-source {
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--body);
+}
+.sync-source strong {
+  color: var(--text);
+}
+.daily-sync .sync-source,
+.sync-note,
+.daily-sync > .studio-alert {
+  margin-inline: 20px;
+}
+.sync-note,
+.sync-table small,
+.sync-targets code {
+  color: var(--muted);
+  font-size: 0.85rem;
+  line-height: 1.55;
+}
+.sync-note {
+  margin-block: 7px 14px;
+}
+.sync-table {
+  table-layout: fixed;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.sync-table tr > * {
+  position: static;
+  text-align: start;
+  padding-block: 0.6rem;
+}
+@container (width >= 850px) {
+  .sync-table tr > :last-child {
+    text-align: end;
+    width: 32%;
+  }
+  .sync-table tr > :nth-child(3) {
+    width: 20%;
+  }
+}
+.sync-table small {
+  display: block;
+}
+.sync-table .danger-text {
+  color: var(--danger);
+}
+.sync-state[data-state='ready'] {
+  color: var(--up);
+}
+.sync-state:is([data-state='stale'], [data-state='invalid']) {
+  color: var(--alert);
+}
+.sync-state[data-state='failed'] {
+  color: var(--danger);
+}
+.sync-actions {
+  gap: 7px;
+  justify-content: end;
+}
+.sync-table .studio-control {
+  --surface-muted: var(--soft);
+  --text-muted: var(--muted);
+  --text-sm: 0.9rem;
+}
+.sync-pick > div {
+  align-items: center;
+  max-inline-size: 100%;
+}
+.sync-pick button + div {
+  padding-block-start: 0;
+}
+.sync-pick label {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  min-block-size: 44px;
+}
+.sync-pick button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.sync-targets {
+  list-style: none;
+  padding: 0;
+  margin-block: 16px;
+}
+.sync-targets li {
+  display: grid;
+  gap: 5px;
+  padding-block: 10px;
+  border-block-end: 1px solid var(--rule);
+  overflow-wrap: anywhere;
+}
+@container (width < 850px) {
+  .sync-table,
+  .sync-table tbody,
+  .sync-table tr > * {
+    display: block;
+    height: auto;
+  }
+  .sync-table thead {
+    display: none;
+  }
+  .sync-table tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 0.75rem;
+    padding: 12px 20px 16px;
+    border-top: 1px solid var(--rule);
+  }
+  .sync-table tbody tr > * {
+    min-inline-size: 0;
+    width: auto;
+    background: transparent;
+    border: 0;
+    padding: 0;
+  }
+  .sync-table tr > :first-child,
+  .sync-table tr > :last-child {
+    grid-column: 1/-1;
+  }
+  .sync-table tr > :nth-child(3) {
+    text-align: end;
+  }
+  .sync-actions {
+    justify-content: start;
+  }
+  .sync-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--muted);
+    font-size: 0.8rem;
+    margin-bottom: 0.25rem;
+  }
+}

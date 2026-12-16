@@ -313,6 +313,7 @@ def load_market(cfg, formula, device):
                 k: extract(v[left:last], k == "tradable_mask") for k, v in source.items() if k in needed
             },
             "nextClose": extract(close[left + 1 : last + 1]),
+            "firstRow": left,
             "offset": start - left,
             "dataset": meta,
             "dates": dates[start + 1 : last + 1].astype(str).tolist(),

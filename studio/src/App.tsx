@@ -83,6 +83,7 @@ import { Reports } from './Reports.tsx'
 import { PeriodSwitch } from './PeriodSwitch.tsx'
 import { Editor, StudioEditor, WorkHeading } from './Workspace.tsx'
 import { useStrategyCheck } from './useStrategyCheck.ts'
+import { useMarketSync } from './useMarketSync.ts'
 import { useDetail } from './useStream.ts'
 import { Checkpoint } from './StreamControls.tsx'
 import type { Turn } from './assistantChats.ts'
@@ -400,6 +401,10 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
   const tasks = countGrid(cfg.axes) * dateWindows(cfg).length
   const participating = selected.slice(0, tasks)
   const hasRemote = participating.some((c) => c.node)
+  const syncView =
+    modal === 'run' && cfg.dataset === 'daily' && participating.some((c) => c.node && c.gpu.usePackage)
+  const sync = useMarketSync(syncView ? 'run' : page === 'devices' ? 'devices' : null, info.nodes)
+  const runOptions = syncView ? { ...transferOptions, replicas: sync.replicas } : transferOptions
   const usePackage = participating.some((c) => c.node && c.gpu.usePackage)
   const localData = participating.some((c) => !c.node || c.gpu.usePackage)
   const staleCards = pool !== null && pool.length !== selected.length
@@ -596,7 +601,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     close()
     try {
       const task = await api<Job>('jobs', {
-        ...jobPayload(cfg, participating, confirmed ? transferOptions : undefined, policy),
+        ...jobPayload(cfg, participating, confirmed ? runOptions : undefined, policy),
         ...(info.streamLimit ? { stream: true, resume } : {}),
       })
       owner.current = { job: task.id, strategy: store.id }
@@ -1030,6 +1035,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
           {page === 'devices' && (
             <DevicePage
               local={hardware}
+              sync={sync}
               nodes={info.nodes}
               picker={picker}
               refresh={() => getCards(true)}
@@ -1218,9 +1224,11 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
               policy={policy}
               tasks={tasks}
               source={source && datasetName(source)}
-              options={transferOptions}
+              options={runOptions}
               change={setTransferOptions}
             />
+            {syncView && sync.loading && <p role="status">{tr('正在读取同步记录…')}</p>}
+            {syncView && sync.error && <p role="alert">{sync.error}</p>}
             {selected.length > participating.length && (
               <p>
                 {tr(
@@ -1235,7 +1243,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
           <Actions close={close}>
             <button
               type="button"
-              disabled={!!disabled || !!job}
+              disabled={!!disabled || !!job || (syncView && sync.loading)}
               className="button primary"
               onClick={() => submit(true, resumeId)}
             >

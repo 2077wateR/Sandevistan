@@ -155,6 +155,11 @@ def local_target(ordinal, identity, cards):
 
 
 def _target(cfg, payload, cards, controller, *, mining=False):
+    if "confirmReplica" in payload and (
+        mining or cfg["dataset"] != "daily" or payload.get("confirmPackage") != "daily"
+        or payload.get("node") is None
+    ):
+        raise ValueError("远端行情副本只支持自动准备节点的日线回测")
     if "confirmCache" in payload and (
         "confirmPackage" not in payload or payload["confirmCache"] != cfg["dataset"]
         or payload.get("node") is None
@@ -190,6 +195,15 @@ def _target(cfg, payload, cards, controller, *, mining=False):
             if controller is None:
                 raise ValueError("自动准备需要本机 CUDA 显卡处理行情，请改用远端已有项目")
             package = {"node": check_profile(node), "ordinal": ordinal, "uuid": identity}
+            if "confirmReplica" in payload:
+                from . import market_sync
+
+                key = market_sync.slot(node)
+                saved = market_sync.receipt(key)
+                if (not saved or saved["version"] != payload["confirmReplica"]
+                        or saved["stamp"] != market_sync.source_info()["stamp"]):
+                    raise ValueError("远端行情版本已变化，请重新同步后再回测")
+                package.update(marketSlot=key, marketVersion=saved["version"])
             if "confirmCache" in payload:
                 package["cache"] = True
             ordinal, identity = controller["index"], controller["uuid"]

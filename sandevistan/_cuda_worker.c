@@ -113,6 +113,7 @@ static void load_kernel(Frame frame, const void *cached) {
 }
 
 #include "_cuda_cache.h"
+#include "_cuda_market.h"
 
 static void launch(Frame frame) {
     if (frame.id >= MAX_KERNELS || !kernels[frame.id].fn || frame.size > MAX_ARGS)
@@ -204,6 +205,7 @@ int main(void) {
         case 'M': load_kernel(frame, NULL); break;
         case 'C': cache_init(frame); break;
         case 'B': cache_batch(frame); break;
+        case 'I': case 'Y': case 'V': case 'G': case 'L': daily_request(frame); break;
         case 'K': launch(frame); break;
         case 'Q':
             CUDA(cuCtxSynchronize());

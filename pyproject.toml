@@ -28,4 +28,4 @@ test = ["pandas>=2.2", "pytest>=8"]
 include = ["sandevistan"]
 
 [tool.setuptools.package-data]
-sandevistan = ["_cuda_worker.c", "_cuda_cache.h", "_cuda_cache_windows.h", "_cuda_worker.linux-x86_64", "_cuda_worker.linux-x86_64.sha256"]
+sandevistan = ["_cuda_worker.c", "_cuda_cache.h", "_cuda_cache_windows.h", "_cuda_market.h", "_cuda_worker.linux-x86_64", "_cuda_worker.linux-x86_64.sha256"]

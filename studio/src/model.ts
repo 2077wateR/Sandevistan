@@ -122,6 +122,10 @@ export type TransferStats = {
   unsaved: number
   residentBytes?: number
   residentPrograms?: number
+  dailyBytes?: number
+  dailyVersion?: string
+  remoteFactors?: number
+  localFactors?: number
 }
 type Routing = {
   mode?: MultiPolicy
@@ -435,7 +439,14 @@ export function distinctCards(cards: Choice[]) {
   })
 }
 
-export type TransferOptions = { cache: boolean }
+export function byteSize(bytes: number) {
+  if (bytes < 1000) return bytes + ' B'
+  if (bytes < 1e6) return (bytes / 1000).toFixed(2) + ' KB'
+  if (bytes < 1e9) return (bytes / 1e6).toFixed(2) + ' MB'
+  return (bytes / 1e9).toFixed(2) + ' GB'
+}
+
+export type TransferOptions = { cache: boolean; replicas?: Record<string, string> }
 export const noTransferOptions: TransferOptions = { cache: false }
 
 export function jobPayload(
@@ -456,6 +467,9 @@ export function jobPayload(
           ...confirmPlatform(node),
           ...(gpu.usePackage ? { confirmPackage: config.dataset } : {}),
           ...(gpu.usePackage && options.cache ? { confirmCache: config.dataset } : {}),
+          ...(gpu.usePackage && config.dataset === 'daily' && options.replicas?.[node.id]
+            ? { confirmReplica: options.replicas[node.id] }
+            : {}),
         }
       : {}),
   }))

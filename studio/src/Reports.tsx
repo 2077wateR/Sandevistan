@@ -35,6 +35,7 @@ import {
   type RunView as Run,
   type TransferStats,
   cardName,
+  byteSize,
   deviceSpeed,
   policyName,
   type Field,
@@ -88,18 +89,19 @@ const pinned: Field[] = [
 ]
 const size = 10
 
-function byteSize(bytes: number) {
-  if (bytes < 1000) return bytes + ' B'
-  if (bytes < 1e6) return (bytes / 1000).toFixed(2) + ' KB'
-  if (bytes < 1e9) return (bytes / 1e6).toFixed(2) + ' MB'
-  return (bytes / 1e9).toFixed(2) + ' GB'
-}
-
 function TransferSummary({ stats }: { stats: TransferStats }) {
   const saved = stats.panelBytes + stats.kernelBytes - stats.panelUploaded - stats.kernelUploaded
   return (
     <div className="gpu-traffic">
       <span>{tr('上传 {0} · 下载 {1}', byteSize(stats.sent), byteSize(stats.received))}</span>
+      {stats.dailyVersion && (
+        <span>
+          {tr('读取副本 {0} · 面板上传 {1}', byteSize(stats.dailyBytes ?? 0), byteSize(stats.panelUploaded))}
+          {' · '}
+          {tr('远端计算因子 {0} 组', stats.remoteFactors ?? 0)}
+          {!!stats.localFactors && ' · ' + tr('本机辅助 {0} 组', stats.localFactors)}
+        </span>
+      )}
       {!!stats.residentBytes && <span>{tr('显存复用少传 {0}', byteSize(stats.residentBytes))}</span>}
       {stats.cacheEnabled ? (
         <>

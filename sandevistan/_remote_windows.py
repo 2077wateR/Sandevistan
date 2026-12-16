@@ -92,7 +92,7 @@ def native_worker(source, include, directory):
     # Keep command-line arguments short and ASCII, even when the repository
     # or the user's profile contains spaces or non-ASCII characters.
     (directory / "worker.c").write_bytes(source.read_bytes())
-    for name in ("_cuda_cache.h", "_cuda_cache_windows.h"):
+    for name in ("_cuda_cache.h", "_cuda_cache_windows.h", "_cuda_market.h"):
         copyfile(source.with_name(name), directory / name)
     (directory / "cuda.h").write_bytes((include / "cuda.h").read_bytes())
     try:
@@ -216,8 +216,9 @@ def _build_triton_extension(name, src, srcdir, library_dirs, include_dirs, libra
 
 def linux_source_digest(source):
     data = source.read_bytes()
-    if b'#include "_cuda_cache.h"' in data:
-        data += source.with_name("_cuda_cache.h").read_bytes()
+    for name in ("_cuda_cache.h", "_cuda_market.h"):
+        if f'#include "{name}"'.encode() in data:
+            data += source.with_name(name).read_bytes()
     return sha256(data).hexdigest()
 
 
@@ -260,7 +261,8 @@ def build_linux_worker(source, include, directory):
         "".join(f"void {name}(void) {{}}\n" for name in exports), encoding="ascii",
     )
     (directory / "worker.c").write_bytes(source.read_bytes())
-    copyfile(source.with_name("_cuda_cache.h"), directory / "_cuda_cache.h")
+    for name in ("_cuda_cache.h", "_cuda_market.h"):
+        copyfile(source.with_name(name), directory / name)
     (directory / "cuda.h").write_bytes((include / "cuda.h").read_bytes())
     try:
         for args in (

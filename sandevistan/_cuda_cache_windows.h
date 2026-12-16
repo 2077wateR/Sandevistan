@@ -3,8 +3,10 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
-static WCHAR directory[MAX_PATH];
-static HANDLE writer;
+static WCHAR directories[2][MAX_PATH];
+static HANDLE writers[2];
+#define directory directories[in_daily]
+#define writer writers[in_daily]
 static HANDLE algorithm;
 static LONG (WINAPI *digest_bytes)(HANDLE, BYTE *, ULONG, BYTE *, ULONG, BYTE *, ULONG);
 
@@ -32,8 +34,13 @@ static int load_hash(void) {
  * exits. A directory junction, file link or nonlocal profile disables reuse. */
 static int private_store(void) {
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", directory, MAX_PATH);
-    if (n < 3 || n + 98 >= MAX_PATH || directory[1] != L':' || directory[2] != L'\\') return 0;
-    const WCHAR *parts[] = {L"", L"\\Sandevistan", L"\\blocks-v1"};
+    if (n < 3 || n + (in_daily ? 130 : 98) >= MAX_PATH ||
+        directory[1] != L':' || directory[2] != L'\\') return 0;
+    WCHAR folder[50] = L"\\";
+    if (in_daily) {
+        for (size_t i = 0; daily_name[i]; ++i) folder[i+1] = (unsigned char)daily_name[i];
+    }
+    const WCHAR *parts[] = {L"", L"\\Sandevistan", in_daily ? folder : L"\\blocks-v1"};
     for (int i = 0; i < 3; ++i) {
         lstrcatW(directory, parts[i]);
         if (i && !CreateDirectoryW(directory, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
@@ -144,13 +151,20 @@ static int reserve_upload(const Item *items, uint32_t count, OVERLAPPED *slot) {
 }
 
 static int open_store(void) {
-    if (!load_hash() || !private_store()) return 0;
+    if ((!hash256 && !load_hash()) || !private_store()) return 0;
     WCHAR path[MAX_PATH];
     object_path(path, ".lock");
     writer = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                          NULL, OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     BY_HANDLE_FILE_INFORMATION info;
-    if (writer == INVALID_HANDLE_VALUE || !regular_file(writer, &info) || !lock_store()) return 0;
+    if (writer == INVALID_HANDLE_VALUE || !regular_file(writer, &info)) return 0;
+    if (in_daily) {
+        OVERLAPPED offset = {0};
+        DWORD flags = LOCKFILE_FAIL_IMMEDIATELY;
+        if (daily_mode != 1) flags |= LOCKFILE_EXCLUSIVE_LOCK;
+        return LockFileEx(writer, flags, 0, 1, 0, &offset);
+    }
+    if (!lock_store()) return 0;
     int ok = make_space(0);
     unlock_store();
     return ok;
@@ -171,14 +185,14 @@ static unsigned char *read_blob(const unsigned char hash[32], uint32_t size) {
     GetSystemTimeAsFileTime(&now);
     unsigned char *bytes = NULL;
     if (regular_file(file, &info) && !info.nFileSizeHigh && info.nFileSizeLow == size &&
-        seconds(now) - seconds(info.ftLastWriteTime) <= MAX_AGE) {
+        (in_daily || seconds(now) - seconds(info.ftLastWriteTime) <= MAX_AGE)) {
         bytes = malloc(size);
         if (!bytes) fail("cannot allocate cached object");
         DWORD count;
         if (!ReadFile(file, bytes, size, &count, NULL) || count != size || !valid_digest(bytes, size, hash)) {
             free(bytes);
             bytes = NULL;
-        } else {
+        } else if (!in_daily) {
             SetFileTime(file, NULL, NULL, &now);
         }
     }
@@ -193,9 +207,10 @@ static int store_blob(const Item *item, const unsigned char *bytes) {
     memcpy(tmp + 6, key, 32);
     object_path(path, key);
     object_path(part, tmp);
-    if (!lock_store()) return 0;
+    if (!in_daily && !lock_store()) return 0;
     int saved = 0;
-    if (safe_destination(path, 1) && make_space((item->size + 4095u) & ~4095u)) {
+    if (safe_destination(path, 1) && (in_daily || make_space((item->size + 4095u) & ~4095u))) {
+        if (in_daily) remove_cached(tmp);
         HANDLE file = CreateFileW(part, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
         if (file != INVALID_HANDLE_VALUE) {
             DWORD count;
@@ -205,6 +220,6 @@ static int store_blob(const Item *item, const unsigned char *bytes) {
             if (!saved) DeleteFileW(part);
         }
     }
-    unlock_store();
+    if (!in_daily) unlock_store();
     return saved;
 }

@@ -194,6 +194,8 @@ export function RunTargets({
   ]
   const packaged = systems.length > 0
   const installed = cards.some((c) => c.node && !c.gpu.usePackage)
+  const synced = cards.filter((c) => c.node && c.gpu.usePackage && options.replicas?.[c.node.id])
+  const direct = cards.some((c) => c.node && c.gpu.usePackage && !options.replicas?.[c.node.id])
   return (
     <>
       <ul className="gpu-targets" aria-label={tr('本次计算设备')}>
@@ -212,6 +214,9 @@ export function RunTargets({
                     platformName(card.node),
                   )}{' '}
                   {card.gpu.usePackage ? tr('自动准备') : tr('已有项目')}
+                  {card.gpu.usePackage && options.replicas && (
+                    <> · {options.replicas[card.node.id] ? tr('读取远端副本') : tr('按需上传')}</>
+                  )}
                 </code>
               )}
             </div>
@@ -269,13 +274,23 @@ export function RunTargets({
                     </p>
                   )
                 })}
-                <p>
-                  {tr(
-                    '本机 GPU 准备「{0}」数据，向参与计算的自动准备节点发送所需行情、因子数据和编译后的计算程序。',
-                    source,
-                  )}
-                  {!options.cache && tr('本次只在远端缓存运行包。')}
-                </p>
+                {synced.length > 0 && (
+                  <p>
+                    {tr(
+                      '已同步节点读取并校验日线副本，接收参数和编译后的程序。不支持的因子由本机计算后发送。',
+                    )}
+                  </p>
+                )}
+                {direct && synced.length > 0 && <p>{tr('未同步的自动准备节点按需接收所选时段的数据。')}</p>}
+                {direct && !synced.length && (
+                  <p>
+                    {tr(
+                      '本机 GPU 准备「{0}」数据，向参与计算的自动准备节点发送所需行情、因子数据和编译后的计算程序。',
+                      source,
+                    )}
+                    {!options.cache && tr('本次只在远端缓存运行包。')}
+                  </p>
+                )}
               </>
             )}
             {installed && (

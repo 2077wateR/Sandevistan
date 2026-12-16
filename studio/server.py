@@ -15,6 +15,7 @@ from . import ai_settings, assistant, devices, market, stream_store
 from .engine import validate
 from .formula import FIELDS, FUNCTIONS, MAX_AXIS, MAX_GRID, STREAM_LIMIT
 from .jobs import Scheduler, encode, history, remove_runs, run_path
+from .market_tasks import MarketTasks
 from .plugins.rdagent import research, runtime
 from .plugins.rdagent import service as mining
 from .records import file_lock
@@ -32,6 +33,7 @@ _WEB_TYPES = {
     ".woff2": "font/woff2",
 }
 SCHEDULER = Scheduler()
+MARKET_TASKS = MarketTasks()
 logger = logging.getLogger(__name__)
 
 
@@ -104,10 +106,14 @@ def post(path, obj):
         return check
     if path == "/api/devices":
         return devices.local_devices(refresh=True)
+    if path == "/api/market-sync":
+        return MARKET_TASKS.start(obj)
+    if path == "/api/market-sync/cancel":
+        return MARKET_TASKS.cancel(obj.get("id"))
     if path == "/api/nodes":
-        return devices.update_profile(obj)
+        return MARKET_TASKS.update_profile(obj)
     if path == "/api/nodes/remove":
-        return devices.update_profile(obj, remove=True)
+        return MARKET_TASKS.update_profile(obj, remove=True)
     if path == "/api/nodes/probe":
         node = devices.profile(obj.get("id"))
         if obj.get("confirmHost") != node["host"] or obj.get("confirmPort") != node["port"]:
@@ -271,6 +277,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(assistant.options())
             if path == "/api/devices":
                 return self.respond(devices.local_devices())
+            if path == "/api/market-sync":
+                return self.respond(MARKET_TASKS.status())
             if path == "/api/runs":
                 return self.respond(catalog())
             if path == "/api/mining/runtime":
@@ -341,4 +349,5 @@ def serve(port, dev=False):
         except KeyboardInterrupt:
             pass
         finally:
+            MARKET_TASKS.close()
             SCHEDULER.close()

@@ -139,6 +139,7 @@ class _Channel:
         self._target = target
         self._cache_requested = target.cache
         self.cache = None
+        self.daily = None
         self._plain_panel = self._plain_kernel = 0
         self._plain_seconds = 0.
         self.connect_seconds = 0.
@@ -226,6 +227,8 @@ class _Channel:
             "syncSeconds": self._plain_seconds, "uploadSeconds": self._plain_seconds,
             "hits": 0, "patches": 0, "misses": 0, "unsaved": 0, "lookupSeconds": 0., "manifests": 0,
         }
+        if self.daily is not None:
+            stats.update(self.daily.stats)
         return dict(stats, cacheRequested=self._target.cache, cacheEnabled=self.cache is not None,
                     sent=self.sent, received=self.received, connectSeconds=self.connect_seconds)
 
@@ -257,6 +260,8 @@ class _Channel:
         self._write(array)
 
     def upload_panel(self, buffer, tensor):
+        if self.daily is not None and self.daily.load(buffer, tensor):
+            return
         if cache := self._start_cache():
             cache.panel(buffer, tensor)
             return

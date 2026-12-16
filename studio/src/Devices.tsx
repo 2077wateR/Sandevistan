@@ -34,6 +34,8 @@ import {
   cardName,
 } from './model.ts'
 import { GpuCheck, GpuMode, type Picker } from './GpuPicker.tsx'
+import { MarketSync } from './MarketSync.tsx'
+import type { SyncControl } from './useMarketSync.ts'
 import { Card, CardAction, CardContent, CardHeader } from './prism/shared/dashboardcn/primitives/card'
 import { Modal, IconButton, Actions, Empty } from './ui.tsx'
 
@@ -113,6 +115,7 @@ function DeviceCard({ item, picker }: { item: Choice; picker: Picker }) {
 
 export function DevicePage({
   local,
+  sync,
   nodes,
   picker,
   refresh,
@@ -123,6 +126,7 @@ export function DevicePage({
   edit,
 }: {
   local: Devices | null
+  sync: SyncControl
   nodes: NodeConfig[]
   picker: Picker
   refresh: () => void
@@ -283,6 +287,7 @@ export function DevicePage({
           </Empty>
         )}
       </section>
+      {sync.eligible.length > 0 && <MarketSync control={sync} />}
       <p className="page-foot">
         <Zap size={15} />
         <span>
@@ -322,6 +327,9 @@ export function DevicePage({
                       )
                     : tr('将通过 SSH 连接以下节点并运行 nvidia-smi，读取 GPU 型号、显存和负载。')}
             </p>
+            {confirm.remove && autoPrepare(confirm.node) && (
+              <p>{tr('移除节点会保留远端行情。如需删除副本，请先在行情预同步中清除。')}</p>
+            )}
             <code className="param-summary">
               {confirm.node.host} · {confirm.node.port} ·{' '}
               {confirm.node.auth === 'password' ? tr('密码登录') : tr('SSH 密钥')}

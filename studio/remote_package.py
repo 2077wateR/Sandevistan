@@ -80,6 +80,8 @@ def session(package):
     except (OSError, RuntimeError) as exc:
         # Never reflect arbitrary SSH stderr or authentication prompts to the UI.
         reason = str(exc)
+        if "daily snapshot" in reason or "daily panel" in reason or "daily slice" in reason:
+            raise ValueError("远端行情切片校验失败，请重新同步") from None
         if "Cannot build" in reason or "cross-compile" in reason:
             if platform == "windows" and "MinGW" in reason:
                 raise ValueError("编译 Windows 运行包失败，请检查本机 MinGW-w64 x86-64 GCC 和 binutils") from None
@@ -103,7 +105,8 @@ def run_batch(worker, expr, vectors, indices, fwd, mask, start, portfolio, *, re
     from sandevistan.runtime import _grid_plan, _grid_reuse_workspace, compute_grid
 
     plan, config, prepared = _grid_plan(expr, None)
-    if fixed_ranks is not None:
+    daily = getattr(worker, "daily", None)
+    if fixed_ranks is not None and daily is None:
         workspace = _grid_reuse_workspace(plan, prepared[0], 1)
         plan, prepared = fixed_ranks.apply(plan, config, prepared, workspace)
     metrics = ("ic", "rank_ic", portfolio.mode)
@@ -111,6 +114,18 @@ def run_batch(worker, expr, vectors, indices, fwd, mask, start, portfolio, *, re
     aligned = {"all": (start, len(fwd))}
 
     def programs():
+        if daily is not None:
+            # The native worker can execute fixed rolling and rank stages
+            # directly on its copy, including fixed-period, two-weight grids.
+            try:
+                remote = split_plan(plan, prepared, config, metrics, portfolio,
+                                    single=len(indices) == 1, native_inputs=True)
+            except UnsupportedRemoteStage:
+                daily.stats["localFactors"] += len(indices)
+            else:
+                daily.stats["remoteFactors"] += len(indices)
+                yield remote, indices, vectors
+                return
         try:
             split = split_plan(plan, prepared, config, metrics, portfolio, single=len(indices) == 1)
         except UnsupportedRemoteStage:

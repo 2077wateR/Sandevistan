@@ -1,5 +1,7 @@
+import { syncMessages } from './syncMessages.ts'
 // The browser and the controller share these status and validation messages.
 export const streamMessages = {
+  ...syncMessages,
   智能多卡: ['Adaptive', '스마트 분배', '自動分配'],
   强制多卡: ['All GPUs', '모두 사용', '全 GPU 使用'],
   '共 {0} 份任务，按首批实测速度动态分配': [

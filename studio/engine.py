@@ -217,6 +217,8 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
             raise ValueError("请确认挖掘节点和要发送的数据集")
     elif package and cfg["dataset"] not in {"daily", "demo"}:
         raise ValueError("导入的数据只允许在本机运行")
+    if package and "marketVersion" in package and (mining_session or cfg["dataset"] != "daily"):
+        raise ValueError("远端行情副本只支持日线回测")
     import torch
 
     if type(ordinal) is not int or ordinal < 0 or ordinal >= torch.cuda.device_count():
@@ -308,6 +310,10 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
                     raise ValueError("轻量运行包最多支持 8192 个标的，请改用已有项目")
                 report(0, "正在校验或创建远端运行包")
                 worker = mining_session[1] if mining_session else stack.enter_context(remote_package.session(package))
+                if "marketVersion" in package:
+                    from .market_sync import attach
+
+                    attach(worker, package)
                 if emit is not None:
                     emit(packageReady=True)
                 report(0, "已复用远端运行包" if worker.reused else "已创建远端运行包")
@@ -363,6 +369,8 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
 
     start = market["offset"]
     raw, fwd, mask, baseline = panels or _panels(torch, market, formula, device)
+    if getattr(worker, "daily", None) is not None:
+        worker.daily.bind({**raw, "fwd": fwd, "mask": mask}, market["firstRow"])
     # Wrap raw leaves in lazy expressions even for formulas such as close / open.
     inputs = {field: sdv.Expr("input", attrs={"tensor": raw[field]}) for field in formula.fields}
 
@@ -430,6 +438,8 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
     if resident is not None:
         # On errors the enclosing SSH context closes the entire worker.
         resident.close()
+    if getattr(worker, "daily", None) is not None:
+        worker.daily.inputs.clear()
     if emit is not None:
         return finished
     return {

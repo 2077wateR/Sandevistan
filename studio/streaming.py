@@ -88,7 +88,7 @@ class Pipeline:
                     and event["source"]["count"] * len(event["dates"]) * 4 > (8 << 20)):
                 with self.lock:
                     for i, (_, request) in enumerate(self.targets):
-                        if "package" in request:
+                        if "package" in request and not request["package"].get("marketVersion"):
                             self.guided.limit_probe(i, self.store.combos.group_size)
             self.ready[rank] = True
             return

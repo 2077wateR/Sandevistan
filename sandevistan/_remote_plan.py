@@ -38,7 +38,7 @@ def _rank_width(n):
     return block, min(16, max(4, block // 256))
 
 
-def split_plan(plan, prepared, config, metrics, portfolio, *, single=False):
+def split_plan(plan, prepared, config, metrics, portfolio, *, single=False, native_inputs=False):
     """Compute parameter-independent stages once. Send only required operands."""
     (t, n), device, inputs, _ = prepared
     if "rank_ic" in metrics or portfolio is not None:
@@ -47,7 +47,7 @@ def split_plan(plan, prepared, config, metrics, portfolio, *, single=False):
     dynamic = []
     needed = set()
     for stage, dependencies in zip(plan.stages, plan.stage_params, strict=True):
-        if not dependencies:
+        if not dependencies and not native_inputs:
             outputs = _execute_stage(stage, static, (t, n), device, config)
             static.update(zip(stage.output_gids, outputs, strict=True))
             continue
@@ -63,6 +63,8 @@ def split_plan(plan, prepared, config, metrics, portfolio, *, single=False):
             raise UnsupportedRemoteStage("RemoteGPU rolling lag exceeds the panel length")
         dynamic.append(stage)
         needed.update(gid for gid in stage.input_gids if gid in static)
+    if native_inputs and (single or plan.root_gids[0] in plan.batched_gids):
+        return dynamic, static
     if not dynamic or plan.root_gids[0] not in plan.batched_gids:
         if single and plan.root_gids[0] in static:
             # A single fixed expression still needs GPU IC and portfolio kernels.
@@ -90,7 +92,9 @@ def _fused(program, stage, inputs, outputs, bindings, config, shape, device, onl
     else:
         width = config.pointwise_block
         grid_x, dims, block = triton.cdiv(t * n, width), (t * n, BATCH), {"BLOCK_SIZE": width}
-    program.add(fn, (grid_x, _batch), *inputs, *outputs, *dims, *bound, *clocks,
+    if not graph.is_batched and not online:
+        dims = dims[:-1]
+    program.add(fn, (grid_x, _batch if graph.is_batched or online else 1), *inputs, *outputs, *dims, *bound, *clocks,
                 warps=launch_warps(device, width, stage, online=online, target_sm=program.worker.sm),
                 fp_fusion=config.compute_dtype == "float32", **block)
 
@@ -100,22 +104,24 @@ def _standalone(program, stage, inputs, outputs, shape, config):
     attrs = stage.attrs
     epilogues = stage.epilogues or (IDENTITY_EPILOGUE,) * len(outputs)
     both = isinstance(stage, RollingMeanStdStage)
+    batches = _batch if stage.is_batched else 1
+    rows = _rows(t) if stage.is_batched else t
     if both or stage.op in ("rolling_mean", "rolling_std"):
         width = config.block_n
-        program.add(ops_triton._rolling_kernel, (triton.cdiv(n, width), _batch),
+        program.add(ops_triton._rolling_kernel, (triton.cdiv(n, width), batches),
                     inputs[0], outputs[-1], outputs[0], t, n, attrs["window"],
                     attrs.get("ddof", 0), attrs.get("lag", 0), *epilogues[-1], *epilogues[0],
                     BLOCK_N=width, STD=both or stage.op == "rolling_std", BOTH=both)
     elif stage.op == "shift":
-        program.add(_shift, (triton.cdiv(t * n, 256), _batch),
+        program.add(_shift, (triton.cdiv(t * n, 256), batches),
                     inputs[0], outputs[0], t, n, attrs["periods"], BLOCK=256)
     elif stage.op == "cs_rank":
         block, warps = _rank_width(n)
-        program.add(_rank, (_rows(t), 1), inputs[0], inputs[0], outputs[0], t, n, *epilogues[0],
+        program.add(_rank, (rows, 1), inputs[0], inputs[0], outputs[0], t, n, *epilogues[0],
                     BLOCK=block, AVERAGE=attrs.get("ties") == "average", PAIR=False, RETURNS=False, warps=warps)
     else:
         for src, dst, epilogue in zip(inputs, outputs, epilogues, strict=True):
-            program.add(ops_triton._cross_section_kernel, (_rows(t), 1), src, dst, n, *epilogue,
+            program.add(ops_triton._cross_section_kernel, (rows, 1), src, dst, n, *epilogue,
                         BLOCK_N=1024, BATCHED=False, ZSCORE=stage.op == "cs_zscore", warps=8)
 
 
@@ -176,7 +182,7 @@ def build_program(worker, plan, prepared, split, config, data, metrics, start, p
     else:
         for stage in stages:
             inputs = [env[gid] for gid in stage.input_gids]
-            outputs = [program.array(t * n) for gid in stage.output_gids]
+            outputs = [program.array(t * n, fixed=gid not in plan.batched_gids) for gid in stage.output_gids]
             if isinstance(stage, FusedStage):
                 _fused(program, stage, inputs, outputs, bindings, config, shape, device)
             else:
