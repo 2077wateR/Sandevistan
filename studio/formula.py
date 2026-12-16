@@ -1,7 +1,6 @@
 """Restricted factor expressions. No Python eval, imports, attributes or code generation."""
 
 import ast
-import itertools
 import keyword
 import math
 import operator
@@ -46,13 +45,15 @@ BINARY = {
 }
 NAME = re.compile(r"[a-zA-Z][a-zA-Z0-9_]{0,31}")
 MAX_GRID = 256
+STREAM_LIMIT = 1_000_000
+MAX_AXIS = 4096
 
 
 def number(value, low=-1e12, high=1e12):
     return type(value) in (float, int) and low <= value <= high and math.isfinite(value)
 
 
-def check_axes(axes):
+def check_axes(axes, *, stream=False):
     if not isinstance(axes, list) or len(axes) > 8:
         raise ValueError("最多支持 8 个参数轴")
     params = {}
@@ -69,9 +70,32 @@ def check_axes(axes):
         if len(set(values)) != len(values):
             raise ValueError(f"{name} 包含重复值")
         params[name] = values
-    if math.prod(map(len, params.values())) > MAX_GRID:
-        raise ValueError(f"单次最多支持 {MAX_GRID} 组，请缩小参数范围")
+    limit = STREAM_LIMIT if stream else MAX_GRID
+    if math.prod(map(len, params.values())) > limit:
+        raise ValueError(f"单次最多支持 {limit} 组，请缩小参数范围")
+    if any(len(axis) > MAX_AXIS for axis in params.values()):
+        raise ValueError(f"单个参数最多支持 {MAX_AXIS} 个取值")
     return params
+
+
+class Combinations:
+    """Random access in Cartesian product order without allocating the product."""
+
+    def __init__(self, params):
+        self.axes = []
+        self.size = math.prod(map(len, params.values()))
+        stride = self.size
+        for name, values in params.items():
+            stride //= len(values)
+            self.axes.append((name, values, stride))
+
+    def __len__(self):
+        return self.size
+
+    def __getitem__(self, index):
+        if not 0 <= index < self.size:
+            raise IndexError(index)
+        return {name: values[index // stride % len(values)] for name, values, stride in self.axes}
 
 
 @dataclass(frozen=True)
@@ -86,8 +110,9 @@ class Info:
 class Formula:
     """Validate a restricted expression and lower its AST to a Sandevistan GPU graph."""
 
-    def __init__(self, code, axes):
-        self.params = check_axes(axes)
+    def __init__(self, code, axes, *, stream=False):
+        self.stream = stream
+        self.params = check_axes(axes, stream=stream)
         if not isinstance(code, str) or len(code) > 4096:
             raise ValueError("策略需要 1 至 4096 个字符")
         try:
@@ -130,7 +155,7 @@ class Formula:
             if any(isinstance(node, ast.Name) and node.id == key for node in ast.walk(root))
         ]
         self.warmup = info.warmup
-        self.combos = [dict(zip(self.params, row)) for row in itertools.product(*self.params.values())]
+        self.combos = Combinations(self.params)
 
     @staticmethod
     def fail(node, message):
@@ -203,25 +228,29 @@ class Formula:
 
     def build(self, inputs, params, call):
         env = {**inputs, **params}
-
-        def visit(n):
-            if isinstance(n, ast.Name):
-                return env[n.id]
-            if isinstance(n, ast.Constant):
-                return n.value
-            if isinstance(n, ast.UnaryOp):
-                return -visit(n.operand)
-            if isinstance(n, ast.BinOp):
-                return BINARY[type(n.op)](visit(n.left), visit(n.right))
-            if isinstance(n, ast.Compare):
-                return BINARY[type(n.ops[0])](visit(n.left), visit(n.comparators[0]))
-            fn = n.func.id
-            args = [int(visit(a)) if kind == "p" else visit(a) for a, kind in zip(n.args, FUNCTIONS[fn][0])]
-            return call(fn, *args)
-
         for key, node in self.steps:
             try:
-                env[key] = visit(node)
+                env[key] = _build_node(node, env, call)
             except (TypeError, ValueError, ArithmeticError) as exc:
                 self.fail(node, str(exc))
         return env[self.steps[-1][0]]
+
+
+def _build_node(n, env, call):
+    """Build a validated node without capturing GPU inputs in a recursive closure."""
+    if isinstance(n, ast.Name):
+        return env[n.id]
+    if isinstance(n, ast.Constant):
+        return n.value
+    if isinstance(n, ast.UnaryOp):
+        return -_build_node(n.operand, env, call)
+    if isinstance(n, ast.BinOp):
+        return BINARY[type(n.op)](_build_node(n.left, env, call), _build_node(n.right, env, call))
+    if isinstance(n, ast.Compare):
+        return BINARY[type(n.ops[0])](_build_node(n.left, env, call), _build_node(n.comparators[0], env, call))
+    fn = n.func.id
+    args = []
+    for arg, kind in zip(n.args, FUNCTIONS[fn][0]):
+        value = _build_node(arg, env, call)
+        args.append(int(value) if kind == "p" else value)
+    return call(fn, *args)

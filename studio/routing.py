@@ -108,7 +108,31 @@ def _assign(costs, windows, width):
             elapsed[i] + (startup if elapsed[i] == 0 else 0) + first[j] + increments[i]
             for i, (startup, first, _) in enumerate(costs)
         ]
-        for _ in range(width):
+        # For a large grid, find the common finish time in the arithmetic
+        # progressions of per-card completion times. Only the tied tail needs
+        # individual assignments. This estimate does not dispatch GPU work.
+        if len(costs) == 1:
+            counts[0] = width
+            elapsed[0] = finishes[0] + (width - 1) * increments[0]
+            continue
+        if width > 1024:
+            low = min(finishes)
+            high = min(t + (width - 1) * dt for t, dt in zip(finishes, increments))
+            for _ in range(56):
+                mid = (low + high) * .5
+                if mid == high or mid == low:
+                    break
+                before = [max(0, math.ceil((mid - t) / dt)) for t, dt in zip(finishes, increments)]
+                if sum(before) >= width:
+                    high = mid
+                else:
+                    low = mid
+                    counts[:] = before
+            for i, assigned in enumerate(counts):
+                if assigned:
+                    elapsed[i] = finishes[i] + (assigned - 1) * increments[i]
+                    finishes[i] += assigned * increments[i]
+        for _ in range(width - sum(counts)):
             rank = min(range(len(costs)), key=finishes.__getitem__)
             elapsed[rank] = finishes[rank]
             finishes[rank] += increments[rank]

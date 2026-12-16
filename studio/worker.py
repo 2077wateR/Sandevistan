@@ -1,4 +1,4 @@
-"""One isolated GPU job. JSON lines are also the SSH worker protocol."""
+"""GPU jobs. Only the local single-device scheduler opts into repeated requests."""
 
 import json
 import sys
@@ -36,10 +36,21 @@ def resolve_devices(request):
     return ordinal, demo_ordinal
 
 
-def main(*, pull=None):
+def main(*, pull=None, line=None):
     try:
-        request = json.loads(sys.stdin.buffer.readline()) if pull else json.load(sys.stdin.buffer)
+        if line is not None:
+            request = json.loads(line)
+            keys = {"config", "ordinal", "uuid"}
+            if request.get("stream") is True and request.get("shard") == [0, 1]:
+                keys.update(("stream", "shard"))
+            if set(request) != keys or not request["uuid"]:
+                raise ValueError("本机回测请求无效")
+        else:
+            request = json.loads(sys.stdin.buffer.readline()) if pull else json.load(sys.stdin.buffer)
         ordinal, demo_ordinal = resolve_devices(request)
+        streaming = request.get("stream") is True
+        if streaming and pull is None and line is not None:
+            from .guided_worker import pull
 
         def progress(done, total, message):
             send(done=done, total=total, message=message)
@@ -53,8 +64,10 @@ def main(*, pull=None):
             allocation=request.get("allocation"),
             pull=pull,
             demo_ordinal=demo_ordinal,
+            emit=send if streaming else None,
         )
         send(result=result)
+        return True
     except (ValueError, FileNotFoundError, ModuleNotFoundError, KeyError) as exc:
         send(error=str(exc)[:400])
     except Exception as exc:
@@ -66,4 +79,12 @@ def main(*, pull=None):
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--persistent"]:
+        # Return from main between requests so no result, input panel or
+        # exception traceback is retained while waiting for the next job.
+        for line in sys.stdin.buffer:
+            if not main(line=line):
+                break
+            del line
+    else:
+        main()

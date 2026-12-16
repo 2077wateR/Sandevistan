@@ -935,6 +935,40 @@ def _host_grid_parameter(value):
     return value.to(device="cpu", dtype=dtype, copy=True).resolve_neg().numpy()
 
 
+class _GridRankCache:
+    """One immutable return panel, shared by grid calls in the same window."""
+
+    def __init__(self, combinations):
+        self.combinations = combinations
+        self.returns = self.order = None
+
+    def clear(self):
+        self.returns = self.order = None
+        # Avoid repeating an unsuccessful allocation on each fixed-window batch.
+        self.combinations = 0
+
+    def prepare(self, returns, workspace, margin, peak):
+        from ._factor_metrics import _RETURN_SORT_ELEMENTS, prepare_wide_return_order
+
+        if self.returns is returns:
+            return self.order
+        device = returns.device
+        room = _device_room(device, _grid_memory(device), margin, peak)
+        # Float values and int32 indices survive the sort. Only one tile of
+        # masked inputs, int64 indices and temporary sort buffers is live.
+        scratch = 32 * min(_RETURN_SORT_ELEMENTS, returns.numel())
+        if room < workspace + 8 * returns.numel() + scratch:
+            self.clear()
+            return None
+        try:
+            self.order = prepare_wide_return_order(returns)
+        except torch.OutOfMemoryError:
+            self.clear()
+            return None
+        self.returns = returns
+        return self.order
+
+
 def grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
                 param_chunk_size: int | Literal["auto"] = "auto", config=None, warmup_bars=None,
                 fuse_online_ic: bool | Literal["auto"] | None = None,
@@ -968,7 +1002,8 @@ def grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
 def _grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None, param_chunk_size="auto",
                  config=None, warmup_bars=None, fuse_online_ic=None, portfolio_config=None, tradable_mask=None,
                  aligned_params=False, prefix_cache=None, next_params=None,
-                 vram_safety_margin_mb=None, peak_vram_mb=None, dates=None, capture_param_metadata=True):
+                 vram_safety_margin_mb=None, peak_vram_mb=None, dates=None, capture_param_metadata=True,
+                 rank_cache=None):
     auto = isinstance(param_chunk_size, str) and param_chunk_size == "auto"
     if not auto and (isinstance(param_chunk_size, bool) or not isinstance(param_chunk_size, int)
                      or param_chunk_size < 1):
@@ -1018,9 +1053,12 @@ def _grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
         try:
             chunk = choose_chunk(memory=memory)
         except MemoryError:
-            if prefix_cache is None or not prefix_cache.entries:
+            if rank_cache is not None and rank_cache.order is not None:
+                rank_cache.clear()
+            elif prefix_cache is None or not prefix_cache.entries:
                 raise
-            prefix_cache.clear()
+            if prefix_cache is not None:
+                prefix_cache.clear()
             chunk = choose_chunk(memory=_grid_memory(device))
     else:
         chunk = min(param_chunk_size, p, 65535)
@@ -1035,6 +1073,19 @@ def _grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
             mask = mask.to(device=device, memory_format=torch.contiguous_format).contiguous()[start_idx:]
         net = torch.zeros((p, t), device=device, dtype=torch.float64)
         turnover = torch.zeros_like(net)
+    wide_order = None
+    if (rank_ic is not None and cross_triton._HAS_GLUON_RANK
+            and grid_eval._PAIR_RANK_TILE_LIMIT < shape[1] <= grid_eval._RANK_TILE_LIMIT
+            and (p if rank_cache is None else rank_cache.combinations) >= 4):
+        from ._factor_metrics import daily_wide_factor_spearman
+
+        if rank_cache is None:
+            rank_cache = _GridRankCache(p)
+        workspace = _grid_reuse_workspace(
+            plan, shape, chunk, rank_ic=True, portfolio_config=portfolio_config,
+            masked=mask is not None, portfolio_output_bytes=32 * p * t if portfolio_config else 0,
+        )
+        wide_order = rank_cache.prepare(returns, workspace, vram_safety_margin_mb, peak_vram_mb)
     cache = prefix_cache
     reuse = None
     finished = False
@@ -1060,7 +1111,10 @@ def _grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
             factor = _grid_chunk(plan, config, prepared, bindings, start, stop, reuse=reuse)
             if ic is not None:
                 _daily_pearson(factor, returns, ic[start:stop])
-            if rank_ic is not None:
+            if wide_order is not None:
+                for j in range(stop - start):
+                    daily_wide_factor_spearman(factor[j:j + 1], returns, rank_ic[start + j:start + j + 1], wide_order)
+            elif rank_ic is not None:
                 _daily_spearman(factor, returns, rank_ic[start:stop], return_order=return_order)
             if portfolio_config is not None:
                 daily, traded = _portfolio_series(factor[:, start_idx:], returns[start_idx:], portfolio_config, mask)

@@ -50,7 +50,7 @@ def plan_ranges(cfg, formula, dates):
         if last - start < 2:
             raise ValueError(f"{label}预热及结算后不足两个交易日，请延长区间或缩短窗口")
         plans.append((max(0, start - max(128, warmup)), start, last))
-    if sum(last - start for _, start, last in plans) * len(formula.combos) > 160_000:
+    if not formula.stream and sum(last - start for _, start, last in plans) * len(formula.combos) > 160_000:
         raise ValueError("组合数与所有时段结算日总数的乘积不能超过 16 万，请减少组合或缩短时段")
     return plans
 
@@ -284,7 +284,12 @@ def load_market(cfg, formula, device):
         base = csv_path(key)
         with np.load(base.with_suffix(".npz"), allow_pickle=False) as data:
             dates = data["dates"]
-            source = {k: data[k] for k in BASE if k in data}
+            # NPZ members are compressed independently. Do not inflate unused
+            # OHLC columns just to discard them when slicing the window.
+            needed.add("volume")
+            if "vwap" in needed:
+                needed.add("amount")
+            source = {k: data[k] for k in BASE if k in needed and k in data.files}
         meta = json.loads(base.with_suffix(".json").read_bytes())
     if cfg["mode"] == "top_k" and cfg["topK"] > meta["count"]:
         raise ValueError(f"持仓数超过数据集的 {meta['count']} 个标的")

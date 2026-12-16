@@ -36,7 +36,7 @@ import {
   type Chat,
   type Turn,
 } from './assistantChats.ts'
-import { type Config, type Bootstrap, type Run, idLabel } from './model.ts'
+import { type Config, type Bootstrap, type RunView as Run, idLabel } from './model.ts'
 import './assistant.css'
 
 const ChatTools = lazy(() => import('./ChatTools.tsx'))

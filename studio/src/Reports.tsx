@@ -13,7 +13,7 @@ import {
 import { Checkbox } from './prism/shared/arc/free/checkbox/checkbox'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from './prism/shared/arc/free/tabs/tabs'
 import { Input } from './prism/shared/dashboardcn/primitives/input'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -30,7 +30,8 @@ import {
 } from 'lucide-react'
 import {
   type Row,
-  type Run,
+  type Brief,
+  type RunView as Run,
   type TransferStats,
   cardName,
   type Field,
@@ -55,6 +56,7 @@ import { Sparkline } from './Chart.tsx'
 import { Sensitivity } from './Sensitivity.tsx'
 import { PeriodResults } from './PeriodResults.tsx'
 import { TableScroll } from './TableScroll.tsx'
+import { preview, useStreamQuery } from './useStream.ts'
 
 const main: Field[] = ['total', 'annual_return', 'sharpe', 'max_drawdown', 'win_rate', 'ic_mean', 'icir']
 const factor: Field[] = [
@@ -243,7 +245,8 @@ type GridSort = { field: string; direction: 'ascending' | 'descending' }
 
 function GridTable({
   run,
-  row,
+  rangeIndex,
+  rowId,
   select,
   isIC,
   filter,
@@ -251,12 +254,13 @@ function GridTable({
   onApply,
 }: {
   run: Run
-  row: Row
+  rangeIndex: number
+  rowId: number
   select: (id: number) => void
   isIC: boolean
   filter: { profit: boolean; ic: boolean; sharpe: string }
   reset: () => void
-  onApply: (row: Row) => void
+  onApply: (row: Brief) => void
 }) {
   const sortActions = {
     default: { Icon: ArrowUpDown, next: 'ascending', description: tr('升序排列') },
@@ -270,18 +274,19 @@ function GridTable({
     field: defaultField,
     direction: 'descending',
   }
-  const [detail, setDetail] = useState<Row | null>(null)
+  const [detail, setDetail] = useState<Brief | null>(null)
   const [current, setPage] = useState(0)
+  useEffect(() => setPage(0), [filter, rangeIndex])
   const axes = run.config.axes
-  const read = (r: Row, key: string): Metric =>
+  const read = (r: Brief, key: string): Metric =>
     key === 'id' ? r.id : key.startsWith('p:') ? r.params[key.slice(2)] : r.metrics[key as Field]
-  const rows = run.rows.filter(
+  const local = run.rows.filter(
     (r) =>
       (!filter.profit || (r.metrics.total ?? 0) > 0) &&
       (!filter.ic || (r.metrics.ic_mean ?? 0) > 0) &&
       (!filter.sharpe || (r.metrics.sharpe ?? -Infinity) >= Number(filter.sharpe)),
   )
-  rows.sort((a, b) => {
+  local.sort((a, b) => {
     const l = read(a, order.field),
       r = read(b, order.field)
     if (l === r) return a.id - b.id
@@ -289,7 +294,24 @@ function GridTable({
     if (r == null) return -1
     return (l - r) * (order.direction === 'descending' ? -1 : 1)
   })
-  const page = Math.min(current, Math.max(0, Math.ceil(rows.length / size) - 1))
+  const { data, error, retry } = useStreamQuery<{ rows: Brief[]; count: number; offset: number }>(
+    'runs/page',
+    run.paged
+      ? {
+          id: run.id,
+          window: rangeIndex,
+          offset: current * size,
+          limit: size,
+          ...order,
+          ...filter,
+          sharpe: filter.sharpe ? Number(filter.sharpe) : null,
+        }
+      : null,
+    run.counts?.[rangeIndex],
+  )
+  const count = run.paged ? (data?.count ?? 0) : local.length
+  const page = data ? data.offset / size : Math.min(current, Math.max(0, Math.ceil(count / size) - 1))
+  const rows = run.paged ? (data?.rows ?? []) : local.slice(page * size, page * size + size)
   const header = (field: string, title: string) => {
     const direction = sort?.field === field ? sort.direction : undefined
     const { Icon, next, description } = sortActions[direction ?? 'default']
@@ -309,7 +331,7 @@ function GridTable({
       </TableHead>
     )
   }
-  const value = (r: Row, key: Field) => (
+  const value = (r: Brief, key: Field) => (
     <td key={key} className={colorOf(key, r.metrics[key])}>
       {metric(key, r.metrics[key])}
     </td>
@@ -343,10 +365,10 @@ function GridTable({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rows.slice(page * size, page * size + size).map((r) => (
+            {rows.map((r) => (
               <TableRow
                 key={r.id}
-                data-selected={r.id === row.id}
+                data-selected={r.id === rowId}
                 onClick={() => select(r.id)}
                 className="selectable"
               >
@@ -355,7 +377,7 @@ function GridTable({
                     type="button"
                     className="choose"
                     aria-label={tr('查看组合 {0}', idLabel(r.id))}
-                    aria-pressed={r.id === row.id}
+                    aria-pressed={r.id === rowId}
                     onClick={(e) => {
                       e.stopPropagation()
                       select(r.id)
@@ -371,7 +393,7 @@ function GridTable({
                 {cols.map((key) => value(r, key))}
                 {!isIC && (
                   <TableCell>
-                    <Sparkline values={r.curves.gain} />
+                    <Sparkline values={preview(r)} />
                   </TableCell>
                 )}
                 <TableCell>
@@ -391,14 +413,27 @@ function GridTable({
           </TableBody>
         </Table>
       </TableScroll>
-      {!rows.length ? (
+      {error ? (
+        <div className="warning" role="alert">
+          {error}
+          <button className="plain" onClick={retry}>
+            {tr('重试')}
+          </button>
+        </div>
+      ) : run.paged && !data ? (
+        <p role="status" className="table-note">
+          {tr('正在加载')}
+        </p>
+      ) : !rows.length && run.counts?.[rangeIndex] === 0 ? (
+        <Empty title={tr('此时段暂无已保存结果')} icon={ScanSearch} />
+      ) : !rows.length ? (
         <Empty title={tr('没有符合条件的组合')} icon={ScanSearch}>
           <button type="button" className="button" onClick={reset}>
             {tr('清空筛选')}
           </button>
         </Empty>
       ) : (
-        <Pages count={rows.length} index={page} size={size} change={setPage} />
+        <Pages count={count} index={page} size={size} change={setPage} />
       )}
       {detail && (
         <Modal
@@ -470,6 +505,7 @@ export function Reports({
   report,
   rangeIndex,
   changeRange,
+  rowId,
   row,
   select,
   tab,
@@ -479,17 +515,19 @@ export function Reports({
   report: Run | null
   rangeIndex: number
   changeRange: (index: number) => void
+  rowId: number
   row: Row | undefined
   select: (id: number) => void
   tab: Tab
   setTab: (tab: Tab) => void
-  onApply: (row: Row) => void
+  onApply: (row: Brief) => void
 }) {
   const [show, setShow] = useState(false)
   const run = report && periodView(report, rangeIndex)
   const [filter, setFilter] = useState(clean)
   const filters = Number(filter.ic) + Number(filter.profit) + Number(!!filter.sharpe)
   const canFilter = tab === 'grid' || tab === 'ic'
+  const partial = run?.stream && run.state !== 'done'
   return (
     <Tabs asChild value={tab} onValueChange={(value) => setTab(value as Tab)}>
       <section className="panel reports">
@@ -497,7 +535,8 @@ export function Reports({
           <div className="arc-ui studio-control report-tabs">
             <TabsList className="tabs" aria-label={tr('回测报表')}>
               <TabsTrigger value="grid">
-                {tr('网格结果')} <span className="count">{run?.rows.length ?? 0}</span>
+                {tr('网格结果')}{' '}
+                <span className="count">{run?.counts?.[rangeIndex] ?? run?.rows.length ?? 0}</span>
               </TabsTrigger>
               {!!report?.extraResults?.length && <TabsTrigger value="ranges">{tr('时段对比')}</TabsTrigger>}
               <TabsTrigger value="heat">{tr('参数热图')}</TabsTrigger>
@@ -526,6 +565,10 @@ export function Reports({
               <button
                 className="button compact"
                 type="button"
+                disabled={partial && tab !== 'days' && tab !== 'months'}
+                title={
+                  partial && tab !== 'days' && tab !== 'months' ? tr('请在回测完成后导出全量网格') : undefined
+                }
                 onClick={() => exportCsv(report, row, tab, rangeIndex)}
               >
                 <Download size={15} />
@@ -580,33 +623,34 @@ export function Reports({
           </div>
         )}
         <TabsContent forceMount value={tab} className="report-body">
-          {report && run && row ? (
-            tab === 'ranges' ? (
-              <PeriodResults
-                report={report}
-                row={row}
-                index={rangeIndex}
-                change={changeRange}
-                select={select}
-              />
-            ) : tab === 'months' ? (
+          {run && canFilter ? (
+            <GridTable
+              key={tab}
+              rowId={rowId}
+              run={run}
+              rangeIndex={rangeIndex}
+              isIC={tab === 'ic'}
+              select={select}
+              filter={filter}
+              reset={() => setFilter(clean)}
+              onApply={onApply}
+            />
+          ) : report && tab === 'ranges' ? (
+            <PeriodResults
+              report={report}
+              rowId={rowId}
+              index={rangeIndex}
+              change={changeRange}
+              select={select}
+            />
+          ) : report && run && row ? (
+            tab === 'months' ? (
               <Monthly row={row} />
             ) : tab === 'days' ? (
               <Daily key={rangeIndex + '-' + row.id} row={row} run={run} />
             ) : tab === 'heat' ? (
-              <Sensitivity run={run} row={row} select={select} />
-            ) : (
-              <GridTable
-                key={tab}
-                row={row}
-                run={run}
-                isIC={tab === 'ic'}
-                select={select}
-                filter={filter}
-                reset={() => setFilter(clean)}
-                onApply={onApply}
-              />
-            )
+              <Sensitivity run={run} row={row} select={select} rangeIndex={rangeIndex} />
+            ) : null
           ) : (
             <Empty
               title={tr('暂无报告')}
@@ -615,7 +659,7 @@ export function Reports({
             />
           )}
         </TabsContent>
-        {run && (
+        {run && run.dates.length > 0 && (
           <div className="report-source">
             <Check size={13} />{' '}
             {tr(

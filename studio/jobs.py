@@ -6,16 +6,18 @@ import logging
 import os
 import re
 import signal
+import sqlite3
 import subprocess
 import time
 import uuid
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import nullcontext, suppress
 from copy import deepcopy
 from datetime import datetime, timezone
-from threading import Lock, Thread, Timer
+from threading import Condition, Lock, Thread, Timer
 
-from . import parallel, routing
+from . import parallel, routing, stream_store
 from .devices import (
     MISSING_PASSWORD,
     auto_prepare,
@@ -29,8 +31,10 @@ from .devices import (
 from .engine import validate
 from .market import ROOT, STATE, requested_ranges
 from .records import file_lock, remove_records
+from .streaming import Pipeline
 
 logger = logging.getLogger(__name__)
+_WORKER_IDLE_SECONDS = 120
 
 
 def encode(obj):
@@ -46,6 +50,12 @@ def run_path(identifier):
 def history():
     reports = []
     with file_lock:
+        for path in (STATE / "runs").glob("*.sqlite"):
+            try:
+                with stream_store.reader(path) as db:
+                    reports.append(stream_store.summary(db))
+            except (FileNotFoundError, ValueError, sqlite3.Error):
+                logger.warning("Skipping unreadable streaming report %s", path.name)
         for path in (STATE / "runs").glob("*.json"):
             try:
                 if path.with_suffix(".gz").exists():
@@ -64,7 +74,7 @@ def remove_run(identifier):
 def remove_runs(identifiers):
     if not isinstance(identifiers, list) or not identifiers:
         raise ValueError("请求格式无效")
-    remove_records([run_path(key) for key in identifiers], ".gz")
+    remove_records([run_path(key) for key in identifiers], ".gz", standalone=".sqlite")
 
 
 def check_result(result, cfg, combos):
@@ -92,10 +102,17 @@ def check_result(result, cfg, combos):
             raise ValueError(f"时段 {i + 1} 的日期或逐日结果不完整")
 
 
-def persist(result, identifier, node_name=None):
-    path = run_path(identifier)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    result.update(id=identifier, time=datetime.now(timezone.utc).isoformat(), node=node_name)
+def _prepare_report(result, identifier, node_name, *, scheduling=None, encoded=None):
+    extra = {"id": identifier, "time": datetime.now(timezone.utc).isoformat(), "node": node_name}
+    if scheduling is not None:
+        extra["scheduling"] = scheduling
+    # The local worker has already serialized the full, validated result.
+    # Append only scheduler-owned fields. Remote/merged results are re-encoded.
+    if encoded is not None and result.keys().isdisjoint(extra):
+        body = encoded[:-1] + b"," + encode(extra)[1:]
+    else:
+        body = encode(result | extra)
+    result.update(extra)
     best = max(
         result["rows"],
         key=lambda r: r["metrics"]["sharpe"] if r["metrics"]["sharpe"] is not None else -float("inf"),
@@ -107,15 +124,22 @@ def persist(result, identifier, node_name=None):
         if key in result:
             metadata[key] = result[key]
     metadata.update(count=len(result["rows"]), best=best["metrics"], params=best["params"])
-    for suffix, content in (
-        (".gz", gzip.compress(encode(result), compresslevel=3)),
-        (".json", encode(metadata)),
-    ):
+    return metadata, gzip.compress(body, compresslevel=3)
+
+
+def _publish_report(identifier, metadata, compressed):
+    path = run_path(identifier)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for suffix, content in ((".gz", compressed), (".json", encode(metadata))):
         tmp = path.with_suffix(".tmp")
         tmp.write_bytes(content)
         tmp.chmod(0o600)
         tmp.replace(path.with_suffix(suffix))
     return metadata
+
+
+def persist(result, identifier, node_name=None):
+    return _publish_report(identifier, *_prepare_report(result, identifier, node_name))
 
 
 def local_target(ordinal, identity, cards):
@@ -247,44 +271,117 @@ def _terminate(proc):
             pass
 
 
+def _retire_worker(proc):
+    # Popen.__exit__ flushes stdin again on close. After a failed write, that
+    # can raise a second BrokenPipeError even though the child has been reaped.
+    with suppress(BrokenPipeError), proc:
+        _terminate(proc)
+
+
 class Scheduler:
     def __init__(self):
         self.lock = Lock()
+        self._finished = Condition(self.lock)
         self.jobs = OrderedDict()
         self.active = None
         self._processes = {}
+        self._idle = None
+        self._closed = False
+
+    def _take_idle(self, key=None):
+        """Under the scheduler lock, claim a matching process or retire it."""
+        if self._idle is None:
+            return None
+        identity, proc, timer = self._idle
+        self._idle = None
+        timer.cancel()
+        if key == identity and proc.poll() is None:
+            return proc
+        _retire_worker(proc)
+        return None
+
+    def _park(self, key, proc):
+        def expire():
+            with self.lock:
+                # A cancelled timer may have already started before a new job.
+                if self._idle is not None and self._idle[2] is timer:
+                    self._take_idle()
+
+        timer = Timer(_WORKER_IDLE_SECONDS, expire)
+        timer.daemon = True
+        self._idle = key, proc, timer
+        try:
+            timer.start()
+        except RuntimeError:
+            # Losing the optional idle timer must not leave an unbounded worker.
+            self._take_idle()
+            logger.warning("Cannot start GPU worker idle timer", exc_info=True)
+
+    def close(self):
+        """Release any idle CUDA context and stop accepting jobs."""
+        with self.lock:
+            self._closed = True
+            self._take_idle()
+            active = self.active
+            if active and self.jobs[active].get("stream"):
+                self.jobs[active].update(pausing=True, message="正在保存当前批次")
+                if self._finished.wait_for(lambda: self.active is None, timeout=2):
+                    return
+        if active:
+            self.cancel(active, expired=True)
 
     @property
     def process(self):
         return self._processes.get(0)
 
-    def status(self, identifier=None):
+    def status(self, identifier=None, *, wait=False):
         with self.lock:
             job = self.jobs.get(identifier or self.active)
             if identifier and not job:
                 raise ValueError("未找到该任务，服务可能已重启")
+            if wait and job and job.get("kind") != "mining":
+                self._finished.wait_for(
+                    lambda: job["state"] != "running" and (not job.get("stream") or self.active != job["id"]),
+                    timeout=0.45,
+                )
             return deepcopy(job) if job else None
 
     def submit(self, payload):
+        payload = dict(payload)
+        streaming = payload.pop("stream", False)
+        resume = payload.pop("resume", None)
+        if type(streaming) is not bool or (resume is not None and not streaming):
+            raise ValueError("请求格式无效")
         cfg = payload.get("config")
-        formula = validate(cfg)
+        formula = validate(cfg, stream=streaming)
         width, periods = len(formula.combos), len(requested_ranges(cfg))
+        restored = 0
+        if resume is not None:
+            with file_lock, stream_store.reader(run_path(resume).with_suffix(".sqlite")) as db:
+                checkpoint = stream_store.summary(db)
+            if checkpoint["state"] != "paused" or checkpoint["config"] != cfg:
+                raise ValueError("断点与当前策略不一致，请恢复原配置")
+            restored = checkpoint["done"]
         targets = _targets(payload, cfg, width, periods)
         policy = payload.get("scheduling", "auto" if len(targets) > 1 else "manual")
         targets, decision = routing.schedule(STATE, cfg, formula, targets, policy)
-        identifier = uuid.uuid4().hex
+        identifier = resume or uuid.uuid4().hex
         job = {
             "id": identifier,
             "name": cfg["name"],
             "dataset": cfg["dataset"],
-            "done": 0,
+            "done": restored,
             "total": width * periods,
             "message": "正在启动 GPU 进程",
             "state": "running",
         }
+        if streaming:
+            job.update(stream=True, resuming=resume is not None, restored=restored)
+            for rank, (_, request) in enumerate(targets):
+                request.update(stream=True, shard=[rank, len(targets)])
         if decision:
             job.update(scheduling=decision, message=decision["reason"])
-        if len(targets) == 1:
+        if len(targets) == 1 and not streaming:
             thread = Thread(
                 target=self._execute, args=(identifier, *targets[0], formula.combos), daemon=True
             )
@@ -294,7 +391,9 @@ class Scheduler:
                     "node": node["name"] if node else None,
                     "ordinal": request.get("package", request)["ordinal"],
                     "done": 0,
-                    "total": 0 if decision else sum(map(len, parallel.partition(width, periods, i, len(targets)))),
+                    "total": 0 if (decision and len(targets) > 1) or resume else sum(
+                        map(len, parallel.partition(width, periods, i, len(targets)))
+                    ),
                     "message": "等待启动",
                 }
                 for i, (node, request) in enumerate(targets)
@@ -306,9 +405,14 @@ class Scheduler:
         """Reserve the shared GPU slot for a backtest or a local research plugin."""
         identifier = job["id"]
         with self.lock:
+            if self._closed:
+                raise ValueError("工作台正在关闭")
             if self.active:
                 raise ValueError("已有任务运行中，请等待完成或取消")
+            if job.get("kind") == "mining" or ("devices" in job and len(job["devices"]) != 1):
+                self._take_idle()
             self.jobs[identifier] = job
+            self.jobs.move_to_end(identifier)
             self.active = identifier
             while len(self.jobs) > 32:
                 self.jobs.popitem(last=False)
@@ -318,6 +422,16 @@ class Scheduler:
                 self.active = None
                 del self.jobs[identifier]
                 raise
+            return deepcopy(job)
+
+    def pause(self, identifier):
+        with self.lock:
+            if not identifier or identifier != self.active:
+                raise ValueError("该任务已经结束")
+            job = self.jobs[identifier]
+            if not job.get("stream") or job["state"] != "running":
+                raise ValueError("该任务不支持暂停")
+            job.update(pausing=True, message="正在保存当前批次")
             return deepcopy(job)
 
     def cancel(self, identifier, expired=False):
@@ -334,6 +448,7 @@ class Scheduler:
                 state="error" if expired else "cancelled",
                 message=message,
             )
+            self._finished.notify_all()
             self._stop()
             return deepcopy(job)
 
@@ -367,12 +482,17 @@ class Scheduler:
     def _worker(self, job, rank, node, request, guided=None):
         with ssh_options(node) as options:
             target = None if "package" in request else node
-            command = worker_command(target, guided=True) if guided else worker_command(target)
+            stream = request.get("stream")
+            keep = (node is None and ((not guided and "shard" not in request) or (stream and guided.size == 1))
+                    and "package" not in request and bool(request.get("uuid"))
+                    and os.environ.get("SDV_STUDIO_REUSE_WORKER") != "0")
+            command = worker_command(target, guided=True) if guided and not keep else worker_command(target)
+            key = (request["ordinal"], request["uuid"]) if keep else None
             with self.lock:
                 if job["state"] != "running":
-                    return
-                proc = subprocess.Popen(
-                    command,
+                    return None, None
+                proc = self._take_idle(key) or subprocess.Popen(
+                    [*command, "--persistent"] if keep else command,
                     cwd=ROOT,
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
@@ -381,12 +501,12 @@ class Scheduler:
                     **options,
                 )
                 self._processes[rank] = proc
-            result = None
+            result = encoded = None
             try:
-                with proc:
+                with nullcontext() if keep else proc:
                     try:
                         proc.stdin.write(encode(request) + b"\n")
-                        if guided:
+                        if guided or keep:
                             proc.stdin.flush()
                         else:
                             proc.stdin.close()
@@ -396,13 +516,18 @@ class Scheduler:
                             event = json.loads(line)
                             if "error" in event:
                                 raise ValueError(event["error"])
-                            if "claim" in event:
+                            if stream and ("window" in event or "batch" in event):
+                                if result is not None:
+                                    raise ValueError("显卡重复返回了回测结果")
+                                guided.receive(rank, event)
+                            elif "claim" in event:
                                 if not guided or result is not None or len(event) != 1:
                                     raise ValueError("显卡任务分配无效")
-                                batch = self._claim(job, rank, guided, event["claim"])
+                                batch = (guided.claim(rank, event["claim"]) if stream
+                                         else self._claim(job, rank, guided, event["claim"]))
                                 proc.stdin.write(encode(batch) + b"\n")
                                 proc.stdin.flush()
-                                if guided.window[rank] == guided.periods:
+                                if not keep and guided.window[rank] == guided.periods:
                                     proc.stdin.close()
                             elif "result" in event:
                                 if result is not None:
@@ -410,7 +535,19 @@ class Scheduler:
                                 if guided and guided.window[rank] != guided.periods:
                                     raise ValueError("显卡未返回分配的时段")
                                 result = event["result"]
+                                if keep:
+                                    # Only use the compact single-key envelope emitted by
+                                    # our own worker. Other JSON layouts take the safe path.
+                                    prefix = b'{"result":'
+                                    if len(event) == 1 and line.startswith(prefix + b"{") and line.endswith(b"}}\n"):
+                                        encoded = line[len(prefix):-2]
+                                    break
                             elif "done" in event:
+                                if stream:
+                                    # Only committed rows count toward streaming progress.
+                                    with self.lock:
+                                        job["devices"][rank]["message"] = str(event["message"])[:200]
+                                    continue
                                 if "devices" in job and event.get("total") != job["devices"][rank]["total"]:
                                     raise ValueError(
                                         "任务数量不匹配，请更新远端 Studio 或使用自动准备运行包"
@@ -425,19 +562,24 @@ class Scheduler:
                 if result is not None:
                     raise
             finally:
-                with self.lock:
-                    self._processes.pop(rank, None)
+                # Keep a reusable process cancellable through validation and
+                # persistence. Only a fully published job may return it to idle.
+                if not keep:
+                    with self.lock:
+                        self._processes.pop(rank, None)
         if proc.returncode or result is None:
             if node and node["auth"] == "password" and proc.returncode == 255:
                 raise ValueError("SSH 连接中断，请检查主机指纹、账号和密码，再重新检测显卡")
-            if guided and target and proc.returncode != 255 and not any(guided.assigned[rank]):
+            if guided and target and proc.returncode != 255 and (stream or not any(guided.assigned[rank])):
                 raise ValueError("远端项目未能启动动态分配，请更新远端 Studio 或使用自动准备运行包")
             if node:
                 raise ValueError("远程任务中断，请检查 SSH、项目路径、远端环境及行情文件")
             raise ValueError("GPU 进程提前结束，请检查本机驱动、显存和服务日志")
-        if "devices" in job:
+        if stream:
+            guided.flush(rank)
+        elif "devices" in job:
             self._progress(job, rank, job["devices"][rank]["total"], "已完成")
-        return result
+        return result, encoded
 
     def _execute(self, identifier, node, request, combos):
         self._run_group(identifier, [(node, request)], combos)
@@ -455,31 +597,48 @@ class Scheduler:
         timer = Timer(1800, self.cancel, args=(identifier, True))
         timer.daemon = True
         pool = None
+        pipeline = None
         label = ""
+        node, request = targets[0]
         try:
-            timer.start()
-            node, request = targets[0]
+            if job.get("stream"):
+                pipeline = Pipeline(run_path(identifier).with_suffix(".sqlite"), self, job, targets, combos)
+            else:
+                timer.start()
             cfg = request["config"]
-            if len(targets) == 1:
-                result = self._worker(job, 0, node, request)
+            encoded = None
+            if len(targets) == 1 and not pipeline:
+                result, encoded = self._worker(job, 0, node, request)
                 name = node["name"] if node else None
             else:
                 results = [None] * len(targets)
-                guided = None
-                if "scheduling" in job:
+                guided = pipeline
+                if not pipeline and "scheduling" in job:
                     guided = parallel.Guided(len(combos), len(requested_ranges(cfg)), len(targets))
                 # Handle errors before shutdown waits for the other processes.
                 pool = ThreadPoolExecutor(max_workers=len(targets), thread_name_prefix="studio-gpu")
                 futures = {
                     pool.submit(self._worker, job, i, *target, guided): i for i, target in enumerate(targets)
                 }
-                for future in as_completed(futures):
+                for future in (pipeline.completed(futures) if pipeline else as_completed(futures)):
                     rank = futures[future]
                     lane = job["devices"][rank]
                     label = f"{lane['node'] or '本机'} GPU {lane['ordinal']} · "
-                    results[rank] = future.result()
+                    results[rank], _ = future.result()
                     label = ""
                 if job["state"] != "running":
+                    return
+                if pipeline:
+                    stats = pipeline.verify(results)
+                    with self.lock:
+                        if job["state"] != "running":
+                            return
+                        complete = not job.get("pausing") or job["done"] == job["total"]
+                        pipeline.store.finish(stats, time.monotonic() - started, complete)
+                        job.update(state="done" if complete else "paused", pausing=False,
+                                   message="回测完成" if complete else "回测已暂停，进度已保存")
+                        if complete:
+                            self._observe(targets, dict(stats, config=cfg))
                     return
                 result = parallel.merge(results, cfg, combos, targets, time.monotonic() - started, guided=guided)
                 names = list(dict.fromkeys(d["node"] or "本机" for d in result["devices"]))
@@ -487,15 +646,13 @@ class Scheduler:
             if job["state"] != "running":
                 return
             check_result(result, cfg, combos)
-            if "scheduling" in job:
-                result["scheduling"] = job["scheduling"]
+            # Compression can take longer than the compute stage. Allow status
+            # and cancellation while preparing it, then serialize publication.
+            prepared = _prepare_report(result, identifier, name, scheduling=job.get("scheduling"), encoded=encoded)
             with self.lock:
                 if job["state"] == "running":
-                    persist(result, identifier, name)
-                    try:
-                        routing.observe(STATE, targets, result)
-                    except (OSError, TypeError, KeyError, ValueError, OverflowError):
-                        logger.warning("Cannot update optional GPU timing hints", exc_info=True)
+                    _publish_report(identifier, *prepared)
+                    self._observe(targets, result)
                     job.update(state="done", message="回测完成", done=job["total"])
         except Exception as exc:  # noqa: BLE001 - report any worker failure at the job boundary
             self._fail(job, exc, label)
@@ -503,7 +660,32 @@ class Scheduler:
             timer.cancel()
             if pool is not None:
                 pool.shutdown(cancel_futures=True)
+            if pipeline:
+                try:
+                    pipeline.close()
+                    discard = job["state"] == "cancelled" or (job["state"] == "error" and not job["done"])
+                    if discard and not job["resuming"]:
+                        remove_run(identifier)
+                except (OSError, sqlite3.Error):
+                    # A reader can temporarily keep a database open on Windows.
+                    # Always release the GPU slot, even if report cleanup fails.
+                    logger.exception("Cannot close or remove report %s", identifier)
             with self.lock:
+                # One-shot workers already closed their pipes in _worker.
+                proc = self._processes.pop(0, None)
+                if proc is not None:
+                    if not self._closed and job["state"] == "done" and proc.poll() is None:
+                        self._park((request["ordinal"], request["uuid"]), proc)
+                    else:
+                        _retire_worker(proc)
                 self._stop()
                 self.active = None
                 self._processes.clear()
+                self._finished.notify_all()
+
+    @staticmethod
+    def _observe(targets, result):
+        try:
+            routing.observe(STATE, targets, result)
+        except (OSError, TypeError, KeyError, ValueError, OverflowError):
+            logger.warning("Cannot update optional GPU timing hints", exc_info=True)

@@ -1,7 +1,9 @@
+import { streamMessages } from './streamMessages.ts'
 import { assistantMessages } from './assistantMessages.ts'
 import { miningMessages } from './miningMessages.ts'
 // Simplified Chinese source text → [English, Korean, Japanese]. Keep placeholders in every translation.
 export const messages = {
+  ...streamMessages,
   ...assistantMessages,
   ...miningMessages,
   // App

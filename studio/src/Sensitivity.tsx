@@ -10,9 +10,11 @@ import {
   type Field,
   type Metric,
   type Row,
-  type Run,
+  type Brief,
+  type RunView as Run,
 } from './model.ts'
-import { Empty, SelectField } from './ui.tsx'
+import { Empty, Pages, SelectField } from './ui.tsx'
+import { combinationId, useStreamQuery } from './useStream.ts'
 
 const fields: Field[] = [
   'sharpe',
@@ -25,7 +27,7 @@ const fields: Field[] = [
   'icir',
   'calmar',
 ]
-type Props = { run: Run; row: Row; select: (id: number) => void }
+type Props = { run: Run; row: Row; select: (id: number) => void; rangeIndex: number }
 
 function heatMetric(field: Field, raw: Metric) {
   if (raw == null || !Number.isFinite(raw)) return { value: null, label: '—' }
@@ -45,11 +47,37 @@ function heatColor(value: Metric, low: number, high: number) {
   return `color-mix(in srgb, ${color} ${Math.round(9 + strength * 27)}%, var(--surface))`
 }
 
-export function Sensitivity({ run, row, select }: Props) {
+export function Sensitivity({ run, row, select, rangeIndex }: Props) {
   const { axes } = run.config
   const [field, changeField] = useState<Field>('sharpe')
   const [[x, y], setAxes] = useState([axes[0]?.name, axes[1]?.name])
   const [focus, focusCell] = useState<number | null>(null)
+  const [tile, setTile] = useState<number>()
+  const horizontal = axes.find((a) => a.name === x)
+  const vertical = axes.find((a) => a.name === y)
+  const across = horizontal?.values ?? []
+  const down = vertical?.values ?? [0]
+  const width = run.paged ? 16 : Math.max(1, across.length, down.length)
+  const columns = Math.max(1, Math.ceil(across.length / width))
+  const pages = columns * Math.ceil(down.length / width)
+  const current =
+    tile ??
+    Math.floor(Math.max(0, across.indexOf(row.params[x])) / width) +
+      columns * Math.floor(Math.max(0, down.indexOf(row.params[y])) / width)
+  const left = (current % columns) * width,
+    top = Math.floor(current / columns) * width
+  const shown = across.slice(left, left + width)
+  const levels = down.slice(top, top + width)
+  const ids = run.paged
+    ? levels.flatMap((b) =>
+        shown.map((a) => combinationId(run, { ...row.params, [x]: a, ...(vertical ? { [y]: b } : {}) })),
+      )
+    : []
+  const { data, error, retry } = useStreamQuery<Brief[][]>(
+    'runs/selection',
+    ids.length ? { id: run.id, ids, window: rangeIndex } : null,
+    run.counts?.[rangeIndex],
+  )
   if (!axes.length)
     return (
       <Empty
@@ -58,11 +86,10 @@ export function Sensitivity({ run, row, select }: Props) {
         icon={Grid2x2}
       />
     )
-  const horizontal = axes.find((a) => a.name === x)!
-  const vertical = axes.find((a) => a.name === y)
-  const levels = vertical?.values ?? [0]
   const fixed = axes.filter((a) => a.name !== x && a.name !== y)
-  const slice = run.rows.filter((r) => fixed.every(({ name }) => r.params[name] === row.params[name]))
+  const slice = run.paged
+    ? (data?.[0] ?? [])
+    : run.rows.filter((r) => fixed.every(({ name }) => r.params[name] === row.params[name]))
   const position = (a: number, b: number) => a + ',' + b
   const cells = slice.map((r) => ({ row: r, ...heatMetric(field, r.metrics[field]) }))
   const lookup = new Map(
@@ -77,13 +104,12 @@ export function Sensitivity({ run, row, select }: Props) {
   const fill = (v: Metric) => heatColor(v, low, high)
   const zeroAt = low < 0 && high > 0 ? `${(-low / (high - low)) * 100}%` : null
   const zeroStop = zeroAt ? `, ${fill(0)} ${zeroAt}` : ''
-  const tabStop = slice.find((r) => r.id === focus)?.id ?? row.id
+  const tabStop =
+    slice.find((r) => r.id === focus)?.id ?? slice.find((r) => r.id === row.id)?.id ?? slice[0]?.id
   const options = axes.map(({ name }) => ({ value: name, label: name }))
   function fixAxis(name: string, value: number) {
-    const next = run.rows.find((r) =>
-      axes.every((a) => r.params[a.name] === (a.name === name ? value : row.params[a.name])),
-    )
-    if (next) select(next.id)
+    select(combinationId(run, { ...row.params, [name]: value }))
+    setTile(undefined)
     focusCell(null)
   }
   function move(e: KeyboardEvent<HTMLButtonElement>, i: number, j: number) {
@@ -94,7 +120,7 @@ export function Sensitivity({ run, row, select }: Props) {
       ArrowUp: [i - 1, j],
       ArrowDown: [i + 1, j],
       Home: [i, 0],
-      End: [i, horizontal.values.length - 1],
+      End: [i, shown.length - 1],
     }
     if (!Object.hasOwn(to, e.key)) return
     const [r, c] = to[e.key]
@@ -121,6 +147,7 @@ export function Sensitivity({ run, row, select }: Props) {
           options={options}
           onValueChange={(next) => {
             setAxes([next, next === y ? x : y])
+            setTile(undefined)
             focusCell(null)
           }}
         />
@@ -132,6 +159,7 @@ export function Sensitivity({ run, row, select }: Props) {
             options={options}
             onValueChange={(next) => {
               setAxes([next === x ? y : x, next])
+              setTile(undefined)
               focusCell(null)
             }}
           />
@@ -159,6 +187,14 @@ export function Sensitivity({ run, row, select }: Props) {
           </div>
         )}
       </div>
+      {error && (
+        <p className="warning" role="alert">
+          {error}
+          <button className="plain" onClick={retry}>
+            {tr('重试')}
+          </button>
+        </p>
+      )}
       <div className="table-scroll heat-scroll">
         <table
           className="sensitivity"
@@ -171,7 +207,7 @@ export function Sensitivity({ run, row, select }: Props) {
                 {vertical && <span>{y} ↓</span>}
                 <span>{x} →</span>
               </th>
-              {horizontal.values.map((v) => (
+              {shown.map((v) => (
                 <th key={v} scope="col">
                   {v}
                 </th>
@@ -182,7 +218,7 @@ export function Sensitivity({ run, row, select }: Props) {
             {levels.map((level, i) => (
               <tr key={level}>
                 <th scope="row">{vertical ? level : metricLabels[field]}</th>
-                {horizontal.values.map((v, j) => {
+                {shown.map((v, j) => {
                   const cell = lookup.get(position(v, level))
                   if (!cell) return <td key={v}>—</td>
                   const { row: r, value, label } = cell
@@ -218,6 +254,15 @@ export function Sensitivity({ run, row, select }: Props) {
           </tbody>
         </table>
       </div>
+      {pages > 1 && (
+        <Pages
+          count={pages}
+          index={current}
+          change={setTile}
+          size={1}
+          summary={tr('热图分区 {0} / {1}', current + 1, pages)}
+        />
+      )}
       <p className="table-note heat-note">
         <span data-sign="positive">{tr('正值')}</span>
         <span data-sign="negative">{tr('负值')}</span>

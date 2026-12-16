@@ -108,7 +108,11 @@ export type Job = {
   done: number
   total: number
   message: string
-  state: 'running' | 'cancelled' | 'done' | 'error'
+  state: 'running' | 'cancelled' | 'done' | 'error' | 'paused'
+  stream?: boolean
+  pausing?: boolean
+  restored?: number
+  counts?: number[]
   devices?: (DeviceWork & { message: string })[]
   scheduling?: Routing
 }
@@ -166,14 +170,26 @@ export const metricLabels = {
 export type Field = keyof typeof metricLabels
 export type Metrics = Record<Field, Metric>
 export type Mode = 'gain' | 'draw' | 'daily' | 'ic' | 'rankIc' | 'turnover'
-export type Row = {
+export type Brief = {
   id: number
   params: Record<string, number>
   metrics: Metrics
+  preview?: Metric[]
+}
+export type Row = Brief & {
   curves: Record<Mode, Metric[]>
   periods: Record<string, number>
 }
 type ReportBase = {
+  stream?: boolean
+  state?: 'paused' | 'running' | 'done'
+  paged?: boolean
+  done?: number
+  total?: number
+  counts?: number[]
+  restored?: number
+  count?: number
+  bestId?: number | null
   mining?: {
     engine?: string
     studyId: string
@@ -194,17 +210,18 @@ type ReportBase = {
   transfer?: TransferStats
 }
 export type Summary = ReportBase & { best: Metrics; params: Record<string, number>; count: number }
-export type PeriodResult = {
+export type PeriodResult<R extends Brief = Row> = {
   dates: string[]
   baseDate: string
   benchmark: Record<'gain' | 'draw' | 'daily', number[]>
-  rows: Row[]
+  rows: R[]
 }
-export type Run = ReportBase &
-  PeriodResult & {
+export type Run<R extends Brief = Row> = ReportBase &
+  PeriodResult<R> & {
     ordinal: number
-    extraResults?: (DateWindow & PeriodResult)[]
+    extraResults?: (DateWindow & PeriodResult<R>)[]
   }
+export type RunView = Run<Row | Brief>
 export type AiOptions = {
   local: boolean
   source: 'none' | 'env' | 'saved'
@@ -223,6 +240,8 @@ export type Bootstrap = {
   fields: string[]
   functions: Record<string, [string, string]>
   limit: number
+  streamLimit?: number
+  axisLimit?: number
   history: Summary[]
   job: Job | null
   ai: AiOptions
@@ -325,12 +344,12 @@ export function splitRange({ start, end }: DateWindow, by: 'year' | 'quarter') {
   return result
 }
 
-export function periodView(run: Run, index: number): Run {
+export function periodView<R extends Brief>(run: Run<R>, index: number): Run<R> {
   const part = run.extraResults?.[index - 1]
   return part ? { ...run, ...part } : run
 }
 
-export const bestRow = (run: Run) =>
+export const bestRow = (run: RunView) =>
   run.rows.reduce((a, b) => ((b.metrics.sharpe ?? -Infinity) > (a.metrics.sharpe ?? -Infinity) ? b : a))
 export const num = (value: Metric, digits = 2) =>
   value === null || !Number.isFinite(value) ? '—' : value.toFixed(digits)
@@ -403,7 +422,7 @@ export const paramsText = (p: Record<string, number>) =>
     .join('  ·  ') || tr('固定因子')
 export const errorText = (e: unknown) => (e instanceof Error ? e.message : tr('操作失败，请重试'))
 export const message = (e: unknown) => serviceText(errorText(e))
-export function isStale(cfg: Config, run: Run) {
+export function isStale(cfg: Config, run: RunView) {
   const { config } = run
   const settings = ['code', 'dataset', 'start', 'end', 'mode', 'topK', 'rebalance', 'feeBps', 'lag'] as const
   return (
@@ -462,11 +481,11 @@ export function parseValues(raw: string) {
   if (values.length !== new Set(values).size) throw Error(tr('请移除重复的参数值'))
   return values
 }
-export function rangeValues(begin: string, end: string, step: string) {
+export function rangeValues(begin: string, end: string, step: string, limit = 256) {
   if (![begin, end, step].every((s) => s.trim() && Number.isFinite(+s)) || +step <= 0 || +begin > +end)
     throw Error(tr('结束值应不小于起始值，步长应为正数'))
   const count = Math.floor((+end - +begin) / +step + 1e-9) + 1
-  if (count > 256) throw Error(tr('范围超过 256 个值'))
+  if (count > limit) throw Error(tr('单个参数最多支持 {0} 个取值', limit))
   const values = Array.from({ length: count }, (_, i) => Number((+begin + i * +step).toPrecision(12)))
   if (values.some((n) => Math.abs(n) > 1e12)) throw Error(tr('参数值绝对值不能超过 10¹²'))
   if (new Set(values).size !== count) throw Error(tr('步长过小，候选值重复'))
@@ -487,7 +506,7 @@ export function csvText(rows: (string | number | null)[][]) {
       .join('\r\n')
   )
 }
-export function periodsCsv(run: Run) {
+export function periodsCsv(run: RunView) {
   const fields = Object.keys(metricLabels) as Field[]
   const axes = run.config.axes.map((a) => a.name)
   return csvText([
@@ -519,17 +538,33 @@ export function periodsCsv(run: Run) {
   ])
 }
 
-export function exportCsv(run: Run, row: Row, tab: Tab, rangeIndex = 0) {
-  if (tab === 'ranges') {
-    download(
-      periodsCsv(run),
-      tr('{0}_时段对比_全量网格.csv', strategyName(run.config)),
-      'text/csv;charset=utf-8',
-    )
-    return
-  }
+export function exportCsv(run: RunView, row: Row, tab: Tab, rangeIndex = 0) {
   const range = dateWindows(run.config)[rangeIndex]
   const suffix = run.extraResults?.length ? '_' + range.start + '_' + range.end : ''
+  const scope = {
+    grid: tr('全量网格'),
+    heat: tr('参数热图_全量网格'),
+    ic: tr('因子分析'),
+    days: tr('逐日明细_{0}', idLabel(row.id)),
+    months: tr('月度收益_{0}', idLabel(row.id)),
+  }
+  const name =
+    tab === 'ranges'
+      ? tr('{0}_时段对比_全量网格.csv', strategyName(run.config))
+      : strategyName(run.config) + '_' + scope[tab] + suffix + '.csv'
+  if (run.paged && tab !== 'days' && tab !== 'months') {
+    if (run.state !== 'done') return
+    const link = document.createElement('a')
+    link.download = name
+    const query = new URLSearchParams({ window: String(rangeIndex), view: tab, lang: locale })
+    link.href = '/api/runs/' + run.id + '/export?' + query
+    link.click()
+    return
+  }
+  if (tab === 'ranges') {
+    download(periodsCsv(run), name, 'text/csv;charset=utf-8')
+    return
+  }
   run = periodView(run, rangeIndex)
   const headers = Object.keys(metricLabels) as Field[]
   const fields = tab === 'ic' ? headers.filter((x) => x.includes('ic') || x.includes('days')) : headers
@@ -572,18 +607,7 @@ export function exportCsv(run: Run, row: Row, tab: Tab, rangeIndex = 0) {
       ]),
     ]
   }
-  const scope = {
-    grid: tr('全量网格'),
-    heat: tr('参数热图_全量网格'),
-    ic: tr('因子分析'),
-    days: tr('逐日明细_{0}', idLabel(row.id)),
-    months: tr('月度收益_{0}', idLabel(row.id)),
-  }
-  download(
-    csvText(values),
-    strategyName(run.config) + '_' + scope[tab] + suffix + '.csv',
-    'text/csv;charset=utf-8',
-  )
+  download(csvText(values), name, 'text/csv;charset=utf-8')
 }
 export function download(data: string, name: string, type: string) {
   const url = URL.createObjectURL(new Blob([data], { type }))
@@ -640,11 +664,16 @@ export function readStrategy(text: string): Config {
     lag,
   }
 }
-export async function api<T>(path: string, data?: unknown, signal?: AbortSignal): Promise<T> {
+export async function api<T>(
+  path: string,
+  data?: unknown,
+  signal?: AbortSignal,
+  headers?: HeadersInit,
+): Promise<T> {
   const upload = data instanceof File
   const options: RequestInit =
     data === undefined
-      ? {}
+      ? { headers }
       : {
           method: 'POST',
           headers: upload

@@ -1,4 +1,4 @@
-"""GPU-only strategy evaluation using the public Sandevistan grid API."""
+"""GPU-only strategy evaluation using the Sandevistan grid engine."""
 
 import math
 import re
@@ -6,7 +6,7 @@ import time
 from collections import defaultdict
 from contextlib import ExitStack
 from datetime import date
-from itertools import pairwise
+from itertools import islice, pairwise
 
 from . import parallel, remote_package
 from .devices import supports_cuda
@@ -39,7 +39,7 @@ def _validate_ranges(cfg):
         seen[key] = index
 
 
-def validate(cfg):
+def validate(cfg, *, stream=False):
     if (
         not isinstance(cfg, dict)
         or not isinstance(cfg.get("name"), str)
@@ -62,14 +62,20 @@ def validate(cfg):
     if not number(cfg.get("feeBps"), 0, 500):
         raise ValueError("单边费率应为 0 到 500 个基点")
     _validate_ranges(cfg)
-    return Formula(cfg.get("code"), cfg.get("axes"))
+    return Formula(cfg.get("code"), cfg.get("axes"), stream=stream)
 
 
 def batches(formula, assigned=None):
     """Group fixed rolling windows, then batch the remaining axes on device."""
-    groups = defaultdict(list)
     if assigned is None:
         assigned = range(len(formula.combos))
+    it = iter(assigned)
+    while block := list(islice(it, 32 if formula.stream else 256)):
+        yield from _groups(formula, block)
+
+
+def _groups(formula, assigned):
+    groups = defaultdict(list)
     for i in assigned:
         params = formula.combos[i]
         key = tuple((k, v) for k, v in params.items() if k in formula.static)
@@ -125,6 +131,10 @@ def _windows(dates):
 
 
 def _rows(result, start, indices, formula, dates):
+    import torch
+
+    from sandevistan._grid_report import field_tensor
+
     portfolio = result.portfolio
     if portfolio is None or not portfolio.daily_returns.is_cuda:
         raise RuntimeError("没有收到 CUDA 组合结果")
@@ -139,25 +149,34 @@ def _rows(result, start, indices, formula, dates):
     }
     # Match the engine's limited-liability equity convention even on total loss.
     daily_growth = (1 + series["daily"]).clamp_min(0)
-    change = {key: daily_growth[:, a:b].prod(-1) - 1 for key, (a, b) in _windows(dates).items()}
-    metrics = {k: result.field(k) for k in result.field_names}
+    # Preserve each period's reduction order, but transfer a whole batch at once.
+    windows = _windows(dates)
+    changes = torch.stack([daily_growth[:, a:b].prod(-1) - 1 for a, b in windows.values()], dim=1)
+    names = result.field_names
+    metrics = torch.stack([field_tensor(result, key, "all").double() for key in names], dim=1).tolist()
+    periods = changes.tolist()
+    host = {key: value.tolist() for key, value in series.items()}
     for j, index in enumerate(indices):
-        curves = {key: _list(value[j]) for key, value in series.items()}
-        summary = {key: float(col[j]) if math.isfinite(col[j]) else None for key, col in metrics.items()}
+        curves = {
+            key: [v if math.isfinite(v) else None for v in values[j]] for key, values in host.items()
+        }
+        summary = {key: v if math.isfinite(v) else None for key, v in zip(names, metrics[j], strict=True)}
         summary["total"] = curves["gain"][-1]
         yield {
             "id": index,
             "params": formula.combos[index],
             "metrics": summary,
             "curves": curves,
-            "periods": {key: float(value[j]) for key, value in change.items()},
+            "periods": dict(zip(windows, periods[j], strict=True)),
         }
 
 
 def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None, demo_ordinal=None,
-             allocation=None, pull=None, mining_session=None):
+             allocation=None, pull=None, mining_session=None, emit=None):
     started = time.monotonic()
-    formula = validate(cfg)
+    if emit is not None and (pull is None or mining_session is not None):
+        raise ValueError("流式回测需要双向任务队列")
+    formula = validate(cfg, stream=emit is not None)
     windows = requested_ranges(cfg)
     count = len(formula.combos)
     if shard is not None and (not isinstance(shard, list) or len(shard) != 2):
@@ -197,12 +216,24 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
 
         results, inputs = [], []
         completed = 0
-        samples = []
+        # A long sweep must not retain an entry per finished batch.
+        steady_cells, steady_seconds, first = 0, 0., True
+
+        def sample(cells, seconds):
+            nonlocal steady_cells, steady_seconds, first
+            if not first:
+                steady_cells += cells
+                steady_seconds += seconds
+            first = False
         worker = None
+        stopped = False
 
         def claim(window):
-            nonlocal total
+            nonlocal total, stopped
             ids = pull(window)
+            if ids is None and emit is not None:
+                stopped = True
+                return []
             if not (
                 isinstance(ids, list) and len(ids) <= 32
                 and all(type(k) is int and 0 <= k < count for k in ids)
@@ -223,11 +254,20 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
         # _panels transfers them to the selected execution device if necessary.
         origin = torch.device("cuda", demo_ordinal) if cfg["dataset"] == "demo" and demo_ordinal is not None else device
         for i, market in enumerate(load_market(cfg, formula, origin)):
-            if shard is not None:
+            panels = None
+            if emit is not None:
+                panels = _panels(torch, market, formula, device)
+                emit(window=i, fingerprint=parallel.fingerprint(market), source=market["dataset"],
+                     dates=market["dates"], baseDate=market["baseDate"], benchmark=_benchmark(panels[3]))
+            elif shard is not None:
                 inputs.append(parallel.fingerprint(market))
             assigned = claim(i) if plan is None else plan[i]
             if not assigned:
-                results.append(None)
+                if emit is None:
+                    results.append(None)
+                del panels
+                if stopped:
+                    break
                 continue
             label = f"时段 {i + 1}/{len(windows)} · " if len(windows) > 1 else ""
 
@@ -242,23 +282,32 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
                 report(0, "已复用远端运行包" if worker.reused else "已创建远端运行包")
             else:
                 report(0, "正在编译并执行因子")
-            part = _evaluate_window(cfg, formula, market, device, portfolio, report, worker, groups(i, assigned), samples)
-            results.append(part)
-            completed += len(part["rows"])
-        # A new Python worker pays CUDA and Triton initialization on its first
-        # batch regardless of the number of rows assigned. Only subsequent
-        # batches can teach us how much an extra combination costs.
-        steady = samples[1:]
+            part = _evaluate_window(
+                cfg, formula, market, device, portfolio, report, worker, groups(i, assigned), sample,
+                len(assigned), panels=panels, emit=emit,
+            )
+            del panels
+            if emit is None:
+                results.append(part)
+                completed += len(part["rows"])
+            else:
+                completed += part
+                if stopped:
+                    break
+        # The first batch may pay for CUDA initialization or a new compilation,
+        # even in a reused process. Only use subsequent batches for routing.
         result = {
             "config": cfg,
             "source": market["dataset"],
             "seconds": round(time.monotonic() - started, 3),
-            "workSeconds": round(sum(seconds for _, seconds in steady), 6),
-            "workCells": sum(cells for cells, _ in steady),
-            "device": worker.name if worker else torch.cuda.get_device_name(device),
-            "ordinal": package["ordinal"] if worker else ordinal,
+            "workSeconds": round(steady_seconds, 6),
+            "workCells": steady_cells,
+            "device": worker.name if worker else ("—" if package else torch.cuda.get_device_name(device)),
+            "ordinal": package["ordinal"] if package else ordinal,
             **({"packageReused": worker.reused, "transfer": worker.transfer_stats()} if worker else {}),
         }
+        if emit is not None:
+            return dict(result, shard=shard, completed=completed)
         if shard is not None:
             return dict(result, shard=shard, parts=results, inputs=inputs)
         # Existing clients and history summaries use the main window at the top level.
@@ -267,14 +316,21 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
         return result | results[0]
 
 
-def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, groups, samples):
+def _benchmark(baseline):
+    gains, draws = _curves((1 + baseline).clamp_min(0).cumprod(dim=0))
+    return {"gain": _list(gains), "draw": _list(draws), "daily": _list(baseline)}
+
+
+def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, groups, sample, assigned_count,
+                     *, panels=None, emit=None):
     """Keep GPU tensors scoped to one fresh portfolio, including its own warmup."""
     import torch
 
     import sandevistan as sdv
+    from sandevistan.runtime import _grid_search, _GridRankCache
 
     start = market["offset"]
-    raw, fwd, mask, baseline = _panels(torch, market, formula, device)
+    raw, fwd, mask, baseline = panels or _panels(torch, market, formula, device)
     # Wrap raw leaves in lazy expressions even for formulas such as close / open.
     inputs = {field: sdv.Expr("input", attrs={"tensor": raw[field]}) for field in formula.fields}
 
@@ -283,7 +339,21 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
             return sdv.macd(*args)[2]
         return getattr(sdv, op)(*args)
 
+    # Fixed rolling periods create separate grids over the same immutable returns.
+    rank_cache = _GridRankCache(assigned_count)
     rows = []
+    finished = 0
+
+    def collect(result, part, message):
+        nonlocal finished
+        batch = list(_rows(result, start, part, formula, market["dates"]))
+        finished += len(batch)
+        if emit is None:
+            rows.extend(batch)
+            report(finished, message)
+        else:
+            emit(batch=batch)
+
     for fixed, indices, vectors in groups:
         begin = time.monotonic()
         previous_sync = worker.transfer_stats()["syncSeconds"] if worker else 0.
@@ -295,12 +365,12 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
             raise ValueError("预热数据不足，请缩短窗口")
         if worker:
             for part, result in remote_package.run_batch(worker, expr, vectors, indices, fwd, mask, start, portfolio):
-                rows.extend(_rows(result, start, part, formula, market["dates"]))
-                report(len(rows), "正在汇总远端组合表现")
+                collect(result, part, "正在汇总远端组合表现")
+                del result
             sync = worker.transfer_stats()["syncSeconds"] - previous_sync
         else:
             # A static graph still needs a nonempty parameter vector.
-            result = sdv.grid_search(
+            result = _grid_search(
                 expr,
                 vectors or {"combination": indices},
                 fwd,
@@ -308,15 +378,18 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
                 warmup_bars=start,
                 portfolio_config=portfolio,
                 tradable_mask=mask,
+                rank_cache=rank_cache,
+                capture_param_metadata=False,
             )
-            rows.extend(_rows(result, start, indices, formula, market["dates"]))
-            report(len(rows), "正在汇总组合表现")
+            collect(result, indices, "正在汇总组合表现")
+            del result
             sync = 0.
-        samples.append((math.prod(fwd.shape) * len(indices), max(0., time.monotonic() - begin - sync)))
-    gains, draws = _curves((1 + baseline).clamp_min(0).cumprod(dim=0))
+        sample(math.prod(fwd.shape) * len(indices), max(0., time.monotonic() - begin - sync))
+    if emit is not None:
+        return finished
     return {
         "rows": sorted(rows, key=lambda row: row["id"]),
-        "benchmark": {"gain": _list(gains), "draw": _list(draws), "daily": _list(baseline)},
+        "benchmark": _benchmark(baseline),
         "dates": market["dates"],
         "baseDate": market["baseDate"],
     }

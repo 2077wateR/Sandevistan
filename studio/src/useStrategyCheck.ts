@@ -7,7 +7,7 @@ export function useStrategyCheck(config: Config) {
   useEffect(() => {
     const controller = new AbortController()
     const id = setTimeout(() => {
-      api<Check>('validate', config, controller.signal)
+      api<Check>('validate', { ...config, stream: true }, controller.signal)
         .then((result) => {
           if (!controller.signal.aborted) setCheck({ config, result, error: '' })
         })

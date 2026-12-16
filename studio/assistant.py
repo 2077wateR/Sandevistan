@@ -14,9 +14,9 @@ from time import monotonic
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from . import ai_settings
+from . import ai_settings, stream_store
 from .engine import validate
-from .formula import FIELDS, FUNCTIONS
+from .formula import FIELDS, FUNCTIONS, MAX_AXIS, STREAM_LIMIT
 from .jobs import encode, run_path
 from .records import file_lock
 from .templates import TEMPLATES
@@ -143,12 +143,28 @@ def _context(body):
     identifier = body.get("runId")
     if not identifier:
         return None, None
+    index = body.get("rangeIndex", 0)
+    path = run_path(identifier)
     try:
-        with file_lock, gzip.open(run_path(identifier).with_suffix(".gz"), "rb") as file:
+        if path.with_suffix(".sqlite").is_file():
+            with stream_store.reader(path.with_suffix(".sqlite")) as db:
+                run = stream_store.report(db)
+                if type(index) is not int or not 0 <= index < len(run["counts"]):
+                    raise ValueError("报告中没有所选时段，请重新选择")
+                if not run["counts"][index]:
+                    return None, None
+                if index:
+                    run.update(run["extraResults"][index - 1])
+                    run["rangeIndex"] = index
+                selected = body.get("rowId")
+                if selected is None:
+                    selected = stream_store.page(db, {"window": index, "limit": 1})["rows"][0]["id"]
+                row = stream_store.detail(db, index, selected)
+                return run, row
+        with file_lock, gzip.open(path.with_suffix(".gz"), "rb") as file:
             run = json.load(file)
     except FileNotFoundError:
         return None, None
-    index = body.get("rangeIndex", 0)
     if type(index) is not int or not 0 <= index <= len(run.get("extraResults", [])):
         raise ValueError("报告中没有所选时段，请重新选择")
     if index:
@@ -195,7 +211,14 @@ def _performance(action, text, run, row):
             field, label = "max_drawdown", "最大回撤"
         elif "收益" in text:
             field, label = "total", "累计收益"
-        available = [r for r in run["rows"] if r["metrics"][field] is not None]
+        rows = run["rows"]
+        if run.get("paged"):
+            with stream_store.reader(run_path(run["id"]).with_suffix(".sqlite")) as db:
+                rows = stream_store.page(db, {
+                    "field": field, "limit": 1, "window": run.get("rangeIndex", 0),
+                    "direction": "ascending" if field == "max_drawdown" else "descending",
+                })["rows"]
+        available = [r for r in rows if r["metrics"][field] is not None]
         if not available:
             return {"text": f"当前报告没有有效的{label}，请检查区间和因子输出。"}
         best = (min if field == "max_drawdown" else max)(available, key=lambda r: r["metrics"][field])
@@ -282,7 +305,7 @@ def _template_proposal(text, index):
 
 
 def _grid(cfg):
-    formula = validate(cfg)
+    formula = validate(cfg, stream=True)
     if not formula.params:
         return {"text": "公式还没有网格轴。可将窗口数字改成 window，再添加同名参数。", "target": "grid"}
     axes = []
@@ -299,7 +322,7 @@ def _grid(cfg):
             keys = sorted([*keys, value])
         axes.append({"name": name, "values": keys})
     count = math.prod(len(a["values"]) for a in axes)
-    if count <= len(formula.combos) or count > 256:
+    if count <= len(formula.combos) or count > STREAM_LIMIT or any(len(a["values"]) > MAX_AXIS for a in axes):
         return {
             "text": "当前网格不适合整体加密，建议先减少一个维度的候选值，再在相邻窗口间补点。",
             "target": "grid",
@@ -361,7 +384,7 @@ def local_reply(text, cfg, run, row):
         return _performance(action, text, run, row)
     if action == "check":
         try:
-            formula = validate(cfg)
+            formula = validate(cfg, stream=True)
         except ValueError as exc:
             return {"text": f"发现问题 · {exc}。可在算子库核对可用函数和参数。", "target": "operators"}
         calls = list(
@@ -595,7 +618,7 @@ def respond(body):
             raise ValueError("未安装本地模型，请运行 python -m studio.setup_ai 或配置模型服务")
     answered = monotonic()
     if result.get("patch"):
-        validate(cfg | result["patch"])
+        validate(cfg | result["patch"], stream=True)
     # Only expose measured operations. The model's raw output and request
     # context are never part of the activity log.
     if body.get("includeTrace") is True:

@@ -20,6 +20,9 @@ from .eval import (
     _compact_spearman, _correlation, _daily_pearson, _rank_pair_moments, _spearman_radix_ranks,
 )
 
+# Bound masked inputs, temporary int64 indices and sort scratch by tiling days.
+_RETURN_SORT_ELEMENTS = 1 << 20
+
 
 @dataclass(frozen=True)
 class WideReturnOrder:
@@ -28,8 +31,21 @@ class WideReturnOrder:
 
 
 def prepare_wide_return_order(returns: torch.Tensor) -> WideReturnOrder:
+    compact = _HAS_GLUON_RANK and returns.shape[-1] <= _RANK_TILE_LIMIT
+    if compact and returns.numel() > _RETURN_SORT_ELEMENTS:
+        days = max(1, _RETURN_SORT_ELEMENTS // returns.shape[-1])
+        values = torch.empty_like(returns)
+        indices = torch.empty_like(returns, dtype=torch.int32)
+        scratch = torch.empty_like(returns[:days], dtype=torch.int64)
+        for first in range(0, len(returns), days):
+            rows = slice(first, first + days)
+            panel = returns[rows]
+            order = scratch[:len(panel)]
+            torch.sort(panel.masked_fill(~panel.isfinite(), torch.inf), dim=-1, out=(values[rows], order))
+            indices[rows].copy_(order)
+        return WideReturnOrder(values, indices)
     values, indices = returns.masked_fill(~returns.isfinite(), torch.inf).sort(dim=-1)
-    if _HAS_GLUON_RANK and returns.shape[-1] <= _RANK_TILE_LIMIT:
+    if compact:
         indices = indices.to(torch.int32)
     return WideReturnOrder(values, indices)
 

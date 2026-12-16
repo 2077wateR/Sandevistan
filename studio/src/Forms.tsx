@@ -120,11 +120,17 @@ function axesPreview(list: AxisEdit[], info: Bootstrap) {
       )
         throw Error(tr('参数 {0} 重复或与已有字段冲突', name))
       field = e.kind === 'list' ? 'text' : +e.to < +e.from ? 'to' : 'step'
-      axes.push({ name, values: e.kind === 'list' ? parseValues(e.text) : rangeValues(e.from, e.to, e.step) })
+      const values =
+        e.kind === 'list' ? parseValues(e.text) : rangeValues(e.from, e.to, e.step, info.axisLimit)
+      if (info.axisLimit && values.length > info.axisLimit)
+        throw Error(tr('单个参数最多支持 {0} 个取值', info.axisLimit))
+      axes.push({ name, values })
     }
     field = undefined
     const n = countGrid(axes)
-    if (n > info.limit) throw Error(tr('共 {0} 组，超过上限 {1} 组', n.toLocaleString(locale), info.limit))
+    const limit = info.streamLimit ?? info.limit
+    if (n > limit)
+      throw Error(tr('共 {0} 组，超过上限 {1} 组', n.toLocaleString(locale), limit.toLocaleString(locale)))
     return { axes, n, error: '' }
   } catch (e) {
     return { axes, n: 0, error: message(e), field }
@@ -152,7 +158,7 @@ export function GridForm({ config, apply, close, info, focus }: Change & { info:
           <p className="subtle">
             {tr(
               '在代码中直接使用参数名。各参数取值自由组合，最多 {0} 组。周期使用 1 至 504 的整数。',
-              info.limit,
+              (info.streamLimit ?? info.limit).toLocaleString(locale),
             )}
           </p>
           {list.map((a, i) => (
@@ -241,6 +247,13 @@ export function GridForm({ config, apply, close, info, focus }: Change & { info:
               {preview.error}
             </p>
           )}
+          {preview.n > info.limit && (
+            <Alert
+              className="arc-ui studio-control studio-alert"
+              tone="info"
+              title={tr('结果分批保存，可暂停续算。每组完整曲线都会占用本机磁盘空间。')}
+            />
+          )}
         </div>
         <div className="actions">
           <span className="combo-label">
@@ -249,7 +262,7 @@ export function GridForm({ config, apply, close, info, focus }: Change & { info:
               : tr(
                   '{0}{1} 组组合',
                   preview.axes.length > 1 ? preview.axes.map((a) => a.values.length).join(' × ') + ' = ' : '',
-                  preview.n,
+                  preview.n.toLocaleString(locale),
                 )}
           </span>
           <Button variant="secondary" type="button" className="arc-ui studio-control button" onClick={close}>

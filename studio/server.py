@@ -3,16 +3,17 @@
 import contextlib
 import csv
 import gzip
+import io
 import json
 import logging
 import mimetypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import ai_settings, assistant, devices, market
+from . import ai_settings, assistant, devices, market, stream_store
 from .engine import validate
-from .formula import FIELDS, FUNCTIONS, MAX_GRID
+from .formula import FIELDS, FUNCTIONS, MAX_AXIS, MAX_GRID, STREAM_LIMIT
 from .jobs import Scheduler, encode, history, remove_runs, run_path
 from .plugins.rdagent import research, runtime
 from .plugins.rdagent import service as mining
@@ -34,6 +35,36 @@ SCHEDULER = Scheduler()
 logger = logging.getLogger(__name__)
 
 
+def catalog():
+    active = SCHEDULER.status()
+    items = history()
+    if active and active["state"] == "cancelled" and not active.get("resuming"):
+        return [item for item in items if item["id"] != active["id"]]
+    if active and active.get("stream") and active["state"] == "running":
+        for item in items:
+            if item["id"] == active["id"]:
+                item["state"] = "running"
+    return items
+
+
+def job_status(identifier, *, wait=False):
+    """A tab may keep polling while the controller restarts or evicts a finished job."""
+    try:
+        return SCHEDULER.status(identifier, wait=wait)
+    except ValueError:
+        path = run_path(identifier).with_suffix(".sqlite")
+        if not path.is_file():
+            raise
+    with stream_store.reader(path) as db:
+        checkpoint = stream_store.summary(db)
+    return {
+        "id": identifier, "name": checkpoint["config"]["name"], "stream": True,
+        "state": checkpoint["state"], "done": checkpoint["done"], "total": checkpoint["total"],
+        "counts": checkpoint["counts"],
+        "message": "回测完成" if checkpoint["state"] == "done" else "回测已暂停，进度已保存",
+    }
+
+
 def bootstrap():
     datasets = market.datasets()
     source = datasets[0]
@@ -48,17 +79,19 @@ def bootstrap():
         "fields": FIELDS,
         "functions": FUNCTIONS,
         "limit": MAX_GRID,
+        "streamLimit": STREAM_LIMIT,
+        "axisLimit": MAX_AXIS,
         "defaults": defaults,
         "nodes": devices.profiles(),
         "ai": assistant.options(),
-        "history": history(),
+        "history": catalog(),
         "job": SCHEDULER.status(),
     }
 
 
 def post(path, obj):
     if path == "/api/validate":
-        f = validate(obj)
+        f = validate(obj, stream=obj.get("stream") is True)
         check = {"count": len(f.combos), "warmup": f.warmup, "fields": f.fields}
         # Importing a strategy or targeting another node must not require local data.
         if obj.get("extraRanges"):
@@ -84,6 +117,8 @@ def post(path, obj):
         return devices.probe(node)
     if path == "/api/jobs":
         return SCHEDULER.submit(obj)
+    if path == "/api/jobs/pause":
+        return SCHEDULER.pause(obj["id"])
     if path == "/api/jobs/cancel":
         return SCHEDULER.cancel(obj["id"])
     if path == "/api/mining/preview":
@@ -94,11 +129,22 @@ def post(path, obj):
         return mining.submit(SCHEDULER, obj)
     if path == "/api/mining/remove":
         return mining.remove(SCHEDULER, obj.get("id"))
+    if path in ("/api/runs/page", "/api/runs/row", "/api/runs/selection"):
+        with stream_store.reader(run_path(obj["id"]).with_suffix(".sqlite")) as db:
+            if path == "/api/runs/row":
+                return stream_store.detail(db, obj["window"], obj["index"])
+            if path == "/api/runs/selection":
+                return stream_store.selection(db, obj)
+            return stream_store.page(db, obj)
     if path == "/api/runs/remove":
         if ("id" in obj) == ("ids" in obj):
             raise ValueError("请求格式无效")
-        remove_runs([obj["id"]] if "id" in obj else obj["ids"])
-        return history()
+        ids = [obj["id"]] if "id" in obj else obj["ids"]
+        with SCHEDULER.lock:
+            if SCHEDULER.active and SCHEDULER.active in ids:
+                raise ValueError("任务进行中，请先暂停或取消")
+            remove_runs(ids)
+        return catalog()
     if path == "/api/assistant":
         return assistant.respond(obj)
     if path == "/api/assistant/settings":
@@ -122,6 +168,32 @@ def post(path, obj):
 class Handler(BaseHTTPRequestHandler):
     server_version = "Sandevistan"
     sys_version = ""
+
+    def export(self, path):
+        q = parse_qs(urlsplit(self.path).query)
+        with stream_store.reader(path) as db:
+            rows = stream_store.export_rows(
+                db, int(q.get("window", ["0"])[0]), q.get("view", ["grid"])[0], q.get("lang", ["zh-CN"])[0]
+            )
+            output = io.StringIO()
+            writer = csv.writer(output, quoting=csv.QUOTE_ALL)
+            writer.writerow(next(rows))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/csv; charset=utf-8")
+            self.send_header("Content-Disposition", "attachment")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.end_headers()
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                self.wfile.write(b"\xef\xbb\xbf")
+                for row in rows:
+                    writer.writerow(row)
+                    if output.tell() >= 65536:
+                        self.wfile.write(output.getvalue().encode())
+                        output.seek(0)
+                        output.truncate()
+                self.wfile.write(output.getvalue().encode())
 
     def respond(self, data, mime="application/json; charset=utf-8", status=200, compressed=False):
         if not isinstance(data, bytes):
@@ -174,6 +246,8 @@ class Handler(BaseHTTPRequestHandler):
                 csv_upload = path == "/api/datasets"
                 size = int(self.headers.get("Content-Length", "0"))
                 limit = 16 * 1024**2 if csv_upload else 65536
+                if path in ("/api/jobs", "/api/validate"):
+                    limit = 256 * 1024
                 if path == "/api/runs/remove":
                     limit = 1024**2  # One selection can contain thousands of 32-character IDs.
                 if not 0 < size <= limit:
@@ -198,7 +272,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/devices":
                 return self.respond(devices.local_devices())
             if path == "/api/runs":
-                return self.respond(history())
+                return self.respond(catalog())
             if path == "/api/mining/runtime":
                 return self.respond(runtime.status())
             if path == "/api/mining":
@@ -206,12 +280,23 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/api/mining/"):
                 return self.respond(mining.detail(SCHEDULER, path.removeprefix("/api/mining/")))
             if path.startswith("/api/runs/"):
-                file = run_path(path.removeprefix("/api/runs/")).with_suffix(".gz")
+                key = path.removeprefix("/api/runs/")
+                if key.endswith("/export"):
+                    return self.export(run_path(key.removesuffix("/export")).with_suffix(".sqlite"))
+                file = run_path(key)
+                if file.with_suffix(".sqlite").is_file():
+                    with stream_store.reader(file.with_suffix(".sqlite")) as db:
+                        report = stream_store.report(db, compact=self.headers.get("X-Studio-View") == "summary")
+                    active = SCHEDULER.status()
+                    if active and active["id"] == key and active["state"] == "running" and report["state"] != "done":
+                        report["state"] = "running"
+                    return self.respond(report)
                 with file_lock:
-                    content = file.read_bytes()
+                    content = file.with_suffix(".gz").read_bytes()
                 return self.respond(content, compressed=True)
             if path.startswith("/api/jobs/"):
-                return self.respond(SCHEDULER.status(path.removeprefix("/api/jobs/")))
+                wait = self.headers.get("X-Studio-Wait") == "1"
+                return self.respond(job_status(path.removeprefix("/api/jobs/"), wait=wait))
             if "\\" in path or ":" in path:
                 raise FileNotFoundError
             file = (WEB / (path.lstrip("/") or "index.html")).resolve()
@@ -256,6 +341,4 @@ def serve(port, dev=False):
         except KeyboardInterrupt:
             pass
         finally:
-            if SCHEDULER.active:
-                with contextlib.suppress(ValueError):
-                    SCHEDULER.cancel(SCHEDULER.active)
+            SCHEDULER.close()

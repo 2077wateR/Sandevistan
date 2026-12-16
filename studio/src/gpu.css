@@ -267,3 +267,81 @@
     padding-inline: 13px;
   }
 }
+
+.checkpoint.arc-ui.studio-control {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-block: 0 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--rule);
+  border-inline-start: 3px solid var(--accent);
+  background: var(--subtle);
+  border-radius: var(--radius);
+  font-size: 0.9rem;
+  color: var(--body);
+}
+.checkpoint [role='status'] {
+  color: var(--accent);
+  font-weight: 600;
+}
+.checkpoint strong {
+  font-variant-numeric: tabular-nums;
+}
+.checkpoint .end {
+  margin-inline-start: auto;
+}
+.row-jump.arc-ui.studio-control,
+.row-jump label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: auto;
+  max-width: 100%;
+}
+.row-jump label {
+  color: var(--muted);
+}
+.row-jump input[type='number'] {
+  width: 7.6em;
+  min-width: 0;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--input-border);
+  border-radius: 4px;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  padding-inline: 6px;
+  height: 32px;
+}
+.row-jump input[type='number']:focus-visible {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--weak);
+  outline: none;
+}
+.row-jump input[type='number']:user-invalid {
+  border-color: var(--danger);
+}
+.row-jump button {
+  padding-inline: 9px;
+  min-height: 32px;
+}
+.performance .panel-head:has(.row-jump) {
+  flex-wrap: wrap;
+  height: auto;
+  row-gap: 8px;
+}
+@media (max-width: 540px) {
+  .checkpoint.arc-ui.studio-control {
+    gap: 8px;
+    padding: 8px 10px;
+  }
+  .checkpoint .subtle {
+    flex-basis: 100%;
+    order: 2;
+  }
+  .performance .panel-head:has(.row-jump) {
+    padding-block: 10px;
+  }
+}

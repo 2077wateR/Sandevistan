@@ -1,6 +1,8 @@
+import { streamMessages } from './streamMessages.ts'
 import { miningServiceMessages } from './miningMessages.ts'
 // Simplified Chinese source text → [English, Korean, Japanese]. Keep placeholders in every translation.
 export const serviceMessages = {
+  ...streamMessages,
   ...miningServiceMessages,
   // Market
   美国: ['United States', '미국', '米国'],

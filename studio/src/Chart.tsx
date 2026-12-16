@@ -4,7 +4,7 @@ import { tr } from './i18n.ts'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Maximize2, ChartNoAxesCombined, ChartSpline, Clock3, LoaderCircle, CircleAlert } from 'lucide-react'
 import {
-  type Run,
+  type RunView as Run,
   type Job,
   type Row,
   type Field,
@@ -18,7 +18,8 @@ import {
   idLabel,
   paramsText,
 } from './model.ts'
-import { Empty, IconButton, Info, Segmented, SelectField } from './ui.tsx'
+import { Empty, IconButton, Info, Loading, Segmented, SelectField } from './ui.tsx'
+import { JumpToRow } from './StreamControls.tsx'
 import { PeriodSwitch } from './PeriodSwitch.tsx'
 import { Progress } from './prism/shared/arc/free/progress/progress'
 
@@ -393,6 +394,7 @@ export function Performance({
   run,
   rangeIndex,
   changeRange,
+  rowId,
   row,
   stale,
   mode,
@@ -400,11 +402,15 @@ export function Performance({
   select,
   expand,
   job,
+  loading,
+  error,
+  retry,
   revert,
 }: {
   run: Run | null
   rangeIndex: number
   changeRange: (index: number) => void
+  rowId: number
   row: Row | undefined
   stale: boolean
   mode: ChartMode
@@ -412,6 +418,9 @@ export function Performance({
   select: (n: number) => void
   expand: () => void
   job: Job | null
+  loading: boolean
+  error?: string
+  retry: () => void
   revert: () => void
 }) {
   // A live queue has no fixed per-device target. Show each GPU's contribution
@@ -424,18 +433,23 @@ export function Performance({
           <ChartNoAxesCombined />
           {tr('回测概览')}
         </h2>
-        {run && row && (
-          <SelectField
-            className="choose-row label-hidden"
-            label={tr('查看参数组合')}
-            value={String(row.id)}
-            displayLabel={tr('组合 #{0}', idLabel(row.id))}
-            onValueChange={(v) => select(+v)}
-            options={run.rows.map((r) => ({
-              value: String(r.id),
-              label: '#' + idLabel(r.id) + '　' + paramsText(r.params),
-            }))}
-          />
+        {run?.paged ? (
+          <JumpToRow index={rowId} count={run.count!} select={select} />
+        ) : (
+          run &&
+          row && (
+            <SelectField
+              className="choose-row label-hidden"
+              label={tr('查看参数组合')}
+              value={String(row.id)}
+              displayLabel={tr('组合 #{0}', idLabel(row.id))}
+              onValueChange={(v) => select(+v)}
+              options={run.rows.map((r) => ({
+                value: String(r.id),
+                label: '#' + idLabel(r.id) + '　' + paramsText(r.params),
+              }))}
+            />
+          )
         )}
         <div className="row end">
           {job ? (
@@ -443,6 +457,8 @@ export function Performance({
               <LoaderCircle className="spin" size={14} />
               {job.kind === 'mining' ? tr('策略研究') : tr('{0}/{1} 次', job.done, job.total)}
             </span>
+          ) : run?.state === 'paused' ? (
+            <span className="status">{tr('已暂停')}</span>
           ) : run ? (
             stale ? (
               <button className="status stale" onClick={revert}>
@@ -460,7 +476,9 @@ export function Performance({
               </span>
             )
           ) : null}
-          {run && <IconButton label={tr('放大回测图表')} icon={Maximize2} size={16} onClick={expand} />}
+          {run && row && (
+            <IconButton label={tr('放大回测图表')} icon={Maximize2} size={16} onClick={expand} />
+          )}
         </div>
       </div>
       {job && (
@@ -475,7 +493,7 @@ export function Performance({
           </span>
         </div>
       )}
-      {job?.devices && (
+      {job?.devices && job.devices.length > 1 && (
         <ul className="gpu-progress arc-ui studio-control" aria-label={tr('各显卡进度')}>
           {job.devices.map((d, i) => (
             <li key={i}>
@@ -499,18 +517,40 @@ export function Performance({
           ))}
         </ul>
       )}
+      {run && <PeriodSwitch run={run} index={rangeIndex} change={changeRange} />}
+      {error && (
+        <div role="alert" className="warning">
+          {error}{' '}
+          <button className="plain" onClick={retry}>
+            {tr('重试')}
+          </button>
+        </div>
+      )}
+      {loading && <Loading label={tr('正在加载曲线')} />}
       {run && row ? (
         <>
-          <PeriodSwitch run={run} index={rangeIndex} change={changeRange} />
           <MetricsStrip row={row} />
           <Plot run={run} row={row} mode={mode} change={change} />
         </>
       ) : (
-        <Empty
-          icon={ChartSpline}
-          title={job ? tr('正在执行 GPU 回测') : tr('尚未运行回测')}
-          detail={job ? tr('完成后将自动显示结果。') : tr('编辑因子、选择参数，点击运行回测查看收益与风险。')}
-        />
+        !loading &&
+        !error && (
+          <Empty
+            icon={ChartSpline}
+            title={
+              run?.stream ? tr('此时段暂无已保存结果') : job ? tr('正在执行 GPU 回测') : tr('尚未运行回测')
+            }
+            detail={
+              job?.stream
+                ? tr('首批保存后即可查看排名与曲线。')
+                : job
+                  ? tr('完成后将自动显示结果。')
+                  : run?.stream
+                    ? tr('继续时只计算剩余组合')
+                    : tr('编辑因子、选择参数，点击运行回测查看收益与风险。')
+            }
+          />
+        )
       )}
     </section>
   )

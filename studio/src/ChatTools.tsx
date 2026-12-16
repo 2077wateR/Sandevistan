@@ -157,7 +157,9 @@ function BacktestPlan({
     setStarting(true)
     setError('')
     try {
-      started(await api<Job>('jobs', jobPayload(config, [{ gpu }, ...extras])))
+      started(
+        await api<Job>('jobs', { ...jobPayload(config, [{ gpu }, ...extras]), stream: !!info.streamLimit }),
+      )
     } catch (e) {
       setError(message(e))
     } finally {

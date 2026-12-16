@@ -81,7 +81,7 @@ export function Library({
     try {
       if (doc.size > 65536) throw Error(tr('策略文件超过 64 KiB'))
       const config = readStrategy(await doc.text())
-      await api('validate', config)
+      await api('validate', { ...config, stream: true })
       restore(config)
     } catch (e) {
       report(message(e))
@@ -404,6 +404,12 @@ export function History({
                         </div>
                         <label htmlFor={'run-' + s.id}>
                           <strong>{strategyName(s.config)}</strong>
+                          {s.stream && s.state !== 'done' && (
+                            <small>
+                              {s.state === 'running' ? tr('回测进行中') : tr('已暂停')} ·{' '}
+                              {tr('已保存 {0} / {1} 次', s.done, s.total)}
+                            </small>
+                          )}
                           <small>
                             {s.mining ? (
                               <>

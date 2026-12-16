@@ -8,7 +8,7 @@ import json
 import re
 from datetime import date, timedelta
 
-from . import agent_skills, jobs, market
+from . import agent_skills, jobs, market, stream_store
 from .engine import validate
 from .plugins.rdagent import research, service
 from .records import file_lock
@@ -183,6 +183,9 @@ def _prior(ref):
         if ref.get("kind") == "backtest":
             path = jobs.run_path(ref.get("id"))
             with file_lock:
+                if path.with_suffix(".sqlite").is_file():
+                    with stream_store.reader(path.with_suffix(".sqlite")) as db:
+                        return stream_store.summary(db)["config"], {}, None
                 if not path.with_suffix(".gz").is_file():
                     raise FileNotFoundError
                 run = json.loads(path.with_suffix(".json").read_bytes())
@@ -293,11 +296,11 @@ def _read_result(text, ref):
     lookup = {"runId": identifier}
     if period:
         lookup["rangeIndex"] = period
-    run, _ = assistant._context(lookup)
+    run, selected = assistant._context(lookup)
     if not run:
         raise ValueError("关联记录已删除，请重新选择")
     # Use the same main-period selection as jobs.persist and the chat card.
-    best = max(
+    best = selected if run.get("stream") else max(
         run["rows"],
         key=lambda r: r["metrics"]["sharpe"] if r["metrics"]["sharpe"] is not None else -float("inf"),
     )
@@ -509,7 +512,7 @@ def route(body, cfg, *, suggested=None, patch=None, earlier=None, goal=None, obj
         if not isinstance(proposal, dict) or set(proposal) - CONFIG_KEYS:
             raise ValueError("请求格式无效")
         cfg.update(proposal)
-        validate(cfg)
+        validate(cfg, stream=True)
     if earlier and not (changing or use_ref):
         # Only a real previous user question can supply date/budget defaults. A model
         # argument is never a device selection, an execution flag, or a transfer grant.
@@ -573,7 +576,7 @@ def route(body, cfg, *, suggested=None, patch=None, earlier=None, goal=None, obj
         if "patch" not in result:
             return result
         cfg.update(result["patch"])
-    formula = validate(cfg)
+    formula = validate(cfg, stream=True)
     if not source["start"] <= cfg["start"] < cfg["end"] <= source["end"]:
         raise ValueError("请选择数据集内有效的研究区间")
     return _tool(

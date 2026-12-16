@@ -22,21 +22,23 @@ class Guided:
     windows already claimed elsewhere, but keeps a first batch reserved.
     """
 
-    def __init__(self, width, periods, size):
+    def __init__(self, width, periods, size, *, pending=None):
         validate_shard(width, periods, 0, size)
         self.width = width
         self.periods = periods
-        self.remaining = width * periods
+        self.left = [width] * periods if pending is None else list(pending)
+        self.remaining = sum(self.left)
         self.probe = min(8, width, max(1, self.remaining // (4 * size)))
-        self.unstarted = size
-        self.assigned = [[[] for _ in range(periods)] for _ in range(size)]
+        self.unstarted = min(size, self.remaining)
+        # Streaming validates each returning batch immediately and keeps no assignment history.
+        self.assigned = [[[] for _ in range(periods)] for _ in range(size)] if pending is None else None
         self.window = [0] * size
         self.inflight = [None] * size
         self.rates = [0.] * size
 
     def claim(self, rank, window, now):
         """Return a batch for this window, or [] to advance to the next."""
-        validate_shard(self.width, self.periods, rank, len(self.assigned))
+        validate_shard(self.width, self.periods, rank, len(self.rates))
         if type(window) is not int or window != self.window[rank] or window >= self.periods:
             raise ValueError("显卡任务分配无效")
         if self.inflight[rank] is not None:
@@ -47,8 +49,9 @@ class Guided:
             self.inflight[rank] = None
 
         first = not self.rates[rank]
-        available = self.remaining - (self.unstarted - int(first)) * self.probe
-        current, offset = divmod(self.width * self.periods - self.remaining, self.width)
+        available = self.remaining - max(0, self.unstarted - int(first)) * self.probe
+        current = next((i for i, left in enumerate(self.left) if left), self.periods)
+        offset = self.width - self.left[window]
         if current != window or available <= 0:
             self.window[rank] += 1
             return []
@@ -63,7 +66,9 @@ class Guided:
             count = min(32, math.ceil(available * share / 2))
         count = min(count, self.width - offset, available)
         batch = list(range(offset, offset + count))
-        self.assigned[rank][window].extend(batch)
+        if self.assigned is not None:
+            self.assigned[rank][window].extend(batch)
+        self.left[window] -= count
         self.inflight[rank] = (count, now)
         self.remaining -= count
         return batch
@@ -105,7 +110,7 @@ def fingerprint(market):
     return h.hexdigest()
 
 
-def _check_part(part, ids, combos, window):
+def check_part(part, ids, combos, window):
     rows = part["rows"]
     if len(rows) != len(ids) or any(
         type(row["id"]) is not int or row["id"] != i or row["params"] != combos[i]
@@ -185,7 +190,7 @@ def merge(results, cfg, combos, targets, seconds, *, guided=None):
                 continue
             if not part:
                 raise ValueError("显卡未返回分配的时段")
-            _check_part(part, ids, combos, windows[j])
+            check_part(part, ids, combos, windows[j])
             if merged[j] is None:
                 merged[j] = {k: part[k] for k in ("baseDate", "dates", "benchmark")}
                 merged[j]["rows"] = []
