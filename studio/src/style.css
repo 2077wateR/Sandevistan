@@ -2092,7 +2092,6 @@ kbd {
 .gpu-head,
 .gpu-stats,
 .gpu-stats span,
-.node-line,
 .strategy-actions {
   display: flex;
   align-items: center;
@@ -2154,28 +2153,55 @@ meter::-moz-meter-bar {
   background: var(--chart);
   border-radius: 99px;
 }
+.remote-node {
+  container: remote-node / inline-size;
+  margin-inline: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.remote-node + .remote-node {
+  margin-block-start: var(--gap);
+}
 .node-line {
-  padding: 12px 20px;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--subtle);
+  border-radius: 4px;
+}
+.node-line:not(:last-child) {
+  border-block-end: 1px solid var(--rule);
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
 }
 .node-line > svg {
   color: var(--accent);
 }
-.node-line > div {
+.node-line > div:first-of-type {
   overflow-wrap: anywhere;
-  min-width: 0;
+}
+.node-details {
+  display: grid;
+  gap: 12px;
+  padding: 12px 16px 16px;
+}
+.node-details .cards {
+  padding: 0;
+  gap: 12px;
 }
 .remote-node .probe-notice.arc-ui {
   --surface: var(--subtle);
   --border: inherit;
   --text-secondary: var(--body);
   --warning: var(--alert);
-  --info: var(--accent);
+  --info: var(--online);
   --radius-control: 4px;
   --shadow-resting: none;
   --text-sm: 0.93rem;
   --text-xs: 0.86rem;
-  margin: 0 20px 12px;
   overflow-wrap: anywhere;
   line-height: 1.6;
 }
@@ -2193,15 +2219,41 @@ meter::-moz-meter-bar {
   margin-top: 14px;
 }
 @media (pointer: coarse) {
-  .remote-node :is(.button, .icon-btn) {
+  .remote-node :is(.button, .studio-control.icon-btn) {
     min-width: 44px;
     min-height: 44px;
   }
+  .remote-node .gpu-check.arc-ui.studio-control {
+    --control-height-md: 44px;
+  }
 }
-.remote-node + .remote-node {
-  margin-top: 13px;
-  padding-top: 13px;
-  border-top: 1px solid var(--soft);
+@container remote-node (max-width: 660px) {
+  .node-line {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: 9px;
+    padding: 12px;
+  }
+  .node-line .row {
+    grid-column: 1 / -1;
+    margin-inline-start: 0;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+  .node-line .row [role='status'] {
+    margin-inline-end: auto;
+  }
+  .node-details {
+    padding: 10px;
+  }
+}
+@container remote-node (max-width: 410px) {
+  .node-line .row [role='status'] {
+    flex-basis: 100%;
+  }
+  .node-line .row .button {
+    flex: 1;
+  }
 }
 .page-foot {
   display: flex;
@@ -3361,26 +3413,8 @@ meter::-moz-meter-bar {
     gap: 8px;
     font-size: 0.83rem;
   }
-  .node-line {
-    padding-inline: 13px;
-    align-items: flex-start;
-  }
-  .node-line > div:first-of-type {
-    flex: 1 1 calc(100% - 36px);
-  }
-  .remote-node .probe-notice.arc-ui {
+  .remote-node {
     margin-inline: 12px;
-  }
-  .node-line .row {
-    width: 100%;
-    gap: 7px;
-    flex-wrap: wrap;
-  }
-  .node-line .row [role='status'] {
-    flex-basis: 100%;
-  }
-  .node-line .row .button {
-    flex: 1;
   }
   .history-table tr > :first-child {
     max-width: min(48vw, 185px);

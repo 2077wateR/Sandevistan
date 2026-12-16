@@ -34,6 +34,7 @@ import {
   cardName,
 } from './model.ts'
 import { GpuCheck, GpuMode, type Picker } from './GpuPicker.tsx'
+import { Card, CardAction, CardContent, CardHeader } from './prism/shared/dashboardcn/primitives/card'
 import { Modal, IconButton, Actions, Empty } from './ui.tsx'
 
 const ProbeNotice = lazy(() => import('./ProbeNotice.tsx'))
@@ -210,8 +211,8 @@ export function DevicePage({
           <span className="count">{nodes.length}</span>
         </div>
         {nodes.map((node) => (
-          <div key={node.id} className="remote-node">
-            <div className="node-line">
+          <Card key={node.id} className="remote-node" role="group" aria-label={node.name}>
+            <CardHeader className="node-line">
               <Server size={21} />
               <div>
                 <h3>{node.name}</h3>
@@ -225,7 +226,7 @@ export function DevicePage({
                     : tr('SSH 密钥')}
                 </p>
               </div>
-              <div className="row end">
+              <CardAction className="row end">
                 <span className="subtle" role="status">
                   {needsPassword(node)
                     ? tr('需填写密码')
@@ -251,21 +252,23 @@ export function DevicePage({
                   className="danger-text"
                   onClick={() => ask(node, true)}
                 />
-              </div>
-            </div>
-            {(probes[node.id]?.[0]?.projectIssue || probes[node.id]?.[0]?.probeWarning) && (
-              <Suspense fallback={<p className="warning">{tr('正在加载检测详情…')}</p>}>
-                <ProbeNotice gpu={probes[node.id][0]} />
-              </Suspense>
-            )}
+              </CardAction>
+            </CardHeader>
             {!!probes[node.id]?.length && (
-              <div className="cards">
-                {probes[node.id].map((g) => (
-                  <DeviceCard key={g.uuid} item={{ gpu: g, node }} picker={picker} />
-                ))}
-              </div>
+              <CardContent className="node-details">
+                {(probes[node.id][0].projectIssue || probes[node.id][0].probeWarning) && (
+                  <Suspense fallback={<p className="warning">{tr('正在加载检测详情…')}</p>}>
+                    <ProbeNotice gpu={probes[node.id][0]} />
+                  </Suspense>
+                )}
+                <div className="cards">
+                  {probes[node.id].map((g) => (
+                    <DeviceCard key={g.uuid} item={{ gpu: g, node }} picker={picker} />
+                  ))}
+                </div>
+              </CardContent>
             )}
-          </div>
+          </Card>
         ))}
         {nodes.length === 0 && (
           <Empty
