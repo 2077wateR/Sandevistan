@@ -516,7 +516,9 @@ class Scheduler:
                             event = json.loads(line)
                             if "error" in event:
                                 raise ValueError(event["error"])
-                            if stream and ("window" in event or "batch" in event):
+                            if stream and "package" in request and event == {"packageReady": True}:
+                                guided.package_ready(rank)
+                            elif stream and ("window" in event or "batch" in event):
                                 if result is not None:
                                     raise ValueError("显卡重复返回了回测结果")
                                 guided.receive(rank, event)

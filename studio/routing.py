@@ -143,15 +143,20 @@ def _assign(costs, windows, width):
 def schedule(directory, cfg, formula, targets, policy):
     """Only estimate remote admission when the controller has the data locally.
 
-    'manual' remains an explicit API compatibility mode. The Studio UI always
-    requests automatic scheduling. 'guided' forces the confirmed devices into
-    the live queue, including for small jobs and reproducible benchmarks.
+    Streaming jobs measure every confirmed device on real work. Only older
+    non-streaming clients use historical estimates to decide admission.
     """
     if policy == "manual":
         return targets, None
     if policy not in ("auto", "guided") or len(targets) < 2:
         raise ValueError("智能调度需要多张显卡和有效的调度方式")
     remote = sum(node is not None for node, _ in targets)
+    if formula.stream:
+        return targets, {
+            "mode": policy, "live": True, "dispatch": "guided",
+            "selected": len(targets), "used": len(targets), "remote": remote, "measured": 0,
+            "reason": "按实测速度分配，收尾时减少慢卡任务" if policy == "auto" else "全部显卡持续领取任务",
+        }
     if (
         policy == "auto" and 0 < remote < len(targets)
         and all(node is None or "package" in req for node, req in targets)

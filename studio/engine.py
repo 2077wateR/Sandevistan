@@ -226,6 +226,7 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
                 steady_seconds += seconds
             first = False
         worker = None
+        reuse_stats = {}
         stopped = False
 
         def claim(window):
@@ -279,12 +280,14 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
                     raise ValueError("轻量运行包最多支持 8192 个标的，请改用已有项目")
                 report(0, "正在校验或创建远端运行包")
                 worker = mining_session[1] if mining_session else stack.enter_context(remote_package.session(package))
+                if emit is not None:
+                    emit(packageReady=True)
                 report(0, "已复用远端运行包" if worker.reused else "已创建远端运行包")
             else:
                 report(0, "正在编译并执行因子")
             part = _evaluate_window(
                 cfg, formula, market, device, portfolio, report, worker, groups(i, assigned), sample,
-                len(assigned), panels=panels, emit=emit,
+                len(assigned), panels=panels, emit=emit, reuse_stats=reuse_stats,
             )
             del panels
             if emit is None:
@@ -304,7 +307,7 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
             "workCells": steady_cells,
             "device": worker.name if worker else ("—" if package else torch.cuda.get_device_name(device)),
             "ordinal": package["ordinal"] if package else ordinal,
-            **({"packageReused": worker.reused, "transfer": worker.transfer_stats()} if worker else {}),
+            **({"packageReused": worker.reused, "transfer": worker.transfer_stats() | reuse_stats} if worker else {}),
         }
         if emit is not None:
             return dict(result, shard=shard, completed=completed)
@@ -322,11 +325,12 @@ def _benchmark(baseline):
 
 
 def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, groups, sample, assigned_count,
-                     *, panels=None, emit=None):
+                     *, panels=None, emit=None, reuse_stats=None):
     """Keep GPU tensors scoped to one fresh portfolio, including its own warmup."""
     import torch
 
     import sandevistan as sdv
+    from sandevistan._fixed_ranks import FixedRanks
     from sandevistan.runtime import _grid_search, _GridRankCache
 
     start = market["offset"]
@@ -341,6 +345,12 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
 
     # Fixed rolling periods create separate grids over the same immutable returns.
     rank_cache = _GridRankCache(assigned_count)
+    fixed_ranks = FixedRanks() if formula.stream and formula.static else None
+    resident = None
+    if worker and formula.stream:
+        from sandevistan._remote_program import ResidentPrograms
+
+        resident = ResidentPrograms(worker, reuse_stats)
     rows = []
     finished = 0
 
@@ -364,7 +374,10 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
         if sdv.infer_lookback(expr, vectors) > start:
             raise ValueError("预热数据不足，请缩短窗口")
         if worker:
-            for part, result in remote_package.run_batch(worker, expr, vectors, indices, fwd, mask, start, portfolio):
+            for part, result in remote_package.run_batch(
+                worker, expr, vectors, indices, fwd, mask, start, portfolio,
+                resident=resident, fixed_ranks=fixed_ranks,
+            ):
                 collect(result, part, "正在汇总远端组合表现")
                 del result
             sync = worker.transfer_stats()["syncSeconds"] - previous_sync
@@ -379,12 +392,16 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
                 portfolio_config=portfolio,
                 tradable_mask=mask,
                 rank_cache=rank_cache,
+                fixed_ranks=fixed_ranks,
                 capture_param_metadata=False,
             )
             collect(result, indices, "正在汇总组合表现")
             del result
             sync = 0.
         sample(math.prod(fwd.shape) * len(indices), max(0., time.monotonic() - begin - sync))
+    if resident is not None:
+        # On errors the enclosing SSH context closes the entire worker.
+        resident.close()
     if emit is not None:
         return finished
     return {

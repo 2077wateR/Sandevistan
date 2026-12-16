@@ -1003,7 +1003,7 @@ def _grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
                  config=None, warmup_bars=None, fuse_online_ic=None, portfolio_config=None, tradable_mask=None,
                  aligned_params=False, prefix_cache=None, next_params=None,
                  vram_safety_margin_mb=None, peak_vram_mb=None, dates=None, capture_param_metadata=True,
-                 rank_cache=None):
+                 rank_cache=None, fixed_ranks=None):
     auto = isinstance(param_chunk_size, str) and param_chunk_size == "auto"
     if not auto and (isinstance(param_chunk_size, bool) or not isinstance(param_chunk_size, int)
                      or param_chunk_size < 1):
@@ -1053,10 +1053,16 @@ def _grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
         try:
             chunk = choose_chunk(memory=memory)
         except MemoryError:
-            if rank_cache is not None and rank_cache.order is not None:
-                rank_cache.clear()
-            elif prefix_cache is None or not prefix_cache.entries:
+            # A window may retain both fixed factor ranks and sorted returns.
+            # Release every optional allocation before the single retry.
+            if not ((fixed_ranks is not None and fixed_ranks.entries)
+                    or (rank_cache is not None and rank_cache.order is not None)
+                    or (prefix_cache is not None and prefix_cache.entries)):
                 raise
+            if fixed_ranks is not None:
+                fixed_ranks.clear()
+            if rank_cache is not None:
+                rank_cache.clear()
             if prefix_cache is not None:
                 prefix_cache.clear()
             chunk = choose_chunk(memory=_grid_memory(device))
@@ -1073,7 +1079,7 @@ def _grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
             mask = mask.to(device=device, memory_format=torch.contiguous_format).contiguous()[start_idx:]
         net = torch.zeros((p, t), device=device, dtype=torch.float64)
         turnover = torch.zeros_like(net)
-    wide_order = None
+    wide_order = workspace = None
     if (rank_ic is not None and cross_triton._HAS_GLUON_RANK
             and grid_eval._PAIR_RANK_TILE_LIMIT < shape[1] <= grid_eval._RANK_TILE_LIMIT
             and (p if rank_cache is None else rank_cache.combinations) >= 4):
@@ -1086,6 +1092,13 @@ def _grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
             masked=mask is not None, portfolio_output_bytes=32 * p * t if portfolio_config else 0,
         )
         wide_order = rank_cache.prepare(returns, workspace, vram_safety_margin_mb, peak_vram_mb)
+    if fixed_ranks is not None and online is None:
+        workspace = workspace or _grid_reuse_workspace(
+            plan, shape, chunk, rank_ic=rank_ic is not None, portfolio_config=portfolio_config,
+            masked=mask is not None, portfolio_output_bytes=32 * p * t if portfolio_config else 0,
+        )
+        plan, prepared = fixed_ranks.apply(plan, config, prepared, workspace,
+                                           vram_safety_margin_mb, peak_vram_mb)
     cache = prefix_cache
     reuse = None
     finished = False

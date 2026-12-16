@@ -11,15 +11,17 @@ import {
   platformName,
   physicalKey,
   type Choice,
+  type MultiPolicy,
   type TransferOptions,
 } from './model.ts'
 
 export type Picker = {
   parallel: boolean
+  policy: MultiPolicy
   choices: Choice[]
   selected: Choice[]
   tasks: number
-  changeMode: (parallel: boolean) => void
+  changeMode: (mode: 'single' | MultiPolicy) => void
   choose: (card: Choice) => void
   replace: (cards: Choice[]) => void
 }
@@ -29,7 +31,7 @@ function label(card: Choice) {
 }
 
 export function GpuMode({ picker }: { picker: Picker }) {
-  const { parallel, choices, selected, tasks, changeMode, replace } = picker
+  const { parallel, policy, choices, selected, tasks, changeMode, replace } = picker
   const available = distinctCards(choices)
   const all = available.length > 0 && selected.length === available.length
   return (
@@ -38,10 +40,11 @@ export function GpuMode({ picker }: { picker: Picker }) {
         label={tr('计算模式')}
         items={[
           ['single', tr('单卡')],
-          ['parallel', tr('多卡并行')],
+          ['auto', tr('智能多卡')],
+          ['guided', tr('强制多卡')],
         ]}
-        value={parallel ? 'parallel' : 'single'}
-        change={(mode) => changeMode(mode === 'parallel')}
+        value={parallel ? policy : 'single'}
+        change={changeMode}
       />
       {parallel ? (
         <>
@@ -51,8 +54,10 @@ export function GpuMode({ picker }: { picker: Picker }) {
               {selected.length > tasks
                 ? tr('本次只有 {0} 份任务，后选的 {1} 张待命', tasks, selected.length - tasks)
                 : selected.length < 2
-                  ? tr('勾选本机或已检测的远程显卡，一起回测')
-                  : tr('按显卡速度动态分配 {0} 份任务', tasks)}
+                  ? tr('勾选一起回测的显卡')
+                  : policy === 'auto'
+                    ? tr('共 {0} 份任务，按首批实测速度动态分配', tasks)
+                    : tr('全部选中显卡共同完成 {0} 份任务', tasks)}
             </span>
           </div>
           <Button
@@ -67,7 +72,7 @@ export function GpuMode({ picker }: { picker: Picker }) {
           </Button>
         </>
       ) : (
-        <span>{tr('切换到多卡并行，可同时使用本机和远程显卡')}</span>
+        <span>{tr('多卡模式可同时使用本机和远程显卡')}</span>
       )}
     </div>
   )
@@ -171,12 +176,14 @@ export function GpuPicker({
 
 export function RunTargets({
   cards,
+  policy,
   tasks,
   source,
   options,
   change,
 }: {
   cards: Choice[]
+  policy: MultiPolicy
   tasks: number
   source?: string
   options: TransferOptions
@@ -187,7 +194,6 @@ export function RunTargets({
   ]
   const packaged = systems.length > 0
   const installed = cards.some((c) => c.node && !c.gpu.usePackage)
-  const canSkipRemote = packaged && !installed && cards.some((c) => !c.node)
   return (
     <>
       <ul className="gpu-targets" aria-label={tr('本次计算设备')}>
@@ -215,8 +221,9 @@ export function RunTargets({
       </ul>
       {cards.length > 1 && (
         <p>
-          {tr('各卡完成一批后，按实际处理速度继续领取任务。')}
-          {canSkipRemote && <> {tr('预计本机更快时，跳过远端连接和上传。')}</>}
+          {policy === 'auto'
+            ? tr('每张卡先跑最多 8 组，结果计入回测。按实测速度分配后续任务，收尾时慢卡可提前停止领取。')
+            : tr('全部选中显卡按实测速度持续领取任务，直到任务分完。首批结果计入回测。')}
         </p>
       )}
       {packaged && (

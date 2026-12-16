@@ -34,6 +34,8 @@ import {
   type RunView as Run,
   type TransferStats,
   cardName,
+  deviceSpeed,
+  policyName,
   type Field,
   type Metric,
   type Tab,
@@ -97,6 +99,7 @@ function TransferSummary({ stats }: { stats: TransferStats }) {
   return (
     <div className="gpu-traffic">
       <span>{tr('上传 {0} · 下载 {1}', byteSize(stats.sent), byteSize(stats.received))}</span>
+      {!!stats.residentBytes && <span>{tr('显存复用少传 {0}', byteSize(stats.residentBytes))}</span>}
       {stats.cacheEnabled ? (
         <>
           <span>
@@ -674,14 +677,20 @@ export function Reports({
         )}
         {run?.scheduling && (
           <div className="gpu-routing" role="status">
-            {tr(
-              run.scheduling.dispatch === 'guided'
-                ? '动态分配 · {0} · 使用 {1}/{2} 张'
-                : '智能调度 · {0} · 使用 {1}/{2} 张',
-              serviceText(run.scheduling.reason),
-              run.scheduling.used,
-              run.scheduling.selected,
-            )}
+            {run.scheduling.live && run.scheduling.mode
+              ? policyName(run.scheduling.mode) +
+                ' · ' +
+                tr('已测速 {0}/{1} 张', run.scheduling.measured, run.scheduling.selected) +
+                ' · ' +
+                serviceText(run.scheduling.reason)
+              : tr(
+                  run.scheduling.dispatch === 'guided'
+                    ? '动态分配 · {0} · 使用 {1}/{2} 张'
+                    : '智能调度 · {0} · 使用 {1}/{2} 张',
+                  serviceText(run.scheduling.reason),
+                  run.scheduling.used,
+                  run.scheduling.selected,
+                )}
           </div>
         )}
         {run?.transfer && !run.devices && <TransferSummary stats={run.transfer} />}
@@ -693,6 +702,17 @@ export function Reports({
                   {d.node || tr('本机')} · GPU {d.ordinal} · {cardName(d.device)}
                 </span>
                 <b>{tr('{0} 次 · {1} s', d.total, d.seconds.toFixed(2))}</b>
+                {d.rate !== undefined && (
+                  <div className="gpu-traffic">
+                    <span>{deviceSpeed(d)}</span>
+                    {d.readySeconds !== undefined && (
+                      <span>{tr('启动 {0} s', d.readySeconds.toFixed(2))}</span>
+                    )}
+                    {d.probeSeconds !== undefined && (
+                      <span>{tr('首批 {0} 组 · {1} s', d.probeCount ?? 0, d.probeSeconds.toFixed(2))}</span>
+                    )}
+                  </div>
+                )}
                 {d.transfer && <TransferSummary stats={d.transfer} />}
               </li>
             ))}

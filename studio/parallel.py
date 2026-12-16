@@ -22,50 +22,109 @@ class Guided:
     windows already claimed elsewhere, but keeps a first batch reserved.
     """
 
-    def __init__(self, width, periods, size, *, pending=None):
+    def __init__(self, width, periods, size, *, pending=None, adaptive=False, group=1):
         validate_shard(width, periods, 0, size)
         self.width = width
         self.periods = periods
         self.left = [width] * periods if pending is None else list(pending)
         self.remaining = sum(self.left)
         self.probe = min(8, width, max(1, self.remaining // (4 * size)))
-        self.unstarted = min(size, self.remaining)
+        # Avoid splitting short, contiguous vectors between different GPUs.
+        # Sparse checkpoints and very small probes still need individual IDs.
+        self.group = group if 1 < group <= self.probe and self.remaining == width * periods else 1
+        self.probe -= self.probe % self.group
+        self.probes = [self.probe] * size
+        self.reserved = min(size, self.remaining) * self.probe
         # Streaming validates each returning batch immediately and keeps no assignment history.
         self.assigned = [[[] for _ in range(periods)] for _ in range(size)] if pending is None else None
         self.window = [0] * size
         self.inflight = [None] * size
         self.rates = [0.] * size
+        self.adaptive = adaptive
+        self.samples = [0] * size
+        self.probe_seconds = [0.] * size
+        self.skipped = [False] * size
+
+    def limit_probe(self, rank, limit):
+        """Shrink only an unclaimed reservation, releasing the rest to peers."""
+        if not self.samples[rank] and self.inflight[rank] is None and 0 < limit < self.probes[rank]:
+            self.reserved -= self.probes[rank] - limit
+            self.probes[rank] = limit
+
+    def measure(self, rank, now):
+        if self.inflight[rank] is None:
+            return
+        count, started = self.inflight[rank]
+        seconds = max(1e-6, now - started)
+        rate = count / seconds
+        old = self.rates[rank]
+        if not old:
+            self.probe_seconds[rank] = seconds
+        # Replace first-upload and compilation timing with the first steady
+        # sample. Older non-streaming clients keep their original smoothing.
+        steady = self.samples[rank] >= (1 if self.assigned is not None else 2)
+        self.rates[rank] = .65 * old + .35 * rate if steady else rate
+        self.samples[rank] += 1
+        self.inflight[rank] = None
+
+    def _adaptive_count(self, rank, window, available, now):
+        rate = self.rates[rank]
+        peers = [
+            i for i, r in enumerate(self.rates)
+            if i != rank and self.window[i] == window and r > 0
+        ]
+        fastest = max([rate, *(self.rates[i] for i in peers)])
+        # Stop only when an active, faster peer can drain the unclaimed
+        # queue before this device could return even one more group.
+        # Account for work still in flight on those peers, including a
+        # long final batch on the fastest GPU.
+        if rate < fastest:
+            capacity = 0.
+            for i in peers:
+                count, started = self.inflight[i] or (0, now)
+                busy = max(0., count / self.rates[i] - (now - started))
+                capacity += max(0., self.group / rate - busy) * self.rates[i]
+            if available <= capacity:
+                self.skipped[rank] = True
+                return 0
+        share = rate / (rate + sum(self.rates[i] for i in peers))
+        # Do not reduce a cold start to single-row network round trips
+        # while a representative steady-state batch still fits.
+        target = max(self.probes[rank], math.ceil(32 * rate / fastest))
+        return min(target, math.ceil(min(self.left[window], available) * share / 2))
 
     def claim(self, rank, window, now):
         """Return a batch for this window, or [] to advance to the next."""
         validate_shard(self.width, self.periods, rank, len(self.rates))
         if type(window) is not int or window != self.window[rank] or window >= self.periods:
             raise ValueError("显卡任务分配无效")
-        if self.inflight[rank] is not None:
-            count, started = self.inflight[rank]
-            rate = count / max(1e-6, now - started)
-            old = self.rates[rank]
-            self.rates[rank] = .65 * old + .35 * rate if old else rate
-            self.inflight[rank] = None
+        self.measure(rank, now)
 
         first = not self.rates[rank]
-        available = self.remaining - max(0, self.unstarted - int(first)) * self.probe
+        available = self.remaining - max(0, self.reserved - (self.probes[rank] if first else 0))
         current = next((i for i, left in enumerate(self.left) if left), self.periods)
         offset = self.width - self.left[window]
         if current != window or available <= 0:
             self.window[rank] += 1
             return []
         if first:
-            self.unstarted -= 1
-            count = self.probe
+            count = self.probes[rank]
+            self.reserved -= count
+        elif self.adaptive:
+            count = self._adaptive_count(rank, window, available, now)
+            if not count:
+                self.window[rank] += 1
+                return []
         else:
             # Like the native grid scheduler, treat unmeasured peers as fast
             # and shrink the tail so one slow device cannot hold a large batch.
             fastest = max(self.rates)
             share = self.rates[rank] / sum(rate or fastest for rate in self.rates)
             count = min(32, math.ceil(available * share / 2))
+        count = max(self.group, count - count % self.group)
         count = min(count, self.width - offset, available)
         batch = list(range(offset, offset + count))
+        self.skipped[rank] = False
         if self.assigned is not None:
             self.assigned[rank][window].extend(batch)
         self.left[window] -= count

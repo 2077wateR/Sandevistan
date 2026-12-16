@@ -81,13 +81,33 @@ def check_axes(axes, *, stream=False):
 class Combinations:
     """Random access in Cartesian product order without allocating the product."""
 
-    def __init__(self, params):
+    def __init__(self, params, static=()):
         self.axes = []
         self.size = math.prod(map(len, params.values()))
         stride = self.size
         for name, values in params.items():
             stride //= len(values)
             self.axes.append((name, values, stride))
+        self.static = frozenset(static)
+        # Adjacent weights after the last fixed period share one CUDA grid.
+        self.group_size = next((step for name, _, step in reversed(self.axes) if name in self.static), 1)
+
+    def blocks(self):
+        """Visit short groups of the second fixed axis across the first.
+
+        Only change dispatch order. IDs, slices and persisted reports retain
+        Cartesian order. Small tiles keep the two sets of ranks resident.
+        """
+        if len(self.static) == 2 and all(a[0] in self.static for a in self.axes[:2]):
+            _, outer, span = self.axes[0]
+            _, inner, stride = self.axes[1]
+            if len(outer) > 1 and len(inner) > 16 and stride <= 32:
+                for offset in range(0, span, 16 * stride):
+                    for i in range(len(outer)):
+                        start = i * span + offset
+                        yield from range(start, min(start + 16 * stride, (i + 1) * span))
+                return
+        yield from range(self.size)
 
     def __len__(self):
         return self.size
@@ -155,7 +175,7 @@ class Formula:
             if any(isinstance(node, ast.Name) and node.id == key for node in ast.walk(root))
         ]
         self.warmup = info.warmup
-        self.combos = Combinations(self.params)
+        self.combos = Combinations(self.params, self.static)
 
     @staticmethod
     def fail(node, message):

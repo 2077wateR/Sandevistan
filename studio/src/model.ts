@@ -65,11 +65,26 @@ export const confirmPlatform = (node: NodeConfig) =>
   autoPrepare(node) && nodePlatform(node) === 'windows' ? { confirmPlatform: 'windows' } : {}
 export type Devices = { cards: GPU[]; cuda: string | null; error: string | null }
 export type Choice = { gpu: GPU; node?: NodeConfig }
+export type MultiPolicy = 'auto' | 'guided'
+export const policyName = (mode: MultiPolicy) => (mode === 'auto' ? tr('智能多卡') : tr('强制多卡'))
 export type DeviceWork = {
   node: string | null
   ordinal: number
   done: number
   total: number
+  phase?: 'starting' | 'probe' | 'running' | 'retired' | 'idle'
+  probeCount?: number
+  probeSeconds?: number
+  readySeconds?: number
+  samples?: number
+  rate?: number
+}
+export function deviceSpeed(d: DeviceWork) {
+  if (d.phase === 'starting') return serviceText('正在校验或创建远端运行包')
+  if (d.phase === 'probe') return tr('首批实测中 · {0} 组', d.probeCount ?? 0)
+  if (d.rate === undefined) return ''
+  const speed = tr('{0} 组/秒', d.rate.toLocaleString(locale, { maximumFractionDigits: d.rate < 1 ? 3 : 1 }))
+  return d.phase === 'retired' ? speed + ' · ' + tr('已停止派发') : speed
 }
 export type TransferStats = {
   sent: number
@@ -84,8 +99,13 @@ export type TransferStats = {
   patches: number
   misses: number
   unsaved: number
+  residentBytes?: number
+  residentPrograms?: number
 }
 type Routing = {
+  mode?: MultiPolicy
+  live?: boolean
+  probe?: number
   dispatch?: 'guided' | 'single'
   reason: string
   selected: number
@@ -397,7 +417,12 @@ export function distinctCards(cards: Choice[]) {
 export type TransferOptions = { cache: boolean }
 export const noTransferOptions: TransferOptions = { cache: false }
 
-export function jobPayload(config: Config, cards: Choice[], options = noTransferOptions) {
+export function jobPayload(
+  config: Config,
+  cards: Choice[],
+  options = noTransferOptions,
+  policy: MultiPolicy = 'auto',
+) {
   if (!cards.length || distinctCards(cards).length !== cards.length) throw Error(tr('请选择不同的可用显卡'))
   const devices = cards.map(({ node, gpu }) => ({
     ordinal: gpu.index,
@@ -414,7 +439,7 @@ export function jobPayload(config: Config, cards: Choice[], options = noTransfer
       : {}),
   }))
   if (devices.length === 1) return { config, ...devices[0] }
-  return { config, devices, scheduling: 'auto' }
+  return { config, devices, scheduling: policy }
 }
 export const paramsText = (p: Record<string, number>) =>
   Object.entries(p)

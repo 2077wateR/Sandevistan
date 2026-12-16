@@ -146,7 +146,7 @@ Select two to four runs to compare them side by side. Each row shows the paramet
 <a id="compute"></a>
 ### Compute · Select GPUs
 
-Check CUDA availability, memory usage and load before choosing a GPU. This run used one **RTX 4060 Laptop GPU**. Use **Multi-GPU** to combine eligible local cards and trusted remote nodes.
+Check CUDA availability, memory usage and load before choosing a GPU. This run used one **RTX 4060 Laptop GPU**. Choose **Adaptive** or **All GPUs** to combine local cards and trusted remote nodes. The first batch on each participating GPU measures speed and counts toward the results.
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-compute-mobile-dark.png">
@@ -158,11 +158,11 @@ Check CUDA availability, memory usage and load before choosing a GPU. This run u
 <details>
 <summary>Select compute devices and configure a remote GPU</summary>
 
-The GPU button in the top bar opens the device picker. Here **Multi-GPU** is available but only one local card is selected.
+The GPU button in the top bar opens the device picker. **Adaptive** reduces work on slower GPUs near the end. **All GPUs** keeps every selected card eligible until the queue is empty. Here only one local card is selected.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-gpu-picker-dark.png">
-  <img src="./assets/studio/en-gpu-picker-light.png" alt="Compute device picker in Multi-GPU mode with only GPU 0 selected" width="540" loading="lazy"></picture></p>
+  <img src="./assets/studio/en-gpu-picker-light.png" alt="Compute device picker in Adaptive mode with only GPU 0 selected" width="540" loading="lazy"></picture></p>
 
 **Add remote GPU** opens the connection form. Review the [multi-GPU setup guide](./studio/README.md#本机和远程显卡一起回测) before approving a transfer. Ordinary Studio backtests on imported CSV files run locally.
 

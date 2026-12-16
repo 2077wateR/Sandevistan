@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import re
 import struct
+from dataclasses import dataclass, replace
+from functools import lru_cache
+from weakref import ref
 
 import numpy as np
 import triton
@@ -13,7 +15,6 @@ from triton.compiler import ASTSource
 
 from ._device_model import memory_reserve
 from ._remote_cuda import Buffer
-
 
 # Launch dimensions and explicit kernel arguments can depend on the final
 # (possibly partial) batch. All other dimensions are fixed for the sweep.
@@ -25,7 +26,7 @@ _POINTER = {
 _SCALAR = {"i64": "q", "i32": "i", "fp64": "d", "fp32": "f"}
 
 
-def _compile(fn, arguments, constants, arch, warps, fp_fusion):
+def _compile(fn, arguments, constants, arch, warps, fp_fusion, *, compiler=None):
     signature = {}
     operands = []
     runtime = [p for p in fn.params if not p.is_constexpr]
@@ -43,6 +44,18 @@ def _compile(fn, arguments, constants, arch, warps, fp_fusion):
             else:
                 operands.append(int.from_bytes(struct.pack("<" + _SCALAR[ty], arg), "little"))
     signature.update(dict.fromkeys(constants, "constexpr"))
+    # Runtime operands (including offsets and scalar bits) always belong to
+    # this launch. Only cache kernels with simple, typed compile-time flags.
+    if compiler is None or not all(type(v) in (bool, int) for v in constants.values()):
+        compiler = _compile_kernel
+    flags = tuple((name, type(value), value) for name, value in constants.items())
+    binary, extra = compiler(fn, tuple(signature.items()), flags, arch, warps, fp_fusion)
+    return binary, (*operands, *(0 for _ in range(extra)))
+
+
+def _compile_kernel(fn, signature, flags, arch, warps, fp_fusion):
+    signature = dict(signature)
+    constants = {name: value for name, _, value in flags}
     src = ASTSource(fn, signature=signature, constexprs=constants)
     binary = triton.compile(src, target=GPUTarget("cuda", arch, 32),
                             options={"num_warps": warps, "enable_fp_fusion": fp_fusion})
@@ -53,7 +66,7 @@ def _compile(fn, arguments, constants, arch, warps, fp_fusion):
     # The driver reads the argument array using the cubin ABI. Triton releases
     # differ in the number of trailing scratch pointers. Validate the compiled
     # signature before handing it to the native process.
-    prototype = re.search(r"\.entry\s+" + re.escape(binary.name) + r"\s*\((.*?)\)", binary.asm["ptx"], re.S)
+    prototype = re.search(r"\.entry\s+" + re.escape(binary.name) + r"\s*\((.*?)\)", binary.asm["ptx"], re.DOTALL)
     if prototype is None:
         raise RuntimeError(f"Missing PTX entry for {binary.name}")
     types = re.findall(r"\.param\s+\.(\w+)", prototype[1])
@@ -63,7 +76,7 @@ def _compile(fn, arguments, constants, arch, warps, fp_fusion):
     extra = len(widths) - len(expected)
     if extra not in (0, 1, 2) or widths != expected + [64] * extra:
         raise RuntimeError(f"Unsupported Triton kernel ABI for {binary.name}")
-    return binary, (*operands, *(0 for _ in range(extra)))
+    return binary, extra
 
 
 @dataclass(frozen=True)
@@ -76,6 +89,110 @@ class _Launch:
         grid = tuple(dim(count) if callable(dim) else dim for dim in self.grid)
         args = tuple(count if arg is BATCH else arg for arg in self.args)
         worker.launch(self.kernel, grid, args)
+
+
+class ResidentPrograms:
+    """Keep one compatible native program layout in VRAM for one market window.
+
+    Collect module requests while building the next launch sequence. The kernel
+    binaries, not just their names, must match. Scalar arguments and launch
+    dimensions are always taken from the new sequence.
+    """
+
+    def __init__(self, worker, stats):
+        self.worker = worker
+        self.sm = worker.sm
+        self.stats = stats
+        self.compile_kernel = lru_cache(maxsize=32)(_compile_kernel)
+        self.pending = []
+        self.layout = None
+        self.panels = {}
+
+    def module(self, *args):
+        self.pending.append(args)
+        return len(self.pending) - 1
+
+    def close(self):
+        if self.layout is not None:
+            self.worker.reset()
+            self.layout = None
+            self.panels.clear()
+
+    def _bind(self, buf, panel):
+        # Only read-only panels can be remapped. Reuse the original slot
+        # first, then bounded spare VRAM for alternating fixed-period ranks.
+        versions = self.panels.setdefault(buf, {})
+        version = None if panel.is_inference() else panel._version
+        vacant = None
+        for slot, (previous, old) in versions.items():
+            if previous() is panel:
+                if version is not None and old == version:
+                    versions[slot] = versions.pop(slot)
+                    self.stats["residentBytes"] = self.stats.get("residentBytes", 0) + buf.size
+                    return slot
+                vacant = slot
+                break
+            if previous() is None:
+                vacant = slot
+        if not versions:
+            # Program.prepare uploads all initial panels.
+            slot = buf
+        else:
+            if vacant is not None:
+                slot = vacant
+            elif self.spares and self.budget >= buf.size:
+                slot = self.worker.allocate(buf.size // buf.dtype.itemsize, buf.dtype)
+                self.budget -= buf.size
+                self.spares -= 1
+            else:
+                slot = next(iter(versions))
+            self.worker.upload_panel(slot, panel)
+            versions.pop(slot, None)
+        # Weak references never keep an evicted controller tensor alive or
+        # confuse a recycled CUDA address with its former contents.
+        versions[slot] = ref(panel), version
+        return slot
+
+    def prepare(self, program, limit):
+        worker = program.worker = self.worker
+        modules, self.pending = self.pending, []
+        layout = modules, tuple((b, panel is None) for b, panel in program._buffers)
+        reuse = layout == self.layout and limit <= self.limit
+        if not reuse:
+            self.close()
+            for i, args in enumerate(modules):
+                if worker.module(*args) != i:
+                    raise RuntimeError("Inconsistent worker kernel numbering")
+        else:
+            self.stats["residentPrograms"] = self.stats.get("residentPrograms", 0) + 1
+
+        bindings = {}
+        for buf, panel in program._buffers:
+            if panel is not None:
+                slot = self._bind(buf, panel)
+                if slot != buf:
+                    bindings[buf.id] = slot.id
+        if reuse:
+            if bindings:
+                def remap(arg):
+                    if isinstance(arg, Buffer) and arg.id in bindings:
+                        return replace(arg, id=bindings[arg.id])
+                    return arg
+
+                program._launches = [
+                    _Launch(op.kernel, op.grid, tuple(map(remap, op.args)))
+                    for op in program._launches
+                ]
+            if worker.cache:
+                worker.cache.flush()
+            program.capacity = self.capacity
+            program._buffers.clear()
+        else:
+            self.spares = min(24, 4096 - len(program._buffers))
+            program.prepare(limit, None)
+            room = worker.free - worker.allocated - memory_reserve(worker.total)
+            self.budget = min(256 << 20, room // 4)
+            self.capacity, self.limit, self.layout = program.capacity, limit, layout
 
 
 class Program:
@@ -109,7 +226,8 @@ class Program:
         return buf
 
     def add(self, fn, grid, *arguments, warps=4, fp_fusion=False, **constants):
-        binary, args = _compile(fn, arguments, constants, self.worker.sm, warps, fp_fusion)
+        compiler = self.worker.compile_kernel if isinstance(self.worker, ResidentPrograms) else None
+        binary, args = _compile(fn, arguments, constants, self.worker.sm, warps, fp_fusion, compiler=compiler)
         if binary.hash not in self._modules:
             self._modules[binary.hash] = self.worker.module(
                 binary.asm["cubin"], binary.name, binary.metadata.num_warps, binary.metadata.shared,
@@ -144,7 +262,7 @@ class Program:
             self.worker.clear(buf)
         for op in self._launches:
             op.run(self.worker, count)
-        if getattr(self.worker, "cache", None) and 1 < len(outputs) <= 32:
+        if 1 < len(outputs) <= 32:
             requests = [(self._batch(buf, count), (count, buf.size // buf.dtype.itemsize))
                         for buf in outputs.values()]
             return dict(zip(outputs, self.worker.download_many(requests), strict=True))

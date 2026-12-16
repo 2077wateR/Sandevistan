@@ -92,7 +92,7 @@ def session(package):
         raise ValueError(f"远端运行包启动或执行失败，请检查 SSH、{folder}的写入与执行权限和 NVIDIA 驱动") from None
 
 
-def run_batch(worker, expr, vectors, indices, fwd, mask, start, portfolio):
+def run_batch(worker, expr, vectors, indices, fwd, mask, start, portfolio, *, resident=None, fixed_ranks=None):
     """Return daily curves as well as summaries, including single fixed formulas."""
     from sandevistan._remote_grid import _summaries
     from sandevistan._remote_plan import (
@@ -100,9 +100,12 @@ def run_batch(worker, expr, vectors, indices, fwd, mask, start, portfolio):
         build_program,
         split_plan,
     )
-    from sandevistan.runtime import _grid_plan, compute_grid
+    from sandevistan.runtime import _grid_plan, _grid_reuse_workspace, compute_grid
 
     plan, config, prepared = _grid_plan(expr, None)
+    if fixed_ranks is not None:
+        workspace = _grid_reuse_workspace(plan, prepared[0], 1)
+        plan, prepared = fixed_ranks.apply(plan, config, prepared, workspace)
     metrics = ("ic", "rank_ic", portfolio.mode)
     data = SimpleNamespace(fwd_ret=fwd.contiguous(), tradable_mask=mask.contiguous())
     aligned = {"all": (start, len(fwd))}
@@ -122,13 +125,17 @@ def run_batch(worker, expr, vectors, indices, fwd, mask, start, portfolio):
 
     for split, group, params in programs():
         program, bindings, outputs = build_program(
-            worker, plan, prepared, split, config, data, metrics, start, portfolio,
+            resident or worker, plan, prepared, split, config, data, metrics, start, portfolio,
             False, aligned, daily=True,
         )
-        program.prepare(len(group), None)
+        if resident is None:
+            program.prepare(len(group), None)
+        else:
+            resident.prepare(program, len(group))
         for first in range(0, len(group), program.capacity):
             part = group[first : first + program.capacity]
             values = {buf: params[slot.name][first : first + len(part)] for slot, buf in bindings.items()}
             result = program.run(len(part), values, outputs)
             yield part, _summaries(result, fwd.device, portfolio, start, aligned)
-        worker.reset()
+        if resident is None:
+            worker.reset()

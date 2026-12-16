@@ -1,5 +1,52 @@
 // The browser and the controller share these status and validation messages.
 export const streamMessages = {
+  智能多卡: ['Adaptive', '스마트 분배', '自動分配'],
+  强制多卡: ['All GPUs', '모두 사용', '全 GPU 使用'],
+  '共 {0} 份任务，按首批实测速度动态分配': [
+    'Distribute {0} runs by speed measured from the first batches',
+    '첫 배치 속도를 측정해 작업 {0}개를 동적으로 분배합니다',
+    '初回バッチの実測速度に応じて {0} 件を動的に分配します',
+  ],
+  '全部选中显卡共同完成 {0} 份任务': [
+    'All selected GPUs share {0} runs',
+    '선택한 모든 GPU가 작업 {0}개를 나누어 처리합니다',
+    '選択した全 GPU で {0} 件を分担します',
+  ],
+  '每张卡先跑最多 8 组，结果计入回测。按实测速度分配后续任务，收尾时慢卡可提前停止领取。': [
+    'Each GPU starts with up to 8 runs that count toward the results. Measured speeds guide later batches. Slower GPUs may stop taking work near the end.',
+    '각 GPU가 최대 8개 조합을 먼저 처리해 결과에 포함합니다. 이후 측정된 속도에 따라 작업을 분배하며 종료가 가까워지면 느린 GPU에는 새 작업을 보내지 않을 수 있습니다.',
+    '各 GPU が最初に最大 8 件を処理し、結果に含めます。以後は実測速度で分配し、終盤は遅い GPU への新規割り当てを停止する場合があります。',
+  ],
+  '全部选中显卡按实测速度持续领取任务，直到任务分完。首批结果计入回测。': [
+    'All selected GPUs keep taking batches at their measured speeds until the queue is empty. The first batch counts toward the results.',
+    '모든 작업이 분배될 때까지 선택한 모든 GPU가 측정된 속도에 따라 작업을 받습니다. 첫 배치도 결과에 포함됩니다.',
+    '未割り当ての作業がなくなるまで、選択した全 GPU に実測速度に応じて分配します。初回の処理も結果に含めます。',
+  ],
+  '按实测速度分配，收尾时减少慢卡任务': [
+    'Uses measured speeds and reduces work on slower GPUs near the end',
+    '실측 속도에 따라 분배하고 종료 단계에서 느린 GPU의 작업을 줄입니다',
+    '実測速度で分配し、終盤は遅い GPU の割り当てを減らします',
+  ],
+  全部显卡持续领取任务: [
+    'All GPUs take work until the queue is empty',
+    '모든 GPU가 작업 소진 시까지 계속 처리합니다',
+    '未割り当ての作業がなくなるまで全 GPU に分配します',
+  ],
+  '已测速 {0}/{1} 张': ['{0}/{1} GPUs measured', 'GPU {0}/{1}개 측정 완료', '{0}/{1} 台の速度を測定済み'],
+  '首批实测中 · {0} 组': [
+    'Timing first batch · {0} run{0:s}',
+    '첫 배치 측정 중 · {0}개',
+    '初回計測中 · {0} 件',
+  ],
+  '首批 {0} 组 · {1} s': ['First batch · {0} run{0:s} in {1} s', '첫 {0}개 · {1}초', '初回 {0} 件 · {1} 秒'],
+  '启动 {0} s': ['Startup {0} s', '시작 {0}초', '起動 {0} 秒'],
+  '显存复用少传 {0}': [
+    'VRAM reuse saved {0} in uploads',
+    'VRAM 재사용으로 업로드 {0} 절약',
+    'VRAM 再利用で転送を {0} 削減',
+  ],
+  '{0} 组/秒': ['{0} runs/s', '초당 {0}개', '{0} 件/秒'],
+  已停止派发: ['No new batches', '새 작업 중지', '新規割り当て停止'],
   '结果分批保存，可暂停续算。每组完整曲线都会占用本机磁盘空间。': [
     'Results are saved in batches. You can pause and resume. Full curves for every set use local disk space.',
     '결과는 일괄 저장되며 일시 중지 후 재개할 수 있습니다. 각 조합의 전체 곡선은 로컬 디스크에 저장됩니다.',

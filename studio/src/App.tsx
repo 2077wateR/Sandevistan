@@ -55,6 +55,8 @@ import {
   type Tab,
   type Template,
   type Choice,
+  type MultiPolicy,
+  policyName,
   bestRow,
   cardName,
   countGrid,
@@ -227,6 +229,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
   const [hardware, local] = useState<Devices | null>(null),
     [refreshing, refresh] = useState(false)
   const [deviceKey, setKey] = useState(() => getStorage('sdv-local-card', ''))
+  const [policy, setPolicy] = useState<MultiPolicy>('auto')
   // null keeps the legacy single-device mode. An empty list is an explicit
   // deselection. Never restore an SSH choice from browser storage.
   const [pool, setPool] = useState<string[] | null>(() => {
@@ -404,12 +407,15 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
   }
   const picker: Picker = {
     parallel: pool !== null,
+    policy,
     choices,
     selected,
     tasks,
-    changeMode(parallel) {
-      if (parallel) setPool(selected.map(keyOf))
-      else {
+    changeMode(mode) {
+      if (mode !== 'single') {
+        setPolicy(mode)
+        if (pool === null) setPool(selected.map(keyOf))
+      } else {
         if (selected.length) chooseSingle(selected[0])
         else setKey('')
         setPool(null)
@@ -578,7 +584,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     close()
     try {
       const task = await api<Job>('jobs', {
-        ...jobPayload(cfg, participating, confirmed ? transferOptions : undefined),
+        ...jobPayload(cfg, participating, confirmed ? transferOptions : undefined, policy),
         ...(info.streamLimit ? { stream: true, resume } : {}),
       })
       owner.current = { job: task.id, strategy: store.id }
@@ -869,7 +875,9 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
                 <Gpu size={16} />
                 <strong>
                   {job && tr('下次回测 · ')}
-                  {participating.length > 1 ? tr('动态分配 · 已选 {0} 张', selected.length) : tr('单卡执行')}
+                  {participating.length > 1
+                    ? policyName(policy) + ' · ' + tr('已选 {0} 张', selected.length)
+                    : tr('单卡执行')}
                 </strong>
                 <span>
                   {participating
@@ -1197,6 +1205,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
             </ul>
             <RunTargets
               cards={participating}
+              policy={policy}
               tasks={tasks}
               source={source && datasetName(source)}
               options={transferOptions}

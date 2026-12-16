@@ -29,11 +29,18 @@ class Pipeline:
         self.pending = [None] * size
         self.writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="studio-save")
         self.last_commit = time.monotonic()
+        self.started = self.last_commit
         self.guided = None
         width = len(combos)
         if size > 1 and "scheduling" in job:
-            self.guided = parallel.Guided(width, n, size, pending=[width - c for c in store.counts])
-            self.queue = [[store.missing(w, range(width)) for w in range(n)]]
+            self.guided = parallel.Guided(
+                width, n, size, pending=[width - c for c in store.counts],
+                adaptive=job["scheduling"]["mode"] == "auto", group=combos.group_size,
+            )
+        if size == 1 or self.guided:
+            # Sparse resumes use the ordered SQL cursor to skip durable rows.
+            self.queue = [[store.missing(w, range(width)) if done else combos.blocks()
+                           for w, done in enumerate(store.counts)]]
         else:
             self.queue = [
                 [store.missing(w, ids) for w, ids in enumerate(parallel.partition(width, n, rank, size))]
@@ -41,6 +48,8 @@ class Pipeline:
             ]
         with scheduler.lock:
             job.update(done=sum(store.counts), restored=sum(store.counts), counts=store.counts.copy())
+            if self.guided:
+                job["scheduling"].update(probe=self.guided.probe, measured=0)
 
     def close(self):
         self.writer.shutdown(wait=True)
@@ -72,6 +81,15 @@ class Pipeline:
                 raise ValueError("显卡任务分配无效")
             self.flush(rank)
             self.writer.submit(self.store.register, w, event).result()
+            # A new fixed-period pair can require another full factor panel.
+            # Above one 8 MiB upload block, time just one shared vector on
+            # each native remote. Never exclude a device or duplicate a row.
+            if (self.guided and self.guided.adaptive and self.store.combos.static
+                    and event["source"]["count"] * len(event["dates"]) * 4 > (8 << 20)):
+                with self.lock:
+                    for i, (_, request) in enumerate(self.targets):
+                        if "package" in request:
+                            self.guided.limit_probe(i, self.store.combos.group_size)
             self.ready[rank] = True
             return
         rows = event["batch"]
@@ -97,21 +115,54 @@ class Pipeline:
             lane = job["devices"][rank]
             lane.update(done=lane["done"] + len(rows), message="正在分批保存回测结果")
 
+    def _record_speed(self, rank, now, count):
+        queue = self.guided
+        lane = self.job["devices"][rank]
+        if count and not queue.samples[rank]:
+            phase = "starting" if "package" in self.targets[rank][1] else "probe"
+            lane.update(phase=phase, probeCount=count, readySeconds=round(now - self.started, 4))
+        elif queue.samples[rank]:
+            lane.update(
+                phase="running" if count else "retired" if queue.skipped[rank] else "idle",
+                probeSeconds=round(queue.probe_seconds[rank], 6),
+                rate=round(queue.rates[rank], 6),
+                samples=queue.samples[rank],
+            )
+            self.job["scheduling"]["measured"] = sum(n > 0 for n in queue.samples)
+
+    def package_ready(self, rank):
+        # The connection is opened lazily, only after a real claim. Exclude
+        # SSH and device initialization, but count panel upload and download.
+        if self.guided:
+            with self.lock, self.scheduler.lock:
+                lane = self.job["devices"][rank]
+                if lane.get("phase") != "starting" or not self.guided.inflight[rank]:
+                    raise ValueError("显卡返回的进度与分配的任务不一致")
+                now = time.monotonic()
+                count, _ = self.guided.inflight[rank]
+                self.guided.inflight[rank] = (count, now)
+                lane.update(phase="probe", readySeconds=round(now - self.started, 4))
+
     def claim(self, rank, window):
         if (type(window) is not int or window != self.window[rank] or not self.ready[rank]
                 or self.inflight[rank] or window >= self.periods):
             raise ValueError("显卡返回的进度与分配的任务不一致")
         with self.lock:
+            now = time.monotonic()
             if self.job.get("pausing") or self.job["state"] != "running":
+                if self.guided:
+                    self.guided.measure(rank, now)
+                    with self.scheduler.lock:
+                        self._record_speed(rank, now, 0)
                 self.window[rank] = self.periods
                 return None
             if self.guided:
-                count = len(self.guided.claim(rank, window, time.monotonic()))
+                count = len(self.guided.claim(rank, window, now))
                 cursor = self.queue[0][window]
             else:
                 count = 32
                 cursor = self.queue[rank][window]
-            ids = list(islice(cursor, count))
+            ids = sorted(islice(cursor, count))
             if self.guided and len(ids) != count:
                 raise ValueError("断点记录不完整")
             if not ids:
@@ -119,6 +170,8 @@ class Pipeline:
                 self.ready[rank] = False
             self.inflight[rank].update(ids)
             with self.scheduler.lock:
+                if self.guided:
+                    self._record_speed(rank, now, len(ids))
                 if self.guided or self.job["resuming"]:
                     self.job["devices"][rank]["total"] += len(ids)
             return ids
@@ -138,15 +191,26 @@ class Pipeline:
             ):
                 raise ValueError("显卡未返回分配的时段")
             stats = {k: lane[k] for k in ("node", "ordinal", "done")}
+            if self.guided:
+                stats.update({k: lane[k] for k in (
+                    "phase", "probeCount", "readySeconds", "probeSeconds", "rate", "samples",
+                ) if k in lane})
             stats.update(total=lane["done"], device=result["device"], seconds=result["seconds"])
             if not node or "package" in request:
                 stats.update({k: result[k] for k in ("workSeconds", "workCells", "transfer", "packageReused") if k in result})
             lanes.append(stats)
-        names = list(dict.fromkeys(lane["node"] or "本机" for lane in lanes))
+        active = [lane for lane in lanes if lane["done"]]
+        if self.guided:
+            with self.scheduler.lock:
+                self.job["scheduling"].update(
+                    used=len(active), remote=sum(lane["node"] is not None for lane in active),
+                )
+        names = list(dict.fromkeys(lane["node"] or "本机" for lane in active))
         info = {
-            "node": " + ".join(names) if any(lane["node"] for lane in lanes) else None,
-            "device": lanes[0]["device"] if self.size == 1 else f"{self.size} 卡并行",
-            "ordinal": lanes[0]["ordinal"] if self.size == 1 else -1,
+            "node": " + ".join(names) if any(lane["node"] for lane in active) else None,
+            "device": (active[0]["device"] if len(active) == 1
+                       else f"{len(active)} 卡并行" if active else "—"),
+            "ordinal": active[0]["ordinal"] if len(active) == 1 else -1,
             "devices": lanes, "restored": self.job["restored"],
             **({"scheduling": self.job["scheduling"]} if "scheduling" in self.job else {}),
         }

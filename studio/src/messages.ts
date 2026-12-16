@@ -99,11 +99,6 @@ export const messages = {
   导航菜单: ['Navigation menu', '탐색 메뉴', 'ナビゲーションメニュー'],
   '下次回测 · ': ['Next run · ', '다음 백테스트 · ', '次回の実行 · '],
   单卡执行: ['Single GPU', '단일 GPU', '単一 GPU'],
-  '动态分配 · 已选 {0} 张': [
-    'Dynamic scheduling · {0} GPUs selected',
-    '동적 할당 · GPU {0}개 선택됨',
-    '動的割り当て · GPU {0} 基を選択中',
-  ],
   '仅 {0} 份任务，另有 {1} 张待命': [
     'Only {0} task{0:s}. {1} more GPU{1:s} on standby.',
     '작업이 {0}개뿐이라 GPU {1}개는 대기합니다.',
@@ -1030,22 +1025,16 @@ export const messages = {
   // GpuPicker
   计算模式: ['Compute mode', '연산 모드', '計算モード'],
   单卡: ['Single GPU', '단일 GPU', '単一 GPU'],
-  多卡并行: ['Multi-GPU', '다중 GPU 병렬', '複数 GPU 並列'],
-  '切换到多卡并行，可同时使用本机和远程显卡': [
+  多卡模式可同时使用本机和远程显卡: [
     'Use multi-GPU mode to combine local and remote GPUs.',
     '다중 GPU 모드에서 로컬과 원격 GPU를 함께 사용할 수 있습니다.',
     '複数 GPU モードではローカルとリモートの GPU を併用できます。',
   ],
   '已选 {0} 张': ['{0} selected', '{0}개 선택됨', '{0} 基を選択中'],
-  '按显卡速度动态分配 {0} 份任务': [
-    'Dynamically assign {0} task{0:s} by GPU speed',
-    'GPU 속도에 따라 작업 {0}개를 동적으로 할당',
-    'GPU の速度に応じて {0} 件のタスクを動的に割り当て',
-  ],
-  '勾选本机或已检测的远程显卡，一起回测': [
-    'Select local or detected remote GPUs to run together',
-    '함께 실행할 로컬 GPU 또는 감지된 원격 GPU를 선택하세요',
-    '併用するローカル GPU または検出済みのリモート GPU を選択してください',
+  勾选一起回测的显卡: [
+    'Select GPUs to run together',
+    '함께 사용할 GPU를 선택하세요',
+    '併用する GPU を選択してください',
   ],
   '本次只有 {0} 份任务，后选的 {1} 张待命': [
     'Only {0} task{0:s}. The last {1} selected GPU{1:s} will stay idle.',
@@ -1079,16 +1068,6 @@ export const messages = {
   动态分配: ['Dynamic', '동적 할당', '動的割り当て'],
   本次计算设备: ['Devices for this run', '이번 실행에 사용할 장치', '今回の計算デバイス'],
   本次运行选项: ['Run options', '실행 옵션', '実行オプション'],
-  '各卡完成一批后，按实际处理速度继续领取任务。': [
-    'As each GPU completes a batch, its speed determines how much work it gets next.',
-    '각 GPU가 배치를 완료하면 실제 처리 속도에 따라 다음 작업량이 결정됩니다.',
-    '各 GPU がバッチを完了するたびに、実際の処理速度に応じて次の作業量を決めます。',
-  ],
-  '预计本机更快时，跳过远端连接和上传。': [
-    'If local execution looks faster, Studio skips remote connections and uploads.',
-    '로컬 실행이 더 빠를 것으로 예상되면 원격 연결과 업로드를 건너뜁니다.',
-    'ローカルの方が速いと予測される場合は、リモート接続とアップロードを省略します。',
-  ],
   '在远端缓存行情和 CUDA 内核': [
     'Cache market data and CUDA kernels remotely',
     '시세 데이터와 CUDA 커널을 원격에 캐시',

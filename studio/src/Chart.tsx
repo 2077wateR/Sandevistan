@@ -10,6 +10,8 @@ import {
   type Field,
   type Metric,
   type Mode,
+  deviceSpeed,
+  policyName,
   metric,
   metricLabels,
   colorOf,
@@ -489,7 +491,11 @@ export function Performance({
             max={job.total}
           />
           <span>
-            {templateName(job.name)} · {serviceText(job.message)}
+            {job.scheduling?.live && job.scheduling.mode && !job.pausing
+              ? policyName(job.scheduling.mode) +
+                ' · ' +
+                tr('已测速 {0}/{1} 张', job.scheduling.measured, job.scheduling.selected)
+              : templateName(job.name) + ' · ' + serviceText(job.message)}
           </span>
         </div>
       )}
@@ -507,7 +513,11 @@ export function Performance({
                 {guided ? (
                   <>
                     {tr('已完成 {0} 次', d.done)}
-                    {d.message !== '已完成' && <> · {serviceText(d.message)}</>}
+                    {d.phase ? (
+                      <> · {deviceSpeed(d)}</>
+                    ) : (
+                      d.message !== '已完成' && <> · {serviceText(d.message)}</>
+                    )}
                   </>
                 ) : (
                   tr('{0} / {1} 次 · {2}', d.done, d.total, serviceText(d.message))

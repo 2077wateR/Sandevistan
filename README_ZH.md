@@ -146,7 +146,7 @@
 <a id="compute"></a>
 ### 计算资源 · 选择显卡
 
-先检查 CUDA 可用状态、显存占用和负载，再选择显卡。本例使用一张本机 **RTX 4060 Laptop GPU**。切换到**多卡并行**可组合使用符合条件的本机显卡与可信远程节点。
+先检查 CUDA 可用状态、显存占用和负载，再选择显卡。本例使用一张本机 **RTX 4060 Laptop GPU**。选择**智能多卡**或**强制多卡**可组合使用本机显卡与可信远程节点。每张参与的卡先用首批回测测速，首批结果计入报告。
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-compute-mobile-dark.png">
@@ -158,11 +158,11 @@
 <details>
 <summary>选择计算设备与添加远程 GPU</summary>
 
-点击顶栏的显卡按钮即可选择计算设备。图中已切换到**多卡并行**模式，只勾选了一张本机显卡。
+点击顶栏的显卡按钮即可选择计算设备。选择多卡时，**智能多卡**会在收尾时减少慢卡任务，**强制多卡**让所有选中卡持续领取任务，直到分完。图中仅勾选了一张本机显卡。
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-gpu-picker-dark.png">
-  <img src="./assets/studio/zh-gpu-picker-light.png" alt="选择计算设备窗口，多卡并行模式下只勾选了本机 GPU 0" width="540" loading="lazy"></picture></p>
+  <img src="./assets/studio/zh-gpu-picker-light.png" alt="选择计算设备窗口，智能多卡模式下只勾选了本机 GPU 0" width="540" loading="lazy"></picture></p>
 
 点击**添加远程 GPU**填写连接信息。确认传输前请阅读[多卡并行指南](./studio/README.md#本机和远程显卡一起回测)。Studio 使用导入 CSV 的普通回测只在本机运行。
 
