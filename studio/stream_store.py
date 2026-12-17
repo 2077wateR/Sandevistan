@@ -20,6 +20,14 @@ FIELDS = (
     "rank_icir", "rank_ic_std", "rank_ic_win_rate", "rank_valid_days",
 )
 PAGE_SIZE = 64
+# Keep the path literal identical to the expression index. Never interpolate a
+# user-provided JSON path. Other metrics still use the parameterized fallback.
+_SORT_COLUMNS = {
+    "id": "i", "total": "total", "sharpe": "sharpe", "ic_mean": "ic",
+    "max_drawdown": "json_extract(metrics,'$.max_drawdown')",
+    "rank_ic_mean": "json_extract(metrics,'$.rank_ic_mean')",
+}
+_EXTRA_SORTS = ("total", "max_drawdown", "rank_ic_mean")
 SCHEMA = """
 CREATE TABLE report (id INTEGER PRIMARY KEY CHECK(id=1), info TEXT NOT NULL);
 CREATE TABLE windows (
@@ -112,7 +120,10 @@ def _unpack(blob, days):
 
 def _preview(row):
     gains = row["curves"]["gain"]
-    return [gains[i * (len(gains) - 1) // 31] for i in range(32)] if len(gains) > 32 else gains
+    sampled = [gains[i * (len(gains) - 1) // 31] for i in range(32)] if len(gains) > 32 else gains
+    if isinstance(gains, np.ndarray):
+        return [float(v) if math.isfinite(v) else None for v in sampled]
+    return sampled
 
 
 class Store:
@@ -154,6 +165,10 @@ class Store:
                     for table in ("ranking", "details"):
                         if db.execute(f"SELECT COUNT(*) FROM {table} WHERE w=?", (w,)).fetchone()[0] != n:
                             raise ValueError("断点记录不完整")
+            # Existing reports remain readable. Only upgrade a checkpoint when
+            # explicitly resumed, never when it is opened for viewing.
+            for key in _EXTRA_SORTS:
+                db.execute(f"CREATE INDEX IF NOT EXISTS by_{key} ON ranking(w,{_SORT_COLUMNS[key]} DESC,i)")
         except Exception:
             if db is not None:
                 db.close()
@@ -314,7 +329,6 @@ def page(db, query):
     if not size or direction not in ("ascending", "descending") or not isinstance(sort, str):
         raise ValueError("分页或排序参数无效")
     # No caller-provided identifiers in SQL. Formula parameter names have a restricted grammar.
-    columns = {"id": "i", "total": "total", "sharpe": "sharpe", "ic_mean": "ic"}
     params = [w]
     where = "w=?"
     for name, clause in (("profit", "total>0"), ("ic", "ic>0")):
@@ -332,8 +346,8 @@ def page(db, query):
         count = _counts(db, meta)[w]
     else:
         count = db.execute("SELECT COUNT(*) FROM ranking WHERE " + where, params).fetchone()[0]
-    if sort in columns:
-        col = columns[sort]
+    if sort in _SORT_COLUMNS:
+        col = _SORT_COLUMNS[sort]
     elif sort in FIELDS:
         col = "json_extract(metrics,?)"
         params.append("$." + sort)

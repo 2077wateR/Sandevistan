@@ -271,6 +271,8 @@ def observe(directory, targets, result):
     if len(lanes) != len(targets):
         return
     for lane, target in zip(lanes, targets):
+        if lane.get("reclaimed"):
+            continue
         node, _ = target
         duration = _value(lane, "workSeconds", None)
         cells = _value(lane, "workCells", None)

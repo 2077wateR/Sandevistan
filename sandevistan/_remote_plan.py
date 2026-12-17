@@ -158,10 +158,18 @@ def _portfolio(program, factor, returns, mask, shape, start, config):
 
 
 def build_program(worker, plan, prepared, split, config, data, metrics, start, portfolio, online, aligned,
-                  *, daily=False):
+                  *, daily=False, score_suffix=False):
     program = Program(worker)
     shape, device, _, _ = prepared
     t, n = shape
+    if score_suffix and (online or not daily or not 0 <= start < t):
+        raise ValueError("Scoring a suffix requires daily offline metrics and a valid warmup")
+    skip = start if score_suffix else 0
+    days = t - skip
+
+    def scored(buf):
+        return replace(buf, offset=buf.offset + skip * n * buf.dtype.itemsize) if skip else buf
+
     stages, panels = split
     env = {gid: program.panel(tensor) for gid, tensor in panels.items()}
     returns = program.panel(data.fwd_ret)
@@ -183,24 +191,27 @@ def build_program(worker, plan, prepared, split, config, data, metrics, start, p
         for stage in stages:
             inputs = [env[gid] for gid in stage.input_gids]
             outputs = [program.array(t * n, fixed=gid not in plan.batched_gids) for gid in stage.output_gids]
+            first = len(program._launches)
             if isinstance(stage, FusedStage):
                 _fused(program, stage, inputs, outputs, bindings, config, shape, device)
             else:
                 _standalone(program, stage, inputs, outputs, shape, config)
+            program.mark_fixed(first, inputs, outputs, rank=getattr(stage, "op", None) == "cs_rank")
             env.update(zip(stage.output_gids, outputs, strict=True))
         factor = env[plan.root_gids[0]]
         if "ic" in metrics:
-            results["ic"] = program.array(t)
-            program.add(evaluation._pearson_kernel, (t, _batch), factor, returns, results["ic"],
-                        t, n, t * n, 0, warps=8)
+            results["ic"] = program.array(days)
+            program.add(evaluation._pearson_kernel, (days, _batch), scored(factor), scored(returns), results["ic"],
+                        days, n, t * n, 0, warps=8)
         if "rank_ic" in metrics:
             block, warps = _rank_width(n)
             x, y = program.array(t * n), program.array(t * n)
             for target, src, paired, is_return in ((x, factor, returns, False), (y, returns, factor, True)):
-                program.add(_rank, (_rows(t), 1), src, paired, target, t, n, *IDENTITY_EPILOGUE,
+                program.add(_rank, (days, _batch), src, paired, target, t, n, *IDENTITY_EPILOGUE,
                             BLOCK=block, AVERAGE=True, PAIR=True, RETURNS=is_return, warps=warps)
-            results["rank_ic"] = program.array(t)
-            program.add(evaluation._pearson_kernel, (t, _batch), x, y, results["rank_ic"], t, n, t * n, t * n, warps=8)
+            results["rank_ic"] = program.array(days)
+            program.add(evaluation._pearson_kernel, (days, _batch), scored(x), scored(y), results["rank_ic"],
+                        days, n, t * n, t * n, warps=8)
         if portfolio is not None:
             mask = None if data.tradable_mask is None else program.panel(data.tradable_mask)
             results.update(_portfolio(program, factor, returns, mask, shape, start, portfolio))

@@ -96,6 +96,8 @@ def session(package):
 
 def run_batch(worker, expr, vectors, indices, fwd, mask, start, portfolio, *, resident=None, fixed_ranks=None):
     """Return daily curves as well as summaries, including single fixed formulas."""
+    import numpy as np
+
     from sandevistan._remote_grid import _summaries
     from sandevistan._remote_plan import (
         UnsupportedRemoteStage,
@@ -141,7 +143,7 @@ def run_batch(worker, expr, vectors, indices, fwd, mask, start, portfolio, *, re
     for split, group, params in programs():
         program, bindings, outputs = build_program(
             resident or worker, plan, prepared, split, config, data, metrics, start, portfolio,
-            False, aligned, daily=True,
+            False, aligned, daily=True, score_suffix=True,
         )
         if resident is None:
             program.prepare(len(group), None)
@@ -151,6 +153,11 @@ def run_batch(worker, expr, vectors, indices, fwd, mask, start, portfolio, *, re
             part = group[first : first + program.capacity]
             values = {buf: params[slot.name][first : first + len(part)] for slot, buf in bindings.items()}
             result = program.run(len(part), values, outputs)
+            if start:
+                for key in ("ic", "rank_ic"):
+                    full = np.full((len(part), len(fwd)), np.nan, dtype=result[key].dtype)
+                    full[:, start:] = result[key]
+                    result[key] = full
             yield part, _summaries(result, fwd.device, portfolio, start, aligned)
         if resident is None:
             worker.reset()

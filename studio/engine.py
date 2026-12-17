@@ -154,7 +154,7 @@ def _windows(dates):
     return periods
 
 
-def _rows(result, start, indices, formula, dates):
+def _rows(result, start, indices, formula, dates, *, binary=False):
     import torch
 
     from sandevistan._grid_report import field_tensor
@@ -179,13 +179,20 @@ def _rows(result, start, indices, formula, dates):
     names = result.field_names
     metrics = torch.stack([field_tensor(result, key, "all").double() for key in names], dim=1).tolist()
     periods = changes.tolist()
-    host = {key: value.tolist() for key, value in series.items()}
+    if binary:
+        # One bounded transfer, keeping the curves numeric until compression.
+        values = torch.stack(tuple(series.values()), dim=1).double().cpu().numpy()
+        host = {key: values[:, k] for k, key in enumerate(series)}
+    else:
+        host = {key: value.tolist() for key, value in series.items()}
     for j, index in enumerate(indices):
         curves = {
-            key: [v if math.isfinite(v) else None for v in values[j]] for key, values in host.items()
+            key: values[j] if binary else [v if math.isfinite(v) else None for v in values[j]]
+            for key, values in host.items()
         }
         summary = {key: v if math.isfinite(v) else None for key, v in zip(names, metrics[j], strict=True)}
-        summary["total"] = curves["gain"][-1]
+        total = curves["gain"][-1]
+        summary["total"] = float(total) if total is not None and math.isfinite(total) else None
         yield {
             "id": index,
             "params": formula.combos[index],
@@ -196,7 +203,7 @@ def _rows(result, start, indices, formula, dates):
 
 
 def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None, demo_ordinal=None,
-             allocation=None, pull=None, mining_session=None, emit=None):
+             allocation=None, pull=None, mining_session=None, emit=None, binary_curves=False):
     started = time.monotonic()
     if emit is not None and (pull is None or mining_session is not None):
         raise ValueError("流式回测需要双向任务队列")
@@ -278,7 +285,10 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
             # Keep the GPU panels, native SSH session and context alive across
             # batches. A worker only asks for more after reporting the last one.
             while ids:
-                yield from batches(formula, ids)
+                if emit is not None:
+                    yield batches(formula, ids)
+                else:
+                    yield from batches(formula, ids)
                 ids = claim(window) if pull is not None else None
 
         # Generate the same seeded demo panels on one controller architecture.
@@ -321,7 +331,7 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
                 report(0, "正在编译并执行因子")
             part = _evaluate_window(
                 cfg, formula, market, device, portfolio, report, worker, groups(i, assigned), sample,
-                len(assigned), panels=panels, emit=emit, reuse_stats=reuse_stats,
+                len(assigned), panels=panels, emit=emit, reuse_stats=reuse_stats, binary_curves=binary_curves,
             )
             del panels
             if emit is None:
@@ -359,7 +369,7 @@ def _benchmark(baseline):
 
 
 def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, groups, sample, assigned_count,
-                     *, panels=None, emit=None, reuse_stats=None):
+                     *, panels=None, emit=None, reuse_stats=None, binary_curves=False):
     """Keep GPU tensors scoped to one fresh portfolio, including its own warmup."""
     import torch
 
@@ -392,7 +402,7 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
 
     def collect(result, part, message):
         nonlocal finished
-        batch = list(_rows(result, start, part, formula, market["dates"]))
+        batch = list(_rows(result, start, part, formula, market["dates"], binary=binary_curves))
         finished += len(batch)
         if emit is None:
             rows.extend(batch)
@@ -400,16 +410,39 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
         else:
             emit(batch=batch)
 
-    for fixed, indices, vectors in groups:
-        begin = time.monotonic()
-        previous_sync = worker.transfer_stats()["syncSeconds"] if worker else 0.
+    scores = None
+    metrics = ("ic", "rank_ic", cfg["mode"])
+    if emit is not None and worker is None:
+        from .grid_scores import WindowScores
+
+        scores = WindowScores(fwd, mask, start, portfolio, fixed_ranks)
+
+    def build(fixed, indices, vectors):
         args = fixed | {key: sdv.param(key) for key in vectors}
         expr = formula.build(inputs, args, call)
         if cfg["lag"]:
             expr = sdv.delay(expr, cfg["lag"])
         if sdv.infer_lookback(expr, vectors) > start:
             raise ValueError("预热数据不足，请缩短窗口")
+        return expr, indices, vectors
+
+    def bundles():
+        # Non-streaming callers provide a flat iterable of ordinary groups.
+        for claim in (groups if emit is not None else (groups,)):
+            if scores is not None:
+                yield from scores.bundles(claim)
+            else:
+                for group in claim:
+                    yield (group,)
+
+    for bundle in bundles():
+        begin = time.monotonic()
+        previous_sync = worker.transfer_stats()["syncSeconds"] if worker else 0.
+        tasks = [build(*group) for group in bundle]
+        combined = scores.run(tasks, metrics) if scores is not None else None
+        sync = 0.
         if worker:
+            (expr, indices, vectors), = tasks
             for part, result in remote_package.run_batch(
                 worker, expr, vectors, indices, fwd, mask, start, portfolio,
                 resident=resident, fixed_ranks=fixed_ranks,
@@ -417,24 +450,21 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
                 collect(result, part, "正在汇总远端组合表现")
                 del result
             sync = worker.transfer_stats()["syncSeconds"] - previous_sync
+        elif combined is not None:
+            collect(combined, [i for _, ids, _ in tasks for i in ids], "正在汇总组合表现")
+            del combined
         else:
-            # A static graph still needs a nonempty parameter vector.
-            result = _grid_search(
-                expr,
-                vectors or {"combination": indices},
-                fwd,
-                metrics=("ic", "rank_ic", cfg["mode"]),
-                warmup_bars=start,
-                portfolio_config=portfolio,
-                tradable_mask=mask,
-                rank_cache=rank_cache,
-                fixed_ranks=fixed_ranks,
-                capture_param_metadata=False,
-            )
-            collect(result, indices, "正在汇总组合表现")
-            del result
-            sync = 0.
-        sample(math.prod(fwd.shape) * len(indices), max(0., time.monotonic() - begin - sync))
+            for expr, indices, vectors in tasks:
+                # A static graph still needs a nonempty parameter vector.
+                result = _grid_search(
+                    expr, vectors or {"combination": indices}, fwd, metrics=metrics,
+                    warmup_bars=start, portfolio_config=portfolio, tradable_mask=mask,
+                    rank_cache=rank_cache, fixed_ranks=fixed_ranks, capture_param_metadata=False,
+                )
+                collect(result, indices, "正在汇总组合表现")
+                del result
+        cells = math.prod(fwd.shape) * sum(len(ids) for _, ids, _ in tasks)
+        sample(cells, max(0., time.monotonic() - begin - sync))
     if resident is not None:
         # On errors the enclosing SSH context closes the entire worker.
         resident.close()

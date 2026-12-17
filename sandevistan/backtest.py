@@ -172,15 +172,15 @@ def _rank_parameters(config, width):
     return int(config.quantiles), k, pct, long_bps, short_bps
 
 
-def _portfolio_workspace_bytes(n, config, *, masked):
+def _portfolio_workspace_bytes(n, config, *, masked, tile_scale=1):
     """Upper planning allowance for ranking and locking, in addition to output series."""
     legs, groups = _leg_counts(config)
     state_groups = legs if n > _TRITON_MASK_MAX_WIDTH else groups
     if config.mode == "long_short":
         state_groups = 2
-    lock_elements = max(_LOCKED_TILE_ELEMENTS, state_groups * n) if masked else 0
+    lock_elements = max(_LOCKED_TILE_ELEMENTS * tile_scale, state_groups * n) if masked else 0
     # Rank keys, sort results and segmented sort scratch may coexist.
-    return 64 * max(_RANK_TILE_ELEMENTS, 2 * n) + lock_elements * 8
+    return 64 * max(_RANK_TILE_ELEMENTS * tile_scale, 2 * n) + lock_elements * 8
 
 
 def _rank_tile(factor, mask, descending, *, inverse=True):
@@ -219,7 +219,7 @@ def _wide_masked_tile(
 
 
 @torch.no_grad()
-def _portfolio_series(factor, fwd_ret, config, tradable_mask=None):
+def _portfolio_series(factor, fwd_ret, config, tradable_mask=None, *, tile_scale=1):
     """Return float64 CUDA net returns and turnover with the public result shape."""
     unbatched = factor.ndim == 2
     factor = factor.unsqueeze(0) if unbatched else factor
@@ -239,19 +239,21 @@ def _portfolio_series(factor, fwd_ret, config, tradable_mask=None):
         state_groups = 2
     # The extra sorted row carries the last target across stateless tile boundaries.
     halo = 0 if masked or rebalances == 1 else 1
+    rank_elements = _RANK_TILE_ELEMENTS * tile_scale
+    locked_elements = _LOCKED_TILE_ELEMENTS * tile_scale
     if masked and batch > 1:
         min_rows = min(rebalances, 8)
         batch_tile = max(1, min(
             batch,
-            _RANK_TILE_ELEMENTS // ((min_rows + halo) * width),
-            _LOCKED_TILE_ELEMENTS // (state_groups * width),
+            rank_elements // ((min_rows + halo) * width),
+            locked_elements // (state_groups * width),
         ))
-        rows = min(rebalances, _REBALANCE_TILE_ROWS, max(1, _RANK_TILE_ELEMENTS // (batch_tile * width) - halo))
+        rows = min(rebalances, _REBALANCE_TILE_ROWS, max(1, rank_elements // (batch_tile * width) - halo))
     else:
-        rows = min(rebalances, _REBALANCE_TILE_ROWS, max(1, _RANK_TILE_ELEMENTS // width - halo))
-        batch_tile = max(1, min(batch, _RANK_TILE_ELEMENTS // ((rows + halo) * width)))
+        rows = min(rebalances, _REBALANCE_TILE_ROWS, max(1, rank_elements // width - halo))
+        batch_tile = max(1, min(batch, rank_elements // ((rows + halo) * width)))
         if masked:
-            batch_tile = max(1, min(batch_tile, _LOCKED_TILE_ELEMENTS // (state_groups * width)))
+            batch_tile = max(1, min(batch_tile, locked_elements // (state_groups * width)))
     gross = torch.empty((batch, groups, time), dtype=torch.float64, device=factor.device)
     turnover = torch.empty_like(gross)
     rank_parameters = _rank_parameters(config, width)
@@ -331,13 +333,16 @@ def _metrics(returns, turnover, equity, annual_periods):
     )
 
 
-def _portfolio_result(daily_returns, daily_turnover, annual_periods, slices):
+def _portfolio_result(daily_returns, daily_turnover, annual_periods, slices, *, reduction_rows=None):
     time = daily_returns.shape[-1]
     shape = daily_returns.shape[:-1]
     windows = _validate_slices(slices, time)
     returns = daily_returns.double().reshape(-1, time)
     turnover = daily_turnover.double().reshape(-1, time)
     rows = max(1, _SUMMARY_TILE_ELEMENTS // time)
+    # Match the original reduction tree when independent grids share a sort.
+    if reduction_rows is not None:
+        rows = min(rows, reduction_rows)
     equity = torch.empty_like(returns)
     cumulative = torch.empty_like(returns)
     for start in range(0, returns.shape[0], rows):
@@ -347,6 +352,8 @@ def _portfolio_result(daily_returns, daily_turnover, annual_periods, slices):
     summary = {}
     for name, (start, end) in windows.items():
         tile_rows = max(1, _SUMMARY_TILE_ELEMENTS // (end - start))
+        if reduction_rows is not None:
+            tile_rows = min(tile_rows, reduction_rows)
         blocks = []
         for first in range(0, returns.shape[0], tile_rows):
             sl = slice(first, first + tile_rows)

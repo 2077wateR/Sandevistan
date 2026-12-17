@@ -17,7 +17,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from threading import Condition, Lock, Thread, Timer
 
-from . import parallel, routing, stream_store
+from . import parallel, routing, stream_store, stream_wire
 from .devices import (
     MISSING_PASSWORD,
     auto_prepare,
@@ -467,6 +467,15 @@ class Scheduler:
         for proc in self._processes.values():
             _terminate(proc)
 
+    def _retire_probe(self, rank):
+        # Called with the scheduler lock held. A worker that already exited
+        # must still report its real failure through the usual error path.
+        proc = self._processes.get(rank)
+        if proc is None or proc.poll() is not None:
+            return False
+        _terminate(proc)
+        return True
+
     def _progress(self, job, rank, done, message):
         with self.lock:
             if job["state"] != "running":
@@ -495,6 +504,12 @@ class Scheduler:
         with ssh_options(node) as options:
             target = None if "package" in request else node
             stream = request.get("stream")
+            # A local persistent worker may handle both streaming and regular requests.
+            # Do not change the SSH wire protocol or the shape of requests to older workers.
+            if target is None:
+                env = dict(options.get("env", os.environ))
+                env[stream_wire.FORMAT_ENV] = stream_wire.FORMAT
+                options = dict(options, env=env)
             keep = (node is None and ((not guided and "shard" not in request) or (stream and guided.size == 1))
                     and "package" not in request and bool(request.get("uuid"))
                     and os.environ.get("SDV_STUDIO_REUSE_WORKER") != "0")
@@ -526,6 +541,13 @@ class Scheduler:
                             if not line.startswith(b"{"):
                                 continue
                             event = json.loads(line)
+                            if stream and "batch" in event and not guided.begin_batch(rank):
+                                break
+                            if "curveFormat" in event or "curveBytes" in event:
+                                if not stream or target is not None or not guided.ready[rank] or result is not None:
+                                    raise ValueError("显卡返回了意外的曲线数据")
+                                days = len(guided.store.parts[guided.window[rank]]["dates"])
+                                event = stream_wire.read_batch(proc.stdout, event, days)
                             if "error" in event:
                                 raise ValueError(event["error"])
                             # Check before accepting any result, including partial streamed rows.
@@ -587,6 +609,8 @@ class Scheduler:
                 if not keep:
                     with self.lock:
                         self._processes.pop(rank, None)
+        if stream and rank in guided.retired and result is None:
+            return None, None
         if proc.returncode or result is None:
             if node and node["auth"] == "password" and proc.returncode == 255:
                 raise ValueError("SSH 连接中断，请检查主机指纹、账号和密码，再重新检测显卡")

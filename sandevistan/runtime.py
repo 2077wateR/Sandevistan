@@ -1003,7 +1003,7 @@ def _grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
                  config=None, warmup_bars=None, fuse_online_ic=None, portfolio_config=None, tradable_mask=None,
                  aligned_params=False, prefix_cache=None, next_params=None,
                  vram_safety_margin_mb=None, peak_vram_mb=None, dates=None, capture_param_metadata=True,
-                 rank_cache=None, fixed_ranks=None):
+                 rank_cache=None, fixed_ranks=None, defer_scores=False):
     auto = isinstance(param_chunk_size, str) and param_chunk_size == "auto"
     if not auto and (isinstance(param_chunk_size, bool) or not isinstance(param_chunk_size, int)
                      or param_chunk_size < 1):
@@ -1071,6 +1071,19 @@ def _grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
     prepared = _prepare_inputs(plan, validated)
     returns = forward_returns.contiguous()
     bindings = _bind_parameter_vectors(plan, vectors, device, config)
+    if defer_scores:
+        # Only Studio's bounded single-window scheduler consumes these factors.
+        # Respect the normal plan's memory limit even when other grids are live.
+        if online is not None or chunk < p:
+            return None
+        if fixed_ranks is not None:
+            workspace = _grid_reuse_workspace(
+                plan, shape, chunk, rank_ic="rank_ic" in metrics, portfolio_config=portfolio_config,
+                masked=mask is not None, portfolio_output_bytes=32 * p * t if portfolio_config else 0,
+            )
+            plan, prepared = fixed_ranks.apply(plan, config, prepared, workspace,
+                                               vram_safety_margin_mb, peak_vram_mb)
+        return _grid_chunk(plan, config, prepared, bindings, 0, p)
     ic = torch.empty((p, t), device=device, dtype=torch.float32) if "ic" in metrics else None
     rank_ic = torch.empty((p, t), device=device, dtype=torch.float32) if "rank_ic" in metrics else None
     return_order = _prepare_return_order(returns) if rank_ic is not None else None

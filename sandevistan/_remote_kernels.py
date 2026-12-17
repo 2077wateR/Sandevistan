@@ -36,6 +36,10 @@ def _rank(source, paired, out, T: tl.int64, N: tl.int64, scale: tl.float64, bias
           BLOCK: tl.constexpr, AVERAGE: tl.constexpr, PAIR: tl.constexpr, RETURNS: tl.constexpr):
     row = tl.program_id(0).to(tl.int64)
     col = tl.arange(0, BLOCK)
+    if PAIR:
+        # The first launch dimension spans just the scored days, while
+        # neighboring combinations retain the full time stride.
+        row += tl.program_id(1).to(tl.int64) * T + (T - tl.num_programs(0))
     daily = (row % T) * N + col
     entire = row * N + col
     x = tl.load(source + (daily if RETURNS else entire), col < N, other=float("nan"))

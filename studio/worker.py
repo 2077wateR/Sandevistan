@@ -1,6 +1,7 @@
 """GPU jobs. Only the local single-device scheduler opts into repeated requests."""
 
 import json
+import os
 import sys
 
 from .engine import custom_selection, evaluate
@@ -55,6 +56,18 @@ def main(*, pull=None, line=None):
         if streaming and pull is None and line is not None:
             from .guided_worker import pull
 
+        binary = False
+        if streaming:
+            from . import stream_wire
+
+            binary = os.environ.get(stream_wire.FORMAT_ENV) == stream_wire.FORMAT
+
+        def emit(**data):
+            if binary and "batch" in data:
+                stream_wire.write_batch(sys.stdout.buffer, data["batch"])
+            else:
+                send(**data)
+
         def progress(done, total, message):
             send(done=done, total=total, message=message)
 
@@ -67,7 +80,8 @@ def main(*, pull=None, line=None):
             allocation=request.get("allocation"),
             pull=pull,
             demo_ordinal=demo_ordinal,
-            emit=send if streaming else None,
+            emit=emit if streaming else None,
+            binary_curves=binary,
         )
         send(result=result)
         return True

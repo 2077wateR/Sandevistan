@@ -91,6 +91,14 @@ class _Launch:
         worker.launch(self.kernel, grid, args)
 
 
+@dataclass
+class _FixedState:
+    # Slot tokens contain only weak tensor references and mutation counters.
+    panels: dict
+    stages: dict
+    complete: bool = False
+
+
 class ResidentPrograms:
     """Keep one compatible native program layout in VRAM for one market window.
 
@@ -107,12 +115,14 @@ class ResidentPrograms:
         self.pending = []
         self.layout = None
         self.panels = {}
+        self.state = None
 
     def module(self, *args):
         self.pending.append(args)
         return len(self.pending) - 1
 
     def close(self):
+        self.state = None
         if self.layout is not None:
             self.worker.reset()
             self.layout = None
@@ -154,6 +164,7 @@ class ResidentPrograms:
         return slot
 
     def prepare(self, program, limit):
+        prior, self.state = self.state, None
         worker = program.worker = self.worker
         modules, self.pending = self.pending, []
         layout = modules, tuple((b, panel is None, b.id in program._fixed) for b, panel in program._buffers)
@@ -166,12 +177,28 @@ class ResidentPrograms:
         else:
             self.stats["residentPrograms"] = self.stats.get("residentPrograms", 0) + 1
 
-        bindings = {}
+        bindings, tokens = {}, {}
         for buf, panel in program._buffers:
             if panel is not None:
                 slot = self._bind(buf, panel)
+                # _bind keeps this exact tuple only on a live identity and
+                # version hit. A new upload (also into an old slot) replaces it.
+                tokens[buf.id] = self.panels[buf][slot]
                 if slot != buf:
                     bindings[buf.id] = slot.id
+        state = _FixedState(tokens, program._stages)
+        if reuse and prior is not None and prior.complete and program._stages:
+            valid = {i for i, token in tokens.items() if prior.panels.get(i) is token}
+            skip = set()
+            for i, stage in program._stages.items():
+                _, inputs, outputs, rank = stage
+                if inputs <= valid and prior.stages.get(i) == stage:
+                    valid.update(outputs)
+                    skip.add(i)
+                    self.stats["fixedStagesReused"] = self.stats.get("fixedStagesReused", 0) + 1
+                    if rank:
+                        self.stats["fixedRanksReused"] = self.stats.get("fixedRanksReused", 0) + 1
+            program._launches = [op for i, op in enumerate(program._launches) if i not in skip]
         if reuse:
             if bindings:
                 def remap(arg):
@@ -193,6 +220,8 @@ class ResidentPrograms:
             room = worker.free - worker.allocated - memory_reserve(worker.total)
             self.budget = min(256 << 20, room // 4)
             self.capacity, self.limit, self.layout = program.capacity, limit, layout
+        self.state = state
+        program._resident = self, state
 
 
 class Program:
@@ -206,6 +235,8 @@ class Program:
         self._zero = []
         self._launches = []
         self._modules = {}
+        self._stages = {}
+        self._resident = None
 
     def _reserve(self, elements, dtype, panel=None):
         dtype = np.dtype(dtype)
@@ -237,6 +268,19 @@ class Program:
             )
         self._launches.append(_Launch(self._modules[binary.hash], (*grid, 1)[:3], args))
 
+    def mark_fixed(self, first, inputs, outputs, *, rank=False):
+        """Track only single, pure launches with fully known dependencies."""
+        if (not isinstance(self.worker, ResidentPrograms) or not inputs or not outputs
+                or len(self._launches) != first + 1):
+            return
+        op = self._launches[first]
+        src, dst = frozenset(b.id for b in inputs), frozenset(b.id for b in outputs)
+        if (not dst <= self._fixed or src & dst or any(b.id in dst for b in self._zero)
+                or any(callable(dim) for dim in op.grid) or any(arg is BATCH for arg in op.args)
+                or {arg.id for arg in op.args if isinstance(arg, Buffer)} != src | dst):
+            return
+        self._stages[first] = op, src, dst, rank
+
     def prepare(self, limit, margin):
         worker = self.worker
         fixed = sum(b.size for b, panel in self._buffers if panel is not None or b.id in self._fixed)
@@ -259,6 +303,12 @@ class Program:
     def run(self, count, parameters, outputs):
         if not 0 < count <= self.capacity:
             raise ValueError("Invalid remote batch size")
+        if self._resident is not None:
+            resident, state = self._resident
+            if resident.state is not state:
+                raise RuntimeError("Remote program is no longer resident")
+            # Only a completed download confirms execution of every producer.
+            state.complete = False
         for buffer, values in parameters.items():
             self.worker.upload(self._batch(buffer, count), values)
         for buf in self._zero:
@@ -268,9 +318,13 @@ class Program:
         if 1 < len(outputs) <= 32:
             requests = [(self._batch(buf, count), (count, buf.size // buf.dtype.itemsize))
                         for buf in outputs.values()]
-            return dict(zip(outputs, self.worker.download_many(requests), strict=True))
-        return {name: self.worker.download(self._batch(buf, count), (count, buf.size // buf.dtype.itemsize))
-                for name, buf in outputs.items()}
+            result = dict(zip(outputs, self.worker.download_many(requests), strict=True))
+        else:
+            result = {name: self.worker.download(self._batch(buf, count), (count, buf.size // buf.dtype.itemsize))
+                      for name, buf in outputs.items()}
+        if self._resident is not None:
+            state.complete = True
+        return result
 
     @staticmethod
     def _batch(buffer, count):

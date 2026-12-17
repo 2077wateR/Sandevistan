@@ -92,7 +92,7 @@ class Combinations:
         # Adjacent weights after the last fixed period share one CUDA grid.
         self.group_size = next((step for name, _, step in reversed(self.axes) if name in self.static), 1)
 
-    def blocks(self):
+    def blocks(self, *, separate_layouts=False):
         """Visit short groups of the second fixed axis across the first.
 
         Only change dispatch order. IDs, slices and persisted reports retain
@@ -102,6 +102,24 @@ class Combinations:
             _, outer, span = self.axes[0]
             _, inner, stride = self.axes[1]
             if len(outer) > 1 and len(inner) > 16 and stride <= 32:
+                if separate_layouts and (1 in outer or 1 in inner):
+                    # Period one often lowers to a different set of kernels.
+                    # This is only a scheduling hint. The worker still checks
+                    # actual modules, buffers and arguments before every reuse.
+                    def partitions(axis):
+                        if 1 in axis:
+                            yield [axis.index(1)]
+                        yield [i for i, value in enumerate(axis) if value != 1]
+
+                    for rows in partitions(outer):
+                        for columns in partitions(inner):
+                            for offset in range(0, len(columns), 16):
+                                tile = columns[offset:offset + 16]
+                                for i in rows:
+                                    for j in tile:
+                                        start = i * span + j * stride
+                                        yield from range(start, start + stride)
+                    return
                 for offset in range(0, span, 16 * stride):
                     for i in range(len(outer)):
                         start = i * span + offset
