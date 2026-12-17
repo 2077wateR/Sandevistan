@@ -26,6 +26,7 @@ class Pipeline:
         self.window = [0] * size
         self.ready = [False] * size
         self.inflight = [set() for _ in targets]
+        self.last_claim = [None] * size
         self.responded = [False] * size
         self.retired = set()
         self.pending = [None] * size
@@ -225,16 +226,23 @@ class Pipeline:
                         self._record_speed(rank, now, 0)
                 self.window[rank] = self.periods
                 return None
+            native = "package" in self.targets[rank][1]
             if recovered:
                 ids = recovered
             elif self.guided:
-                count = len(self.guided.claim(rank, window, now))
+                count = len(self.guided.claim(rank, window, now, bulk=native))
                 cursor = self.queue[0][window]
                 ids = sorted(islice(cursor, count))
                 if len(ids) != count:
                     raise ValueError("断点记录不完整")
             else:
-                ids = sorted(islice(self.queue[rank][window], 32))
+                count = 32
+                if native and self.last_claim[rank]:
+                    previous, started = self.last_claim[rank]
+                    count = parallel.native_target(previous / max(1e-6, now - started))
+                ids = sorted(islice(self.queue[rank][window], count))
+                if native:
+                    self.last_claim[rank] = (len(ids), now) if ids else None
             if not ids:
                 self.window[rank] += 1
                 self.ready[rank] = False

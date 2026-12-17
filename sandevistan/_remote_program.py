@@ -163,11 +163,34 @@ class ResidentPrograms:
         versions[slot] = ref(panel), version
         return slot
 
-    def prepare(self, program, limit):
+    def _layout(self, program):
+        return self.pending, tuple((b, panel is None, b.id in program._fixed) for b, panel in program._buffers)
+
+    def fits(self, program):
+        """Test one combination without uploading the candidate modules."""
+        required = sum(buf.size for buf, _ in program._buffers)
+        if required <= self.worker.free - memory_reserve(self.worker.total):
+            return True
+        self.pending.clear()
+        return False
+
+    def can_chain(self, program, limit):
+        """A queued program must finish before reset, allocation or panel replacement."""
+        if self._layout(program) != self.layout or limit > self.limit:
+            return False
+        for buf, panel in program._buffers:
+            if panel is not None and (panel.is_inference() or not any(
+                previous() is panel and version == panel._version
+                for previous, version in self.panels[buf].values()
+            )):
+                return False
+        return True
+
+    def prepare(self, program, limit, *, queued=None):
         prior, self.state = self.state, None
         worker = program.worker = self.worker
+        layout = self._layout(program)
         modules, self.pending = self.pending, []
-        layout = modules, tuple((b, panel is None, b.id in program._fixed) for b, panel in program._buffers)
         reuse = layout == self.layout and limit <= self.limit
         if not reuse:
             self.close()
@@ -187,7 +210,9 @@ class ResidentPrograms:
                 if slot != buf:
                     bindings[buf.id] = slot.id
         state = _FixedState(tokens, program._stages)
-        if reuse and prior is not None and prior.complete and program._stages:
+        # A preceding producer in the same ordered queue is safe to use.
+        # Across submissions only successfully downloaded results count.
+        if reuse and prior is not None and (prior.complete or prior is queued) and program._stages:
             valid = {i for i, token in tokens.items() if prior.panels.get(i) is token}
             skip = set()
             for i, stage in program._stages.items():
@@ -300,7 +325,7 @@ class Program:
             worker.cache.flush()
         self._buffers.clear()
 
-    def run(self, count, parameters, outputs):
+    def issue(self, target, count, parameters, outputs):
         if not 0 < count <= self.capacity:
             raise ValueError("Invalid remote batch size")
         if self._resident is not None:
@@ -310,20 +335,23 @@ class Program:
             # Only a completed download confirms execution of every producer.
             state.complete = False
         for buffer, values in parameters.items():
-            self.worker.upload(self._batch(buffer, count), values)
+            target.upload(self._batch(buffer, count), values)
         for buf in self._zero:
-            self.worker.clear(buf)
+            target.clear(buf)
         for op in self._launches:
-            op.run(self.worker, count)
+            op.run(target, count)
+        return [(self._batch(buf, count), (count, buf.size // buf.dtype.itemsize))
+                for buf in outputs.values()]
+
+    def run(self, count, parameters, outputs):
+        requests = self.issue(self.worker, count, parameters, outputs)
         if 1 < len(outputs) <= 32:
-            requests = [(self._batch(buf, count), (count, buf.size // buf.dtype.itemsize))
-                        for buf in outputs.values()]
             result = dict(zip(outputs, self.worker.download_many(requests), strict=True))
         else:
-            result = {name: self.worker.download(self._batch(buf, count), (count, buf.size // buf.dtype.itemsize))
-                      for name, buf in outputs.items()}
+            result = {name: self.worker.download(*request)
+                      for name, request in zip(outputs, requests, strict=True)}
         if self._resident is not None:
-            state.complete = True
+            self._resident[1].complete = True
         return result
 
     @staticmethod

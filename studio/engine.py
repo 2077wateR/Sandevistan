@@ -273,7 +273,7 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
                 stopped = True
                 return []
             if not (
-                isinstance(ids, list) and len(ids) <= 32
+                isinstance(ids, list) and len(ids) <= (parallel.REMOTE_CLAIM if package and emit is not None else 32)
                 and all(type(k) is int and 0 <= k < count for k in ids)
                 and all(a < b for a, b in pairwise(ids))
             ):
@@ -285,7 +285,12 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
             # Keep the GPU panels, native SSH session and context alive across
             # batches. A worker only asks for more after reporting the last one.
             while ids:
-                if emit is not None:
+                if package and emit is None:
+                    # A non-streaming partition can cover the whole window.
+                    it = iter(ids)
+                    while block := list(islice(it, parallel.REMOTE_CLAIM)):
+                        yield batches(formula, block)
+                elif emit is not None:
                     yield batches(formula, ids)
                 else:
                     yield from batches(formula, ids)
@@ -391,9 +396,9 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
 
     # Fixed rolling periods create separate grids over the same immutable returns.
     rank_cache = _GridRankCache(assigned_count)
-    fixed_ranks = FixedRanks() if formula.stream and formula.static else None
+    fixed_ranks = FixedRanks() if (worker or formula.stream) and formula.static else None
     resident = None
-    if worker and formula.stream:
+    if worker:
         from sandevistan._remote_program import ResidentPrograms
 
         resident = ResidentPrograms(worker, reuse_stats)
@@ -427,9 +432,11 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
         return expr, indices, vectors
 
     def bundles():
-        # Non-streaming callers provide a flat iterable of ordinary groups.
-        for claim in (groups if emit is not None else (groups,)):
-            if scores is not None:
+        # Preserve assignment boundaries for native packets and local scoring.
+        for claim in (groups if worker or emit is not None else (groups,)):
+            if worker:
+                yield claim
+            elif scores is not None:
                 yield from scores.bundles(claim)
             else:
                 for group in claim:
@@ -442,9 +449,8 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
         combined = scores.run(tasks, metrics) if scores is not None else None
         sync = 0.
         if worker:
-            (expr, indices, vectors), = tasks
-            for part, result in remote_package.run_batch(
-                worker, expr, vectors, indices, fwd, mask, start, portfolio,
+            for part, result in remote_package.run_batches(
+                worker, tasks, fwd, mask, start, portfolio,
                 resident=resident, fixed_ranks=fixed_ranks,
             ):
                 collect(result, part, "正在汇总远端组合表现")

@@ -70,7 +70,22 @@ static Buffer *buffer(uint64_t id) {
     return &buffers[id];
 }
 
-static void transfer(Frame frame) {
+/* A bulk request is completely read before the first reply. A write to a
+ * full SSH pipe can otherwise block a peer still sending the next launch. */
+typedef struct { const unsigned char *next; size_t left; } Cursor;
+
+static void consume(Cursor *src, void *target, size_t size) {
+    if (!src) {
+        read_exact(target, size);
+        return;
+    }
+    if (size > src->left) fail("truncated bulk command");
+    memcpy(target, src->next, size);
+    src->next += size;
+    src->left -= size;
+}
+
+static void transfer(Frame frame, Cursor *src) {
     Buffer *b = buffer(frame.id);
     if (!frame.size || frame.size > b->size) fail("transfer exceeds buffer");
     if (frame.op == 'R') write_exact(&frame, sizeof(frame));
@@ -78,7 +93,7 @@ static void transfer(Frame frame) {
         size_t amount = frame.size - offset;
         if (amount > CHUNK) amount = CHUNK;
         if (frame.op == 'W') {
-            read_exact(staging, amount);
+            consume(src, staging, amount);
             CUDA(cuMemcpyHtoD(b->ptr + offset, staging, amount));
         } else {
             CUDA(cuMemcpyDtoH(staging, b->ptr + offset, amount));
@@ -86,7 +101,7 @@ static void transfer(Frame frame) {
         }
         offset += amount;
     }
-    if (frame.op == 'R') flush();
+    if (!src && frame.op == 'R') flush();
 }
 
 static void load_kernel(Frame frame, const void *cached) {
@@ -115,21 +130,21 @@ static void load_kernel(Frame frame, const void *cached) {
 #include "_cuda_cache.h"
 #include "_cuda_market.h"
 
-static void launch(Frame frame) {
+static void launch(Frame frame, Cursor *src) {
     if (frame.id >= MAX_KERNELS || !kernels[frame.id].fn || frame.size > MAX_ARGS)
         fail("invalid launch frame");
     Kernel *k = &kernels[frame.id];
     uint32_t x, y, z;
-    read_exact(&x, sizeof(x));
-    read_exact(&y, sizeof(y));
-    read_exact(&z, sizeof(z));
+    consume(src, &x, sizeof(x));
+    consume(src, &y, sizeof(y));
+    consume(src, &z, sizeof(z));
     if (!x || !y || !z || y > 65535 || z > 65535) fail("invalid grid");
     uint64_t values[MAX_ARGS];
     void *args[MAX_ARGS];
     for (size_t i = 0; i < frame.size; ++i) {
         uint64_t kind, value;
-        read_exact(&kind, sizeof(kind));
-        read_exact(&value, sizeof(value));
+        consume(src, &kind, sizeof(kind));
+        consume(src, &value, sizeof(value));
         /* Tag zero carries scalar bits, other tags carry one plus byte offset. */
         if (kind && kind > buffer(value)->size) fail("invalid buffer offset");
         values[i] = kind ? buffer(value)->ptr + (kind - 1) : value;
@@ -138,13 +153,67 @@ static void launch(Frame frame) {
     CUDA(cuLaunchKernel(k->fn, x, y, z, k->threads, 1, 1, k->shared, NULL, args, NULL));
 }
 
+static void clear_buffer(Frame frame) {
+    Buffer *b = buffer(frame.id);
+    CUDA(cuMemsetD8Async(b->ptr, 0, b->size, NULL));
+}
+
+static void bulk(Frame request) {
+    enum { MAX_BULK = 4 << 20, MAX_BATCHES = 256 };
+    if (!request.id || request.id > MAX_BATCHES || !request.size || request.size > MAX_BULK)
+        fail("invalid bulk request");
+    unsigned char *data = malloc(2 * request.size);
+    if (!data) fail("cannot allocate bulk request");
+    read_exact(data, request.size);
+    Cursor payload = {data, request.size};
+    /* Right-align the commands in the second half. An identical suffix
+     * (typically the scoring launches and reads) stays in place. */
+    unsigned char *end = data + 2 * request.size;
+    size_t previous = 0, remaining = MAX_BULK;
+    for (uint32_t i = 0; i < request.id; ++i) {
+        uint32_t prefix, suffix;
+        consume(&payload, &prefix, sizeof(prefix));
+        consume(&payload, &suffix, sizeof(suffix));
+        size_t length = (size_t)prefix + suffix;
+        if (suffix > previous || length > request.size || length > remaining)
+            fail("invalid bulk command length");
+        remaining -= length;
+        previous = length;
+        consume(&payload, end - length, prefix);
+        Cursor commands = {end - length, length};
+        uint32_t reads = 0, launches = 0;
+        while (commands.left) {
+            Frame f;
+            consume(&commands, &f, sizeof(f));
+            if (f.op == 'R' && launches && reads < 32) {
+                transfer(f, &commands);
+                ++reads;
+            } else if (f.op == 'K' && !reads) {
+                launch(f, &commands);
+                ++launches;
+            } else if (f.op == 'W' && !launches) {
+                transfer(f, &commands);
+            } else if (f.op == 'Z' && !launches && !f.size) {
+                clear_buffer(f);
+            } else {
+                fail("invalid bulk operation");
+            }
+        }
+        if (!reads || (i + 1 == request.id && payload.left)) fail("invalid bulk results");
+        Frame done = {'P', i, reads};
+        write_exact(&done, sizeof(done));
+        flush();
+    }
+    free(data);
+}
+
 int main(void) {
 #ifdef _WIN32
     /* The Windows CRT otherwise translates newlines and treats 0x1a as EOF. */
     if (_setmode(_fileno(stdin), _O_BINARY) == -1 || _setmode(_fileno(stdout), _O_BINARY) == -1)
         fail("cannot select binary SSH pipes");
 #endif
-    Hello hello = {.magic = {'S','D','V','C','U','D','A','1'}};
+    Hello hello = {.magic = {'S','D','V','C','U','D','A','2'}};
     read_exact(&hello.ordinal, sizeof(hello.ordinal));
     CUdevice device;
     CUcontext context;
@@ -196,17 +265,14 @@ int main(void) {
             CUDA(cuMemAlloc(&buffers[frame.id].ptr, frame.size));
             buffers[frame.id].size = frame.size;
             break;
-        case 'W': case 'R': transfer(frame); break;
-        case 'Z': {
-            Buffer *b = buffer(frame.id);
-            CUDA(cuMemsetD8Async(b->ptr, 0, b->size, NULL));
-            break;
-        }
+        case 'W': case 'R': transfer(frame, NULL); break;
+        case 'Z': clear_buffer(frame); break;
         case 'M': load_kernel(frame, NULL); break;
         case 'C': cache_init(frame); break;
         case 'B': cache_batch(frame); break;
         case 'I': case 'Y': case 'V': case 'G': case 'L': daily_request(frame); break;
-        case 'K': launch(frame); break;
+        case 'K': launch(frame, NULL); break;
+        case 'P': bulk(frame); break;
         case 'Q':
             CUDA(cuCtxSynchronize());
             CUDA(cuDevicePrimaryCtxRelease(device));

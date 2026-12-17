@@ -323,6 +323,8 @@ def bootstrap(size, *, digest=None):
         raise ValueError("Invalid CUDA worker length")
     if digest is not None and not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise ValueError("Invalid CUDA worker digest")
+    # A disconnected OpenSSH client can leave the Windows stdin handle
+    # open indefinitely. Bound idle reads while holding the publication mutex.
     setup = f"""
         $ErrorActionPreference='Stop';
         $out=[Console]::OpenStandardOutput();
@@ -334,7 +336,9 @@ def bootstrap(size, *, digest=None):
             try {{
                 $src=[Console]::OpenStandardInput(); $left={size}; $buf=New-Object byte[] 65536;
                 while ($left -gt 0) {{
-                    $n=$src.Read($buf,0,[Math]::Min($left,$buf.Length));
+                    $read=$src.ReadAsync($buf,0,[Math]::Min($left,$buf.Length));
+                    if (!$read.Wait(30000)) {{ throw 'CUDA worker upload timed out' }};
+                    $n=$read.Result;
                     if ($n -le 0) {{ throw 'Truncated CUDA worker' }};
                     $f.Write($buf,0,$n); $left-=$n
                 }}

@@ -9,6 +9,15 @@ import numpy as np
 
 from .market import requested_ranges
 
+# One native assignment can contain several device batches. Keep the
+# transaction limit and the legacy project-worker contract at 32 rows.
+REMOTE_CLAIM = 256
+
+
+def native_target(rate, minimum=32):
+    """Aim for one second of work, bounded even for very fast links."""
+    return min(REMOTE_CLAIM, max(minimum, math.ceil(rate)))
+
 
 def validate_shard(width, periods, rank, size):
     if not (type(rank) is int and type(size) is int and 0 <= rank < size <= width * periods):
@@ -67,7 +76,7 @@ class Guided:
         self.samples[rank] += 1
         self.inflight[rank] = None
 
-    def _adaptive_count(self, rank, window, available, now):
+    def _adaptive_count(self, rank, window, available, now, bulk):
         rate = self.rates[rank]
         peers = [
             i for i, r in enumerate(self.rates)
@@ -91,14 +100,18 @@ class Guided:
         # Do not reduce a cold start to single-row network round trips
         # while a representative steady-state batch still fits.
         target = max(self.probes[rank], math.ceil(32 * rate / fastest))
+        if bulk:
+            target = native_target(rate, target)
         return min(target, math.ceil(min(self.left[window], available) * share / 2))
 
-    def claim(self, rank, window, now):
+    def claim(self, rank, window, now, *, bulk=False):
         """Return a batch for this window, or [] to advance to the next."""
         validate_shard(self.width, self.periods, rank, len(self.rates))
         if type(window) is not int or window != self.window[rank] or window >= self.periods:
             raise ValueError("显卡任务分配无效")
         self.measure(rank, now)
+        # Do not extrapolate SSH startup or first compilation to a large claim.
+        bulk = bulk and self.samples[rank] >= 2
 
         first = not self.rates[rank]
         available = self.remaining - max(0, self.reserved - (self.probes[rank] if first else 0))
@@ -111,7 +124,7 @@ class Guided:
             count = self.probes[rank]
             self.reserved -= count
         elif self.adaptive:
-            count = self._adaptive_count(rank, window, available, now)
+            count = self._adaptive_count(rank, window, available, now, bulk)
             if not count:
                 self.window[rank] += 1
                 return []
@@ -120,7 +133,8 @@ class Guided:
             # and shrink the tail so one slow device cannot hold a large batch.
             fastest = max(self.rates)
             share = self.rates[rank] / sum(rate or fastest for rate in self.rates)
-            count = min(32, math.ceil(available * share / 2))
+            target = native_target(self.rates[rank]) if bulk else 32
+            count = min(target, math.ceil(available * share / 2))
         count = max(self.group, count - count % self.group)
         count = min(count, self.width - offset, available)
         batch = list(range(offset, offset + count))

@@ -94,11 +94,41 @@ def session(package):
         raise ValueError(f"远端运行包启动或执行失败，请检查 SSH、{folder}的写入与执行权限和 NVIDIA 驱动") from None
 
 
-def run_batch(worker, expr, vectors, indices, fwd, mask, start, portfolio, *, resident=None, fixed_ranks=None):
-    """Return daily curves as well as summaries, including single fixed formulas."""
+def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, fixed_ranks=None):
+    """Drain one scheduler assignment before asking for another one."""
     import numpy as np
 
+    from sandevistan._remote_batch import BatchQueue
     from sandevistan._remote_grid import _summaries
+
+    queue = BatchQueue(resident)
+    aligned = {"all": (start, len(fwd))}
+    data = SimpleNamespace(fwd_ret=fwd.contiguous(), tradable_mask=mask.contiguous())
+    metrics = ("ic", "rank_ic", portfolio.mode)
+
+    def responses():
+        for expr, indices, vectors in tasks:
+            for built, group, params in _programs(
+                resident, expr, indices, vectors, data, metrics, start, portfolio, aligned, fixed_ranks,
+            ):
+                program, bindings, outputs = built
+                yield from queue.prepare(program, len(group))
+                for first in range(0, len(group), program.capacity):
+                    part = group[first : first + program.capacity]
+                    values = {buf: params[slot.name][first : first + len(part)] for slot, buf in bindings.items()}
+                    yield from queue.submit(program, part, values, outputs)
+        yield from queue.flush()
+
+    for part, result in responses():
+        if start:
+            for key in ("ic", "rank_ic"):
+                full = np.full((len(part), len(fwd)), np.nan, dtype=result[key].dtype)
+                full[:, start:] = result[key]
+                result[key] = full
+        yield part, _summaries(result, fwd.device, portfolio, start, aligned)
+
+
+def _programs(resident, expr, indices, vectors, data, metrics, start, portfolio, aligned, fixed_ranks):
     from sandevistan._remote_plan import (
         UnsupportedRemoteStage,
         build_program,
@@ -107,57 +137,42 @@ def run_batch(worker, expr, vectors, indices, fwd, mask, start, portfolio, *, re
     from sandevistan.runtime import _grid_plan, _grid_reuse_workspace, compute_grid
 
     plan, config, prepared = _grid_plan(expr, None)
+    worker = resident.worker
     daily = getattr(worker, "daily", None)
+    single = len(indices) == 1
+
+    def build(split):
+        return build_program(
+            resident, plan, prepared, split, config, data, metrics, start, portfolio,
+            False, aligned, daily=True, score_suffix=True,
+        )
+
+    # Keep the authorized raw inputs stable across changing fixed periods.
+    # Unsupported or oversized fixed stages can still run on the controller.
+    if daily is not None or (fixed_ranks is not None and worker.supports_bulk):
+        try:
+            remote = split_plan(plan, prepared, config, metrics, portfolio, single=single, native_inputs=True)
+        except UnsupportedRemoteStage:
+            remote = None
+        if remote is not None:
+            built = build(remote)
+            if resident.fits(built[0]):
+                if daily is not None:
+                    daily.stats["remoteFactors"] += len(indices)
+                yield built, indices, vectors
+                return
+        if daily is not None:
+            daily.stats["localFactors"] += len(indices)
+
     if fixed_ranks is not None and daily is None:
         workspace = _grid_reuse_workspace(plan, prepared[0], 1)
         plan, prepared = fixed_ranks.apply(plan, config, prepared, workspace)
-    metrics = ("ic", "rank_ic", portfolio.mode)
-    data = SimpleNamespace(fwd_ret=fwd.contiguous(), tradable_mask=mask.contiguous())
-    aligned = {"all": (start, len(fwd))}
-
-    def programs():
-        if daily is not None:
-            # The native worker can execute fixed rolling and rank stages
-            # directly on its copy, including fixed-period, two-weight grids.
-            try:
-                remote = split_plan(plan, prepared, config, metrics, portfolio,
-                                    single=len(indices) == 1, native_inputs=True)
-            except UnsupportedRemoteStage:
-                daily.stats["localFactors"] += len(indices)
-            else:
-                daily.stats["remoteFactors"] += len(indices)
-                yield remote, indices, vectors
-                return
-        try:
-            split = split_plan(plan, prepared, config, metrics, portfolio, single=len(indices) == 1)
-        except UnsupportedRemoteStage:
-            # Materialize unsupported factors one at a time on the controller GPU.
-            # Portfolio simulation and both daily IC series still run on the worker.
-            for pos, index in enumerate(indices):
-                params = {key: [values[pos]] for key, values in vectors.items()}
-                factor = compute_grid(expr, params)[0]
-                yield ([], {plan.root_gids[0]: factor}), [index], params
-        else:
-            yield split, indices, vectors
-
-    for split, group, params in programs():
-        program, bindings, outputs = build_program(
-            resident or worker, plan, prepared, split, config, data, metrics, start, portfolio,
-            False, aligned, daily=True, score_suffix=True,
-        )
-        if resident is None:
-            program.prepare(len(group), None)
-        else:
-            resident.prepare(program, len(group))
-        for first in range(0, len(group), program.capacity):
-            part = group[first : first + program.capacity]
-            values = {buf: params[slot.name][first : first + len(part)] for slot, buf in bindings.items()}
-            result = program.run(len(part), values, outputs)
-            if start:
-                for key in ("ic", "rank_ic"):
-                    full = np.full((len(part), len(fwd)), np.nan, dtype=result[key].dtype)
-                    full[:, start:] = result[key]
-                    result[key] = full
-            yield part, _summaries(result, fwd.device, portfolio, start, aligned)
-        if resident is None:
-            worker.reset()
+    try:
+        split = split_plan(plan, prepared, config, metrics, portfolio, single=single)
+    except UnsupportedRemoteStage:
+        for pos, index in enumerate(indices):
+            params = {key: [values[pos]] for key, values in vectors.items()}
+            factor = compute_grid(expr, params or {"combination": [index]})[0]
+            yield build(([], {plan.root_gids[0]: factor})), [index], params
+    else:
+        yield build(split), indices, vectors

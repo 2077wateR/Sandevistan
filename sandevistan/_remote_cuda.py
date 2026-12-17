@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import platform
 import re
@@ -129,7 +130,42 @@ class Buffer:
     offset: int = 0
 
 
-class _Channel:
+def _read_frame(buffer, shape):
+    size = math.prod(shape) * buffer.dtype.itemsize
+    if not 0 < size <= buffer.size:
+        raise ValueError("Invalid worker download size")
+    return _FRAME.pack(ord("R"), buffer.id, size)
+
+
+class _Commands:
+    """Identical wire encoding for immediate calls and queued native batches."""
+
+    cache = None
+
+    def upload(self, buffer, array):
+        array = np.ascontiguousarray(array, dtype=buffer.dtype)
+        if not 0 < array.nbytes <= buffer.size:
+            raise ValueError("Invalid worker upload size")
+        self._write(_FRAME.pack(ord("W"), buffer.id, array.nbytes))
+        self._write(array)
+
+    def clear(self, buffer):
+        self._write(_FRAME.pack(ord("Z"), buffer.id, 0))
+
+    def launch(self, kernel, grid, args):
+        if self.cache:
+            self.cache.flush()
+        frame = bytearray(_FRAME.pack(ord("K"), kernel, len(args)))
+        frame.extend(struct.pack("<III", *grid))
+        for arg in args:
+            if isinstance(arg, Buffer):
+                frame.extend(struct.pack("<QQ", 1 + arg.offset, arg.id))
+            else:
+                frame.extend(struct.pack("<QQ", 0, arg))
+        self._write(frame)
+
+
+class _Channel(_Commands):
     def __init__(self, process, target, image, pipes=None, *, cached=False):
         self._pipes = pipes
         self._input = process.stdout.fileno()
@@ -160,7 +196,8 @@ class _Channel:
         self._write(struct.pack("<I", target.device))
         header = _HELLO.unpack(self._read(_HELLO.size))
         magic, self.sm, self.driver, ordinal, self.sms, self.free, self.total, name = header
-        if magic != b"SDVCUDA1" or ordinal != target.device or not 0 < self.free <= self.total:
+        self.supports_bulk = magic == b"SDVCUDA2"
+        if magic not in (b"SDVCUDA1", b"SDVCUDA2") or ordinal != target.device or not 0 < self.free <= self.total:
             raise RuntimeError("Invalid CUDA worker handshake")
         self.name = name.split(b"\0", 1)[0].decode("utf-8", "replace")
         if self.sm < 75 or self.sm >= 200:
@@ -252,13 +289,6 @@ class _Channel:
         self.allocated += buffer.size
         return buffer
 
-    def upload(self, buffer, array):
-        array = np.ascontiguousarray(array, dtype=buffer.dtype)
-        if not 0 < array.nbytes <= buffer.size:
-            raise ValueError("Invalid worker upload size")
-        self._write(_FRAME.pack(ord("W"), buffer.id, array.nbytes))
-        self._write(array)
-
     def upload_panel(self, buffer, tensor):
         if self.daily is not None and self.daily.load(buffer, tensor):
             return
@@ -276,9 +306,6 @@ class _Channel:
         self._plain_panel += buffer.size
         self._plain_seconds += perf_counter() - started
 
-    def clear(self, buffer):
-        self._write(_FRAME.pack(ord("Z"), buffer.id, 0))
-
     def download(self, buffer, shape):
         return self.download_many([(buffer, shape)])[0]
 
@@ -290,18 +317,18 @@ class _Channel:
         # writes each result before consuming the next frame.
         if not 1 <= len(requests) <= 32:
             raise ValueError("Invalid number of worker downloads")
-        frames, results = [], []
-        for buffer, shape in requests:
-            result = np.empty(shape, dtype=buffer.dtype)
-            if not 0 < result.nbytes <= buffer.size:
-                raise ValueError("Invalid worker download size")
-            frames.append(_FRAME.pack(ord("R"), buffer.id, result.nbytes))
-            results.append(result)
+        frames = [_read_frame(*request) for request in requests]
         self._write(b"".join(frames))
-        for frame, result in zip(frames, results, strict=True):
+        return self.read_results(requests, frames)
+
+    def read_results(self, requests, frames):
+        results = []
+        for (buffer, shape), frame in zip(requests, frames, strict=True):
             if self._read(len(frame)) != frame:
                 raise RuntimeError("Invalid CUDA worker response")
+            result = np.empty(shape, dtype=buffer.dtype)
             self._transfer(result, write=False)
+            results.append(result)
         return results
 
     def module(self, cubin, name, warps, shared):
@@ -320,18 +347,6 @@ class _Channel:
             self._plain_kernel += len(cubin)
             self._plain_seconds += perf_counter() - started
         return index
-
-    def launch(self, kernel, grid, args):
-        if self.cache:
-            self.cache.flush()
-        frame = bytearray(_FRAME.pack(ord("K"), kernel, len(args)))
-        frame.extend(struct.pack("<III", *grid))
-        for arg in args:
-            if isinstance(arg, Buffer):
-                frame.extend(struct.pack("<QQ", 1 + arg.offset, arg.id))
-            else:
-                frame.extend(struct.pack("<QQ", 0, arg))
-        self._write(frame)
 
     def finish(self):
         self._write(_FRAME.pack(ord("Q"), 0, 0))
