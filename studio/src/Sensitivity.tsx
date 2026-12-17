@@ -4,7 +4,8 @@ import { Grid2x2 } from 'lucide-react'
 import {
   idLabel,
   metric,
-  metricLabels,
+  reportLabel,
+  reportFields,
   paramsText,
   tone,
   type Field,
@@ -16,7 +17,7 @@ import {
 import { Empty, Pages, SelectField } from './ui.tsx'
 import { combinationId, useStreamQuery } from './useStream.ts'
 
-const fields: Field[] = [
+const factorFields: Field[] = [
   'sharpe',
   'total',
   'annual_return',
@@ -48,7 +49,8 @@ function heatColor(value: Metric, low: number, high: number) {
 }
 
 export function Sensitivity({ run, row, select, rangeIndex }: Props) {
-  const { axes } = run.config
+  const { axes, mode } = run.config
+  const fields = mode === 'signals' ? reportFields(mode) : factorFields
   const [field, changeField] = useState<Field>('sharpe')
   const [[x, y], setAxes] = useState([axes[0]?.name, axes[1]?.name])
   const [focus, focusCell] = useState<number | null>(null)
@@ -138,7 +140,7 @@ export function Sensitivity({ run, row, select, rangeIndex }: Props) {
           label={tr('指标')}
           value={field}
           onValueChange={(v) => changeField(v as Field)}
-          options={fields.map((f) => ({ value: f, label: metricLabels[f] }))}
+          options={fields.map((f) => ({ value: f, label: reportLabel(f, mode) }))}
         />
         <SelectField
           className="inline-select"
@@ -175,7 +177,7 @@ export function Sensitivity({ run, row, select, rangeIndex }: Props) {
           />
         ))}
         {high > low && (
-          <div className="heat-key" role="group" aria-label={tr('{0}色标', metricLabels[field])}>
+          <div className="heat-key" role="group" aria-label={tr('{0}色标', reportLabel(field, mode))}>
             <span>{cells.find((cell) => cell.value === low)?.label}</span>
             <i
               aria-hidden="true"
@@ -199,7 +201,7 @@ export function Sensitivity({ run, row, select, rangeIndex }: Props) {
         <table
           className="sensitivity"
           role="grid"
-          aria-label={tr('{0}参数热图，方向键移动，回车选中组合', metricLabels[field])}
+          aria-label={tr('{0}参数热图，方向键移动，回车选中组合', reportLabel(field, mode))}
         >
           <thead>
             <tr>
@@ -217,7 +219,7 @@ export function Sensitivity({ run, row, select, rangeIndex }: Props) {
           <tbody>
             {levels.map((level, i) => (
               <tr key={level}>
-                <th scope="row">{vertical ? level : metricLabels[field]}</th>
+                <th scope="row">{vertical ? level : reportLabel(field, mode)}</th>
                 {shown.map((v, j) => {
                   const cell = lookup.get(position(v, level))
                   if (!cell) return <td key={v}>—</td>
@@ -226,7 +228,7 @@ export function Sensitivity({ run, row, select, rangeIndex }: Props) {
                     '组合 #{0} · {1} · {2} {3}',
                     idLabel(r.id),
                     paramsText(r.params),
-                    metricLabels[field],
+                    reportLabel(field, mode),
                     label,
                   )
                   return (

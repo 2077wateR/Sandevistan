@@ -298,6 +298,7 @@ class Scheduler:
         self._processes = {}
         self._idle = None
         self._closed = False
+        self.replaying = None
 
     def _take_idle(self, key=None):
         """Under the scheduler lock, claim a matching process or retire it."""
@@ -365,6 +366,9 @@ class Scheduler:
             raise ValueError("请求格式无效")
         cfg = payload.get("config")
         formula = validate(cfg, stream=streaming)
+        # Signal ledgers use the per-window fingerprints and transactional
+        # storage of the streaming format, including for a single combination.
+        streaming = streaming or formula.signals
         width, periods = len(formula.combos), len(requested_ranges(cfg))
         restored = 0
         if resume is not None:
@@ -418,6 +422,8 @@ class Scheduler:
         with self.lock:
             if self._closed:
                 raise ValueError("工作台正在关闭")
+            if self.replaying:
+                raise ValueError("正在生成成交明细，请稍后再运行回测")
             if self.active:
                 raise ValueError("已有任务运行中，请等待完成或取消")
             if job.get("kind") == "mining" or ("devices" in job and len(job["devices"]) != 1):

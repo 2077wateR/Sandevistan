@@ -3631,3 +3631,26 @@ meter::-moz-meter-bar {
     outline-offset: -2px;
   }
 }
+
+.trade-filters {
+  gap: 10px;
+}
+.trade-summary {
+  container-type: inline-size;
+}
+.trade-filters .search.studio-control {
+  flex: 1 1 175px;
+  max-inline-size: 320px;
+  min-width: 0;
+}
+.trade-metrics dt {
+  min-height: 22px;
+  white-space: normal;
+}
+.trade-metrics {
+  border-bottom: 1px solid var(--rule);
+}
+.signal-settings {
+  align-self: center;
+  margin: 0;
+}

@@ -39,6 +39,7 @@ function Preview({
   }
   function value(key: string, raw: unknown) {
     if (key === 'mode') {
+      if (raw === 'signals') return tr('条件交易')
       if (raw === 'top_k') return tr('Top K 多头')
       if (raw === 'long_short') return tr('按比例多空')
     }
@@ -120,6 +121,7 @@ function ProposalAction({ turn, expired, act }: { turn: Turn; expired: boolean; 
     grid: tr('编辑参数网格'),
     settings: tr('打开回测配置'),
     ic: tr('查看因子分析'),
+    trades: tr('成交明细'),
   }
   return (
     <Button
@@ -170,7 +172,7 @@ export const AssistantReply = memo(function AssistantReply({
     r && (turn.model && !r.trace?.planned && !r.tool && !turn.task ? r.text : localAnswer(r.text))
   const expired =
     (!!r?.patch && JSON.stringify(config) !== JSON.stringify(turn.config)) ||
-    (['select', 'ic', 'draw', 'export', 'heat'].includes(r?.target ?? '') &&
+    (['select', 'ic', 'trades', 'draw', 'export', 'heat'].includes(r?.target ?? '') &&
       (runId !== turn.runId || rangeIndex !== turn.rangeIndex))
   return (
     <div className="exchange">

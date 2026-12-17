@@ -17,6 +17,7 @@ Use the public `sandevistan` API exposed by the installed version. In a source c
 | Evaluate named factors | `eval_factors(factors, forward_returns, data=data)` accepts named expressions or builders. Read the axes through `names`, `slice_names`, and `metric_names`. |
 | Distribute across GPUs | `cluster_grid_search(builder, axes, data_source, num_gpus=2)` expands independent host parameter axes as a Cartesian product. `cluster_eval_factors(builders, data_source)` accepts named builders. Install the `cluster` extra. |
 | Use the local GPU and SSH GPUs | Pass one `sdv.RemoteGPU("user@host")` or a list to `cluster_grid_search(..., remote_gpu=...)`. Use only explicitly authorized trusted targets. Read [deployment requirements](../../../docs/remote-grid.md) before sending data. Ray is optional for this path. |
+| Backtest entry and exit signals | Build adjacent-bar crosses with `cross_up` and `cross_down`, materialize both with `compute((buy, sell))`, and pass CUDA panels to `signal_backtest(buy, sell, close, lag=1)`. Read `portfolio`, `trades` and optional `events`. Each asset retains its own cash. The final close is for settlement only. Studio mode `signals` accepts `buy`, `sell`, and optional `stop_loss`, `take_profit`, `max_hold_days` parameters. |
 | Backtest a portfolio | `quick_backtest(score, data, ...)` yields a `StrategyReport`. Use `.show(csv_path=...)` for summary tables and CSV, or `.to_dataframe()` with pandas for the time series. Use `backtest()` and `PortfolioConfig` for the lower-level tensor API. |
 
 ## Keep data and execution aligned

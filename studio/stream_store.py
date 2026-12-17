@@ -20,6 +20,7 @@ FIELDS = (
     "rank_icir", "rank_ic_std", "rank_ic_win_rate", "rank_valid_days",
 )
 PAGE_SIZE = 64
+TRADE_FIELDS = ("trade_count", "trade_win_rate", "payoff_ratio", "avg_hold_days", "open_positions")
 # Keep the path literal identical to the expression index. Never interpolate a
 # user-provided JSON path. Other metrics still use the parameterized fallback.
 _SORT_COLUMNS = {
@@ -41,6 +42,8 @@ CREATE INDEX by_sharpe ON ranking(w,sharpe DESC,i);
 CREATE INDEX by_ic ON ranking(w,ic DESC,i);
 CREATE TABLE details (w INTEGER NOT NULL, i INTEGER NOT NULL, periods TEXT NOT NULL,
     curves BLOB NOT NULL, PRIMARY KEY(w,i)) WITHOUT ROWID;
+CREATE TABLE trades (w INTEGER NOT NULL, i INTEGER NOT NULL, codes TEXT NOT NULL,
+    records BLOB NOT NULL, PRIMARY KEY(w,i)) WITHOUT ROWID;
 PRAGMA user_version=1;
 """
 
@@ -188,7 +191,8 @@ class Store:
         part = {k: event[k] for k in ("baseDate", "dates", "benchmark")}
         parallel.check_part(dict(part, rows=[]), [], self.combos, self.windows[w])
         if not (
-            source["id"] == self.cfg["dataset"] and type(source["count"]) is int and source["count"] > 1
+            source["id"] == self.cfg["dataset"] and type(source["count"]) is int
+            and source["count"] >= (1 if self.cfg["mode"] == "signals" else 2)
             and isinstance(fingerprint, str) and re.fullmatch("[a-f0-9]{64}", fingerprint)
             and all(type(v) in (int, float) and math.isfinite(v)
                     for values in part["benchmark"].values() for v in values)
@@ -243,6 +247,8 @@ class Store:
         records, details = [], []
         for row in rows:
             metrics, i = row["metrics"], row["id"]
+            if self.cfg["mode"] == "signals" and not metrics.keys() >= set(TRADE_FIELDS):
+                raise ValueError("缺少交易指标，请更新计算节点的工作台版本")
             if (not metrics.keys() >= set(FIELDS)
                     or any(v is not None and (type(v) not in (int, float) or not math.isfinite(v))
                            for v in metrics.values())
@@ -348,7 +354,7 @@ def page(db, query):
         count = db.execute("SELECT COUNT(*) FROM ranking WHERE " + where, params).fetchone()[0]
     if sort in _SORT_COLUMNS:
         col = _SORT_COLUMNS[sort]
-    elif sort in FIELDS:
+    elif sort in FIELDS or (meta["config"]["mode"] == "signals" and sort in TRADE_FIELDS):
         col = "json_extract(metrics,?)"
         params.append("$." + sort)
     elif sort.startswith("p:") and sort[2:] in {a["name"] for a in meta["config"]["axes"]}:
@@ -402,6 +408,8 @@ def export_rows(db, window, view, locale):
     labels = _CSV_LABELS.get(locale, _CSV_LABELS["zh-CN"])
     axes = [a["name"] for a in meta["config"]["axes"]]
     fields = [f for f in FIELDS if view != "ic" or "ic" in f or "days" in f]
+    if meta["config"]["mode"] == "signals":
+        fields = [*FIELDS[:8], *TRADE_FIELDS]
     multi = view == "ranges"
     yield [*(labels[1:7] if multi else ()), labels[0], *("param__" + k for k in axes), *fields]
     for w in range(len(windows)) if multi else [window]:

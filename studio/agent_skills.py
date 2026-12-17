@@ -83,6 +83,7 @@ def functions(*, read_only=False):
         "description": "1-based earlier user turn providing market, dates and settings. Omit for a fresh request.",
     }
     strategy = {
+        "mode": {"type": "string", "enum": ["long_short", "top_k", "signals"]},
         "name": {"type": "string"},
         "code": {
             "type": "string",
@@ -137,7 +138,6 @@ def functions(*, read_only=False):
                 "feeBps": {"type": "number"},
                 "rebalance": {"type": "integer"},
                 "lag": {"type": "integer"},
-                "mode": {"type": "string", "enum": ["long_short", "top_k"]},
             },
             ("summary",),
         ),

@@ -19,15 +19,16 @@ import {
   csvText,
   download,
   metric,
-  metricLabels,
+  reportLabel,
+  reportFields,
   paramsText,
   when,
-  type Field,
   type Summary,
 } from './model.ts'
 
-const fields = Object.keys(metricLabels) as Field[]
 export function Compare({ items, close }: { items: Summary[]; close: () => void }) {
+  const fields = [...new Set(items.flatMap((r) => reportFields(r.config.mode)))]
+  const mode = items.some((r) => r.config.mode === 'signals') ? 'signals' : 'long_short'
   const specs: [string, (item: Summary) => string | number][] = [
     [tr('完成时间'), (r) => when(r.time)],
     [tr('数据集'), (r) => datasetName(r.source)],
@@ -39,7 +40,10 @@ export function Compare({ items, close }: { items: Summary[]; close: () => void 
     [tr('网格组合数'), (r) => r.count],
     [tr('选中参数'), (r) => paramsText(r.params)],
     [tr('组合构建'), (r) => portfolioLabel(r.config)],
-    [tr('调仓周期'), (r) => tr('{0} 日', r.config.rebalance)],
+    [
+      tr('调仓周期'),
+      (r) => (r.config.mode === 'signals' ? tr('每日检查') : tr('{0} 日', r.config.rebalance)),
+    ],
     [tr('单边费率'), (r) => r.config.feeBps + ' bp'],
     [tr('成交假设'), (r) => (r.config.lag ? tr('次日收盘') : tr('当日收盘'))],
     [tr('计算设备'), (r) => nodeName(r.node) + ' · ' + cardName(serviceText(r.device))],
@@ -49,7 +53,7 @@ export function Compare({ items, close }: { items: Summary[]; close: () => void 
     download(
       csvText([
         [tr('指标'), ...items.map(title)],
-        ...fields.map((k) => [k, ...items.map((r) => r.best[k])]),
+        ...fields.map((k) => [k, ...items.map((r) => r.best[k] ?? null)]),
         ...specs.map(([name, read]) => [name, ...items.map(read)]),
       ]),
       tr('回测对比.csv'),
@@ -93,7 +97,7 @@ export function Compare({ items, close }: { items: Summary[]; close: () => void 
           <TableBody>
             {fields.map((k) => (
               <TableRow key={k}>
-                <TableHead scope="row">{metricLabels[k]}</TableHead>
+                <TableHead scope="row">{reportLabel(k, mode)}</TableHead>
                 {items.map((r) => (
                   <TableCell className={colorOf(k, r.best[k])} key={r.id}>
                     {metric(k, r.best[k])}

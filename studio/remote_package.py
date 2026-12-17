@@ -94,7 +94,7 @@ def session(package):
         raise ValueError(f"远端运行包启动或执行失败，请检查 SSH、{folder}的写入与执行权限和 NVIDIA 驱动") from None
 
 
-def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, fixed_ranks=None):
+def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, fixed_ranks=None, signals=None):
     """Drain one scheduler assignment before asking for another one."""
     import numpy as np
 
@@ -103,8 +103,12 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, fixed_r
 
     queue = BatchQueue(resident)
     aligned = {"all": (start, len(fwd))}
-    data = SimpleNamespace(fwd_ret=fwd.contiguous(), tradable_mask=mask.contiguous())
-    metrics = ("ic", "rank_ic", portfolio.mode)
+    if signals is None:
+        data = SimpleNamespace(fwd_ret=fwd.contiguous(), tradable_mask=mask.contiguous())
+        metrics = ("ic", "rank_ic", portfolio.mode)
+    else:
+        data = signals
+        metrics = ("signals",)
 
     def responses():
         for expr, indices, vectors in tasks:
@@ -112,14 +116,24 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, fixed_r
                 resident, expr, indices, vectors, data, metrics, start, portfolio, aligned, fixed_ranks,
             ):
                 program, bindings, outputs = built
+                rules = bindings.pop("rules", None)
                 yield from queue.prepare(program, len(group))
                 for first in range(0, len(group), program.capacity):
                     part = group[first : first + program.capacity]
                     values = {buf: params[slot.name][first : first + len(part)] for slot, buf in bindings.items()}
+                    if rules is not None:
+                        values[rules] = signals.rules(part)
                     yield from queue.submit(program, part, values, outputs)
         yield from queue.flush()
 
     for part, result in responses():
+        if signals is not None:
+            import torch
+
+            from sandevistan.signals import _summarize
+
+            yield part, _summarize(torch.as_tensor(result["totals"], device=fwd.device), fwd.shape[1])
+            continue
         if start:
             for key in ("ic", "rank_ic"):
                 full = np.full((len(part), len(fwd)), np.nan, dtype=result[key].dtype)
@@ -139,17 +153,18 @@ def _programs(resident, expr, indices, vectors, data, metrics, start, portfolio,
     plan, config, prepared = _grid_plan(expr, None)
     worker = resident.worker
     daily = getattr(worker, "daily", None)
-    single = len(indices) == 1
+    signals = metrics == ("signals",)
+    single = len(indices) == 1 or (signals and not plan.param_slots)
 
     def build(split):
         return build_program(
             resident, plan, prepared, split, config, data, metrics, start, portfolio,
-            False, aligned, daily=True, score_suffix=True,
+            False, aligned, daily=True, score_suffix=not signals,
         )
 
     # Keep the authorized raw inputs stable across changing fixed periods.
     # Unsupported or oversized fixed stages can still run on the controller.
-    if daily is not None or (fixed_ranks is not None and worker.supports_bulk):
+    if daily is not None or signals or (fixed_ranks is not None and worker.supports_bulk):
         try:
             remote = split_plan(plan, prepared, config, metrics, portfolio, single=single, native_inputs=True)
         except UnsupportedRemoteStage:

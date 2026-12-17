@@ -184,7 +184,7 @@ def _plan(name, args, body, cfg, history):
         if type(index) is not int or not 1 <= index <= len(history):
             raise ValueError(INVALID)
         earlier = history[index - 1][0]
-    patch = {k: args[k] for k in ("name", "code", "axes") if k in args}
+    patch = {k: args[k] for k in ("name", "code", "axes", "mode") if k in args}
     if "code" in patch:
         patch.setdefault("axes", [])
     goal = args.get("goal")

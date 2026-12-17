@@ -63,6 +63,7 @@ import {
   countGrid,
   dataIssue,
   datasetSelection,
+  strategyDatasets,
   dateWindows,
   exportCsv,
   isStale,
@@ -277,7 +278,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
   }
   const [tab, setTab] = useState<Tab>('grid')
   const [mode, setMode] = useState<ChartMode>('gain')
-  const source = info.datasets.find((d) => d.id === cfg.dataset)
+  const source = strategyDatasets(info, cfg.mode).find((d) => d.id === cfg.dataset)
   const check = useStrategyCheck(cfg, source?.revision)
   const validation = check?.error ?? null
   const checked = check?.result ?? null
@@ -493,7 +494,16 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     setUndo(null)
     go('work')
   }
-  const fromTemplate = (t: Template) => create({ ...cfg, name: t.name, code: t.code, axes: t.axes })
+  const fromTemplate = (t: Template, data?: Dataset) =>
+    create({
+      ...cfg,
+      ...(data ? datasetSelection(data, cfg.topK) : {}),
+      name: t.name,
+      code: t.code,
+      axes: t.axes,
+      mode: t.mode ?? (cfg.mode === 'signals' ? info.defaults.mode : cfg.mode),
+      rebalance: t.mode === 'signals' ? 1 : cfg.mode === 'signals' ? info.defaults.rebalance : cfg.rebalance,
+    })
   const duplicate = (source: Saved) => {
     const names = new Set(store.list.map((item) => strategyName(item.config)))
     const base = tr('{0} · 副本', strategyName(source.config).slice(0, 48))
@@ -751,10 +761,15 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
         setRowId(t.rowId ?? 0)
         setMode('draw')
         break
+      case 'trades':
+        setRowId(t.rowId ?? 0)
+        setTab('trades')
+        requestAnimationFrame(() => document.querySelector('.reports')?.scrollIntoView({ block: 'nearest' }))
+        break
       case 'ic':
         setRowId(t.rowId ?? 0)
-        setMode('ic')
-        setTab('ic')
+        setMode(run?.config.mode === 'signals' ? 'gain' : 'ic')
+        setTab(run?.config.mode === 'signals' ? 'trades' : 'ic')
         break
       case 'select':
         setRowId(a.rowId!)
@@ -1051,6 +1066,8 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
               }}
               imported={(item) => changeDatasets([...library.filter((d) => d.id !== item.id), item])}
               onUse={(item) => {
+                const entry = info.templates.find((t) => t.mode === 'signals')
+                if (item.draft && cfg.mode !== 'signals' && entry) return fromTemplate(entry, item)
                 selectDataset(item, 'all')
                 go('work')
               }}
@@ -1112,7 +1129,10 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
                 ...cfg,
                 ...p,
                 axes: [],
-                code: tr('# 在下方编写因子，最后一行输出 score') + '\nscore = cs_rank(pct_change(close, 20))',
+                code:
+                  cfg.mode === 'signals'
+                    ? 'a = rolling_mean(close, 5)\nb = rolling_mean(close, 20)\nbuy = cross_up(a, b)\nsell = cross_down(a, b)'
+                    : tr('# 在下方编写因子，最后一行输出 score') + '\nscore = cs_rank(pct_change(close, 20))',
               })
             }
             close={close}
@@ -1248,7 +1268,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
               cards={participating}
               policy={policy}
               tasks={tasks}
-              source={source && datasetLabel(source, info.datasets)}
+              source={source && datasetLabel(source, strategyDatasets(info, cfg.mode))}
               options={runOptions}
               change={setTransferOptions}
             />
@@ -1309,6 +1329,14 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
             <p>
               {tr('使用行情字段、算子和算术运算组合因子。支持多行赋值，使用')} <code>score = ...</code>{' '}
               {tr('输出分数。参数值在网格中填写，未参与输出的参数需移除。')}
+            </p>
+            <p>
+              {tr('条件交易用 buy 和 sell 分别输出买入和卖出条件。可用 &、|、~ 组合条件，比较式需加括号。')}
+            </p>
+            <p>
+              {tr(
+                'stop_loss 和 take_profit 按价格涨跌幅填写，max_hold_days 按交易日填写。设为 0 或省略即可关闭。',
+              )}
             </p>
             <p>
               <kbd>Ctrl</kbd> + <kbd>Enter</kbd> {tr('运行回测')}　<kbd>Ctrl</kbd> + <kbd>Space</kbd>{' '}

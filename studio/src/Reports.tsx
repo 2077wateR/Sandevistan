@@ -30,6 +30,9 @@ import {
 } from 'lucide-react'
 import {
   portfolioLabel,
+  signalGrid,
+  reportFields,
+  reportLabel,
   type Row,
   type Brief,
   type RunView as Run,
@@ -57,6 +60,7 @@ import {
 } from './model.ts'
 import { Empty, IconButton, Pages, SelectField, Modal } from './ui.tsx'
 import { Sparkline } from './Chart.tsx'
+import { Trades } from './Trades.tsx'
 import { Sensitivity } from './Sensitivity.tsx'
 import { PeriodResults } from './PeriodResults.tsx'
 import { TableScroll } from './TableScroll.tsx'
@@ -152,8 +156,7 @@ function Daily({ run, row }: { run: Run; row: Row }) {
                 tr('基准当日'),
                 tr('策略回撤'),
                 tr('双边换手'),
-                'IC',
-                'Rank IC',
+                ...(run.config.mode === 'signals' ? [] : ['IC', 'Rank IC']),
               ].map((title) => (
                 <TableHead scope="col" key={title}>
                   {title}
@@ -171,8 +174,12 @@ function Daily({ run, row }: { run: Run; row: Row }) {
                 <TableCell>{pct(run.benchmark.daily[i], true)}</TableCell>
                 <TableCell className={tone(c.draw[i])}>{pct(c.draw[i])}</TableCell>
                 <TableCell>{pct(c.turnover[i])}</TableCell>
-                <TableCell>{num(c.ic[i], 4)}</TableCell>
-                <TableCell>{num(c.rankIc[i], 4)}</TableCell>
+                {run.config.mode !== 'signals' && (
+                  <>
+                    <TableCell>{num(c.ic[i], 4)}</TableCell>
+                    <TableCell>{num(c.rankIc[i], 4)}</TableCell>
+                  </>
+                )}
               </TableRow>
             ))}
           </TableBody>
@@ -273,7 +280,9 @@ function GridTable({
     ascending: { Icon: ArrowUp, next: 'descending', description: tr('降序排列') },
     descending: { Icon: ArrowDown, next: null, description: tr('恢复默认排序') },
   } as const
-  const cols = isIC ? factor : main
+  const signals = run.config.mode === 'signals'
+  const cols = signals ? signalGrid : isIC ? factor : main
+  const first = signals ? signalGrid : pinned
   const defaultField = isIC ? 'ic_mean' : 'sharpe'
   const [sort, setSort] = useState<GridSort | null>(null)
   const order: GridSort = sort ?? {
@@ -450,14 +459,12 @@ function GridTable({
           <div className="modal-body">
             <p className="param-summary">{paramsText(detail.params)}</p>
             <dl className="detail-grid">
-              {[...pinned, ...(Object.keys(metricLabels) as Field[]).filter((k) => !pinned.includes(k))].map(
-                (k) => (
-                  <div key={k}>
-                    <dt>{metricLabels[k]}</dt>
-                    <dd className={colorOf(k, detail.metrics[k])}>{metric(k, detail.metrics[k])}</dd>
-                  </div>
-                ),
-              )}
+              {[...first, ...reportFields(run.config.mode).filter((k) => !first.includes(k))].map((k) => (
+                <div key={k}>
+                  <dt>{reportLabel(k, run.config.mode)}</dt>
+                  <dd className={colorOf(k, detail.metrics[k])}>{metric(k, detail.metrics[k])}</dd>
+                </div>
+              ))}
             </dl>
             <p className="subtle">
               {tr(
@@ -470,12 +477,14 @@ function GridTable({
             </p>
             <p className="subtle">
               {portfolioLabel(run.config)}{' '}
-              {tr(
-                '· 每 {0} 日调仓 · 单边 {1} bp · 滞后 {2} 日',
-                run.config.rebalance,
-                run.config.feeBps,
-                run.config.lag,
-              )}
+              {signals
+                ? tr('每日检查 · 单边 {0} bp · 滞后 {1} 日', run.config.feeBps, run.config.lag)
+                : tr(
+                    '· 每 {0} 日调仓 · 单边 {1} bp · 滞后 {2} 日',
+                    run.config.rebalance,
+                    run.config.feeBps,
+                    run.config.lag,
+                  )}
             </p>
           </div>
           <div className="actions">
@@ -530,6 +539,7 @@ export function Reports({
 }) {
   const [show, setShow] = useState(false)
   const run = report && periodView(report, rangeIndex)
+  const signals = run?.config.mode === 'signals'
   const [filter, setFilter] = useState(clean)
   const filters = Number(filter.ic) + Number(filter.profit) + Number(!!filter.sharpe)
   const canFilter = tab === 'grid' || tab === 'ic'
@@ -546,7 +556,11 @@ export function Reports({
               </TabsTrigger>
               {!!report?.extraResults?.length && <TabsTrigger value="ranges">{tr('时段对比')}</TabsTrigger>}
               <TabsTrigger value="heat">{tr('参数热图')}</TabsTrigger>
-              <TabsTrigger value="ic">{tr('因子分析')}</TabsTrigger>
+              {signals ? (
+                <TabsTrigger value="trades">{tr('成交明细')}</TabsTrigger>
+              ) : (
+                <TabsTrigger value="ic">{tr('因子分析')}</TabsTrigger>
+              )}
               <TabsTrigger value="months">{tr('月度收益')}</TabsTrigger>
               <TabsTrigger value="days">{tr('逐日明细')}</TabsTrigger>
             </TabsList>
@@ -568,18 +582,22 @@ export function Reports({
               ) : tab !== 'ranges' ? (
                 <span className="subtle">{tr('组合 #{0}', idLabel(row.id))}</span>
               ) : null}
-              <button
-                className="button compact"
-                type="button"
-                disabled={partial && tab !== 'days' && tab !== 'months'}
-                title={
-                  partial && tab !== 'days' && tab !== 'months' ? tr('请在回测完成后导出全量网格') : undefined
-                }
-                onClick={() => exportCsv(report, row, tab, rangeIndex)}
-              >
-                <Download size={15} />
-                {tr('导出 CSV')}
-              </button>
+              {tab !== 'trades' && (
+                <button
+                  className="button compact"
+                  type="button"
+                  disabled={partial && tab !== 'days' && tab !== 'months'}
+                  title={
+                    partial && tab !== 'days' && tab !== 'months'
+                      ? tr('请在回测完成后导出全量网格')
+                      : undefined
+                  }
+                  onClick={() => exportCsv(report, row, tab, rangeIndex)}
+                >
+                  <Download size={15} />
+                  {tr('导出 CSV')}
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -606,11 +624,13 @@ export function Reports({
                 checked={filter.profit}
                 onCheckedChange={(checked) => setFilter({ ...filter, profit: checked === true })}
               />
-              <Checkbox
-                label={tr('仅正 IC')}
-                checked={filter.ic}
-                onCheckedChange={(checked) => setFilter({ ...filter, ic: checked === true })}
-              />
+              {!signals && (
+                <Checkbox
+                  label={tr('仅正 IC')}
+                  checked={filter.ic}
+                  onCheckedChange={(checked) => setFilter({ ...filter, ic: checked === true })}
+                />
+              )}
             </div>
             <label>
               {tr('最低夏普')}{' '}
@@ -650,7 +670,19 @@ export function Reports({
               select={select}
             />
           ) : report && run && row ? (
-            tab === 'months' ? (
+            tab === 'trades' ? (
+              partial ? (
+                <p className="table-note" role="status">
+                  {tr('回测完成后可查看成交明细。')}
+                </p>
+              ) : row.id === rowId ? (
+                <Trades key={rangeIndex + '-' + row.id} run={run} row={row} rangeIndex={rangeIndex} />
+              ) : (
+                <p className="table-note" role="status">
+                  {tr('正在加载')}
+                </p>
+              )
+            ) : tab === 'months' ? (
               <Monthly row={row} />
             ) : tab === 'days' ? (
               <Daily key={rangeIndex + '-' + row.id} row={row} run={run} />

@@ -24,6 +24,8 @@ FUNCTIONS = {
     "rolling_corr": ("xxp", "两个序列在窗口内的相关系数"),
     "ema": ("xp", "指数移动平均"),
     "macd": ("xppp", "MACD 柱值，依次为价格、快线、慢线和信号周期"),
+    "cross_up": ("vv", "上穿，前一期不高于、当期高于另一序列或阈值"),
+    "cross_down": ("vv", "下穿，前一期不低于、当期低于另一序列或阈值"),
     "rsi": ("xp", "相对强弱指标"),
     "where": ("xvv", "按条件选择第二或第三个值"),
     "abs": ("x", "绝对值"),
@@ -42,7 +44,11 @@ BINARY = {
     ast.GtE: operator.ge,
     ast.Lt: operator.lt,
     ast.LtE: operator.le,
+    ast.BitAnd: operator.and_,
+    ast.BitOr: operator.or_,
 }
+RISK_FIELDS = ("stop_loss", "take_profit", "max_hold_days")
+SIGNALS = ("buy", "sell")
 NAME = re.compile(r"[a-zA-Z][a-zA-Z0-9_]{0,31}")
 MAX_GRID = 256
 STREAM_LIMIT = 1_000_000
@@ -148,9 +154,12 @@ class Info:
 class Formula:
     """Validate a restricted expression and lower its AST to a Sandevistan GPU graph."""
 
-    def __init__(self, code, axes, *, stream=False):
+    def __init__(self, code, axes, *, stream=False, signals=False):
         self.stream = stream
+        self.signals = signals
         self.params = check_axes(axes, stream=stream)
+        if signals and self.params.keys() & {*SIGNALS, *RISK_FIELDS}:
+            raise ValueError("买卖信号与风控字段不能用作参数名，请另取参数名后赋值")
         if not isinstance(code, str) or len(code) > 4096:
             raise ValueError("策略需要 1 至 4096 个字符")
         try:
@@ -160,7 +169,11 @@ class Formula:
         if not root.body or len(root.body) > 32 or len(list(ast.walk(root))) > 384:
             raise ValueError("请写入有效因子，最多 32 条语句、384 个语法节点")
         self.static = set()
+        self.period_params = set()
         self.steps = []
+        self.risk = {}
+        used = set()
+        outputs = {}
         env = {key: Info(True, names=frozenset({key})) for key in FIELDS}
         env.update({key: Info(False, names=frozenset({key})) for key in self.params})
         for index, stmt in enumerate(root.body):
@@ -173,9 +186,20 @@ class Formula:
                 name = stmt.targets[0].id
                 if not NAME.fullmatch(name) or name in (*FIELDS, *FUNCTIONS, *self.params):
                     self.fail(stmt, f"变量名 {name} 无效或已被占用")
-                if final and name not in ("score", "factor"):
+                if signals and name in ("score", "factor"):
+                    self.fail(stmt, "条件交易请分别输出 buy 和 sell，无需 score")
+                if signals and name in RISK_FIELDS:
+                    if name in self.risk:
+                        self.fail(stmt, "风控字段不能重复赋值")
+                    self.risk[name] = self._risk(name, stmt.value, used)
+                    continue
+                if signals and name in outputs:
+                    self.fail(stmt, "买卖信号不能重复赋值")
+                if not signals and final and name not in ("score", "factor"):
+                    if name in (*SIGNALS, *RISK_FIELDS):
+                        self.fail(stmt, "请在回测配置中选择条件交易，分别输出 buy 和 sell")
                     self.fail(stmt, "请用 score = ... 输出因子，或以单个表达式结尾")
-            elif final and isinstance(stmt, ast.Expr):
+            elif not signals and final and isinstance(stmt, ast.Expr):
                 name = "score"
             else:
                 self.fail(stmt, "仅支持变量赋值及最终的因子表达式")
@@ -184,26 +208,66 @@ class Formula:
                 self.fail(stmt, "赋值或输出必须包含行情序列，参数请在网格中设置")
             env[name] = info
             self.steps.append((name, stmt.value))
+            if signals and name in SIGNALS:
+                outputs[name] = info
+        if signals:
+            if len(outputs) != 2:
+                raise ValueError("条件交易需要分别定义 buy 和 sell 两条行情条件")
+            for output in outputs.values():
+                used.update(output.names)
+            self.warmup = max(output.warmup for output in outputs.values())
+        else:
+            used.update(info.names)
+            self.warmup = info.warmup
         for key in self.params:
-            if key not in info.names:
+            if key not in used:
                 raise ValueError(f"参数 {key} 未用于输出，请在公式中使用或移除该参数")
         self.fields = [
             key
             for key in FIELDS
             if any(isinstance(node, ast.Name) and node.id == key for node in ast.walk(root))
         ]
-        self.warmup = info.warmup
         self.combos = Combinations(self.params, self.static)
+
+    def _risk(self, name, node, used):
+        if isinstance(node, ast.Name) and node.id in self.params:
+            value = node.id
+            values = self.params[value]
+            used.add(value)
+            if name == "max_hold_days":
+                self.period_params.add(value)
+        elif isinstance(node, ast.Constant):
+            value = node.value
+            values = [value]
+        else:
+            self.fail(node, "风控字段请填写非负数或参数网格中的参数名")
+        for v in values:
+            if name == "max_hold_days":
+                if not number(v, 0, 1_000_000) or int(v) != v:
+                    self.fail(node, "max_hold_days 需要 0 到 1000000 的整数，0 表示不限")
+            elif name == "stop_loss":
+                if not number(v, 0, 1):
+                    self.fail(node, "stop_loss 需要 0 到 1 的小数，0 表示关闭")
+            elif not number(v, 0):
+                self.fail(node, "take_profit 需要非负数，0 表示关闭")
+        return value
+
+    def risk_values(self, index):
+        params = self.combos[index]
+        values = (self.risk.get(k, 0) for k in RISK_FIELDS)
+        return tuple(params[v] if isinstance(v, str) else v for v in values)
 
     @staticmethod
     def fail(node, message):
         raise ValueError(f"第 {node.lineno} 行 · {message}")
 
-    def _periods(self, arg):
+    def _periods(self, arg, *, dynamic=False):
         if isinstance(arg, ast.Constant):
             values = [arg.value]
         elif isinstance(arg, ast.Name) and arg.id in self.params:
-            self.static.add(arg.id)
+            self.period_params.add(arg.id)
+            if not dynamic:
+                self.static.add(arg.id)
             values = self.params[arg.id]
         elif isinstance(arg, ast.Name):
             self.fail(arg, f"未定义 {arg.id} 周期，请在参数网格中添加同名参数或填写正整数")
@@ -225,7 +289,7 @@ class Formula:
             args = [n.left, n.right]
         elif isinstance(n, ast.Compare) and len(n.ops) == 1 and type(n.ops[0]) in BINARY:
             args = [n.left, n.comparators[0]]
-        elif isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.USub):
+        elif isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.USub, ast.Invert)):
             args = [n.operand]
         elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in FUNCTIONS:
             fn = n.func.id
@@ -233,7 +297,10 @@ class Formula:
             if n.keywords or len(n.args) != len(sig):
                 self.fail(n, f"{fn} 需要 {len(sig)} 个位置参数")
             args = n.args
-            periods = [self._periods(arg) for arg, role in zip(args, sig) if role == "p"]
+            dynamic = self.signals and fn in ("ema", "rsi", "macd")
+            periods = [self._periods(arg, dynamic=dynamic) for arg, role in zip(args, sig) if role == "p"]
+            if fn in ("cross_up", "cross_down"):
+                delta = 1
             if periods:
                 delta = max(periods[0])
                 if fn == "macd":
@@ -247,6 +314,10 @@ class Formula:
         else:
             self.fail(n, "仅支持行情字段、数字、网格参数、算术、比较和算子库中的函数")
         children = [self._inspect(a, env) for a in args]
+        if (isinstance(n, (ast.BinOp, ast.UnaryOp))
+                and isinstance(n.op, (ast.BitAnd, ast.BitOr, ast.Invert))
+                and not all(c.panel for c in children)):
+            self.fail(n, "逻辑运算需使用行情条件，比较条件请加括号")
         if isinstance(n, ast.Call) and (
             not any(c.panel for c in children)
             or any(role == "x" and not c.panel for c, role in zip(children, sig))
@@ -271,7 +342,16 @@ class Formula:
                 env[key] = _build_node(node, env, call)
             except (TypeError, ValueError, ArithmeticError) as exc:
                 self.fail(node, str(exc))
+        if self.signals:
+            # A single signed panel keeps one graph and gives an exit priority
+            # over a simultaneous entry, including while the account is flat.
+            return call("where", _positive(env["sell"]), -1, call("where", _positive(env["buy"]), 1, 0))
         return env[self.steps[-1][0]]
+
+
+def _positive(value):
+    # Match signal_backtest on raw numeric conditions, including NaN/Inf.
+    return (value > 0) & (value < math.inf)
 
 
 def _build_node(n, env, call):
@@ -281,14 +361,22 @@ def _build_node(n, env, call):
     if isinstance(n, ast.Constant):
         return n.value
     if isinstance(n, ast.UnaryOp):
-        return -_build_node(n.operand, env, call)
+        value = _build_node(n.operand, env, call)
+        if isinstance(n.op, ast.Invert):
+            # Preserve non-finite inputs through negation, including ~~x.
+            finite = (value > -math.inf) & (value < math.inf)
+            return call("where", finite, value <= 0, value)
+        return -value
     if isinstance(n, ast.BinOp):
-        return BINARY[type(n.op)](_build_node(n.left, env, call), _build_node(n.right, env, call))
+        left, right = _build_node(n.left, env, call), _build_node(n.right, env, call)
+        if isinstance(n.op, (ast.BitAnd, ast.BitOr)):
+            left, right = _positive(left), _positive(right)
+        return BINARY[type(n.op)](left, right)
     if isinstance(n, ast.Compare):
         return BINARY[type(n.ops[0])](_build_node(n.left, env, call), _build_node(n.comparators[0], env, call))
     fn = n.func.id
     args = []
     for arg, kind in zip(n.args, FUNCTIONS[fn][0]):
         value = _build_node(arg, env, call)
-        args.append(int(value) if kind == "p" else value)
+        args.append(int(value) if kind == "p" and isinstance(value, (float, int)) else value)
     return call(fn, *args)

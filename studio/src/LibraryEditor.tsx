@@ -100,7 +100,12 @@ export default function LibraryEditor({
       </Modal>
       {tool === 'grid' && <GridForm config={draft} info={info} focus={0} apply={apply} close={closeTool} />}
       {tool === 'settings' && (
-        <Settings config={draft} datasets={info.datasets} apply={apply} close={closeTool} />
+        <Settings
+          config={draft}
+          datasets={[...info.datasets, ...(info.draftDatasets ?? [])]}
+          apply={apply}
+          close={closeTool}
+        />
       )}
       {tool === 'operators' && (
         <OperatorList

@@ -173,6 +173,8 @@ def fingerprint(market):
     """Match actual inputs, including warmup, across independent installations."""
     h = hashlib.sha256()
     calendar = [market["offset"], market["baseDate"], market["dates"]]
+    if "codes" in market:
+        calendar.append(market["codes"])
     h.update(json.dumps(calendar, separators=(",", ":")).encode())
     for name, array in sorted({**market["panels"], "nextClose": market["nextClose"]}.items()):
         if not isinstance(array, np.ndarray):

@@ -2,13 +2,13 @@ import { tr, locale, listSeparator } from './i18n.ts'
 import { strategyName } from './display.ts'
 import { serviceText } from './serviceText.ts'
 export type Axis = { name: string; values: number[] }
-export type Template = { name: string; code: string; axes: Axis[]; description: string }
+export type Template = { name: string; code: string; axes: Axis[]; description: string; mode?: 'signals' }
 export type DateWindow = { start: string; end: string }
-export type Config = Omit<Template, 'description'> &
+export type Config = Omit<Template, 'description' | 'mode'> &
   DateWindow & {
     dataset: string
     extraRanges?: DateWindow[]
-    mode: 'top_k' | 'long_short'
+    mode: 'top_k' | 'long_short' | 'signals'
     longPct?: number
     shortPct?: number
     lag: 0 | 1
@@ -20,6 +20,7 @@ export type Config = Omit<Template, 'description'> &
 export const defaultTailPct = 20
 type Selection = Pick<Config, 'longPct' | 'shortPct'>
 export function portfolioLabel(cfg: Selection & Pick<Config, 'mode' | 'topK'>) {
+  if (cfg.mode === 'signals') return tr('条件交易')
   return cfg.mode === 'top_k'
     ? 'Top ' + cfg.topK
     : tr('做多前 {0}% · 做空后 {1}%', cfg.longPct ?? defaultTailPct, cfg.shortPct ?? defaultTailPct)
@@ -51,6 +52,14 @@ export type Dataset = {
   custom?: boolean
   draft?: boolean
   revision?: string
+}
+export const singleInstrument = (d: Dataset) => d.count === 1 && d.days >= 3 && d.fields.includes('close')
+export const usableDataset = (d: Dataset, mode: Config['mode']) =>
+  !d.draft || (mode === 'signals' && singleInstrument(d))
+export function strategyDatasets(info: Bootstrap, mode: Config['mode']) {
+  return mode === 'signals'
+    ? [...info.datasets, ...(info.draftDatasets ?? []).filter(singleInstrument)]
+    : info.datasets
 }
 export function datasetSelection(d: Dataset, topK: number): Partial<Config> {
   return { dataset: d.id, start: d.start, end: d.end, extraRanges: undefined, topK: Math.min(topK, d.count) }
@@ -193,6 +202,21 @@ export const metricLabels = {
   get avg_turnover() {
     return tr('日均换手率')
   },
+  get trade_count() {
+    return tr('平仓笔数')
+  },
+  get trade_win_rate() {
+    return tr('交易胜率')
+  },
+  get payoff_ratio() {
+    return tr('盈亏比')
+  },
+  get avg_hold_days() {
+    return tr('平均持仓天数')
+  },
+  get open_positions() {
+    return tr('期末持仓数')
+  },
   get ic_mean() {
     return tr('平均 IC')
   },
@@ -220,6 +244,22 @@ export const metricLabels = {
 }
 export type Field = keyof typeof metricLabels
 export type Metrics = Record<Field, Metric>
+export const signalFields: Field[] = [
+  'trade_count',
+  'trade_win_rate',
+  'payoff_ratio',
+  'avg_hold_days',
+  'open_positions',
+]
+export const signalGrid: Field[] = ['total', 'annual_return', 'sharpe', 'max_drawdown', ...signalFields]
+export function reportFields(mode: Config['mode']) {
+  const fields = Object.keys(metricLabels) as Field[]
+  if (mode !== 'signals') return fields.filter((k) => !signalFields.includes(k))
+  return fields.filter((k) => !k.includes('ic') && !['valid_days', 'rank_valid_days'].includes(k))
+}
+export function reportLabel(field: Field, mode: Config['mode']) {
+  return field === 'win_rate' && mode === 'signals' ? tr('日胜率') : metricLabels[field]
+}
 export type Mode = 'gain' | 'draw' | 'daily' | 'ic' | 'rankIc' | 'turnover'
 export type Brief = {
   id: number
@@ -325,7 +365,7 @@ export type DialogName =
   | 'more'
   | 'devices'
   | 'data'
-export type Tab = 'grid' | 'ranges' | 'heat' | 'ic' | 'months' | 'days'
+export type Tab = 'grid' | 'ranges' | 'heat' | 'ic' | 'trades' | 'months' | 'days'
 export type Proposal = {
   text: string
   tool?: import('./mining.ts').ChatTool
@@ -352,6 +392,7 @@ export type Proposal = {
     | 'grid'
     | 'settings'
     | 'ic'
+    | 'trades'
   rowId?: number
   patch?: Partial<Config>
   new?: boolean
@@ -409,9 +450,15 @@ export function pct(v: Metric, sign = false, digits = 2) {
   return v == null || !Number.isFinite(v) ? '—' : (sign && v > 0 ? '+' : '') + (v * 100).toFixed(digits) + '%'
 }
 export function metric(field: Field, value: Metric) {
-  if (value === null) return '—'
+  if (value == null || !Number.isFinite(value)) return '—'
+  if (field === 'avg_hold_days') return num(value, 2)
+  if (field === 'open_positions' || field === 'trade_count') return num(value, 0)
   if (field === 'max_drawdown') return pct(-value)
-  if (['win_rate', 'avg_turnover', 'annual_vol', 'ic_win_rate', 'rank_ic_win_rate'].includes(field))
+  if (
+    ['win_rate', 'trade_win_rate', 'avg_turnover', 'annual_vol', 'ic_win_rate', 'rank_ic_win_rate'].includes(
+      field,
+    )
+  )
     return pct(value)
   if (field === 'total' || field === 'annual_return') return pct(value, true)
   return num(value, field.includes('days') ? 0 : field.includes('ic') ? 4 : 2)
@@ -579,7 +626,7 @@ export function csvText(rows: (string | number | null)[][]) {
   )
 }
 export function periodsCsv(run: RunView) {
-  const fields = Object.keys(metricLabels) as Field[]
+  const fields = reportFields(run.config.mode)
   const axes = run.config.axes.map((a) => a.name)
   return csvText([
     [
@@ -610,7 +657,7 @@ export function periodsCsv(run: RunView) {
   ])
 }
 
-export function exportCsv(run: RunView, row: Row, tab: Tab, rangeIndex = 0) {
+export function exportCsv(run: RunView, row: Row, tab: Exclude<Tab, 'trades'>, rangeIndex = 0) {
   const range = dateWindows(run.config)[rangeIndex]
   const suffix = run.extraResults?.length ? '_' + range.start + '_' + range.end : ''
   const scope = {
@@ -638,7 +685,7 @@ export function exportCsv(run: RunView, row: Row, tab: Tab, rangeIndex = 0) {
     return
   }
   run = periodView(run, rangeIndex)
-  const headers = Object.keys(metricLabels) as Field[]
+  const headers = reportFields(run.config.mode)
   const fields = tab === 'ic' ? headers.filter((x) => x.includes('ic') || x.includes('days')) : headers
   const axes = run.config.axes.map((a) => a.name)
   let values: (string | number | null)[][]
@@ -652,8 +699,7 @@ export function exportCsv(run: RunView, row: Row, tab: Tab, rangeIndex = 0) {
         tr('等权基准当日收益'),
         tr('回撤'),
         tr('换手率'),
-        'IC',
-        'Rank IC',
+        ...(run.config.mode === 'signals' ? [] : ['IC', 'Rank IC']),
       ],
       ...run.dates.map((d, i) => [
         d,
@@ -663,8 +709,7 @@ export function exportCsv(run: RunView, row: Row, tab: Tab, rangeIndex = 0) {
         run.benchmark.daily[i],
         row.curves.draw[i],
         row.curves.turnover[i],
-        row.curves.ic[i],
-        row.curves.rankIc[i],
+        ...(run.config.mode === 'signals' ? [] : [row.curves.ic[i], row.curves.rankIc[i]]),
       ]),
     ]
   } else if (tab === 'months') {

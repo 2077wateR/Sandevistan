@@ -26,6 +26,26 @@ This reference groups the names exported by `import sandevistan as sdv`. The lin
 | [`cluster_grid_search`, `cluster_eval_factors`, `ClusterGridResult`](../sandevistan/cluster.py) | 在 Ray GPU Actor 上运行参数轴或因子构造函数，可将摘要写入 `.npy`。 / Distribute Cartesian grids or named builders to Ray GPU actors, with optional `.npy` summary output. |
 | [`quick_backtest`, `StrategyReport`](../sandevistan/easy.py) | 从 `MarketData` 和分数做组合回测，用 `.show(csv_path=...)` 查看并导出汇总 CSV，或用 `.to_dataframe()` 导出日序列（需 pandas）。 / Backtest a score against `MarketData`. Use `.show(csv_path=...)` to print and export the summary, or `.to_dataframe()` for the time series (pandas required). |
 | [`backtest`, `PortfolioConfig`, `BacktestResult`, `BacktestMetrics`](../sandevistan/backtest.py) | 从对齐的分数、收益标签和可交易掩码运行底层组合回测。 / Run the lower-level portfolio simulator from aligned scores, forward returns, and an optional tradability mask. |
+| [`signal_backtest`, `SignalResult`](../sandevistan/signals.py) | 在 CUDA 上逐标的回测买卖信号、风控规则和成交事件。 / Simulate per-instrument signals, exit rules and fills on CUDA. |
+
+### 条件交易 · Signal trading
+
+```python
+import torch
+import sandevistan as sdv
+
+close = torch.tensor([9., 10., 11., 12., 9.5, 9., 10.], device="cuda")[:, None]
+buy, sell = sdv.compute((sdv.cross_up(close, 10), sdv.cross_down(close, 10)))
+run = sdv.signal_backtest(buy, sell, close, fee_rate=0.0003, lag=1)
+print(run.events[0, :, 0].tolist())  # [0, 0, 0, 1, 0, 2]
+print(run.trades["trade_count"].item())  # 1
+```
+
+`close` 和可选布尔掩码 `tradable_mask` 的形状为 `[T,N]`。买卖信号形状相同，取 `[T,N]` 或 `[P,T,N]`，有限正值触发。每只标的初始资金等额，空仓只买入，持仓只卖出。冲突时卖出优先。默认 `lag=1`，按次日收盘成交，最后一个收盘价只结算。止损 `stop_loss`、止盈 `take_profit` 按相对入场价格的小数幅度设置，`max_hold_days` 按交易日计。三项默认关闭。详见 [Studio 执行口径](../studio/README.md#条件交易与成交明细)。
+
+Use CUDA tensors for all panels. Each instrument starts with the same cash and compounds independently. Supply matching entry and exit signals (finite, positive values trigger) on panels of shape `[T,N]` or `[P,T,N]` and prices of shape `[T,N]`. An exit overrides a simultaneous entry. An unavailable order is skipped on entry and carried forward on exit. Signals and price stops execute at the next close by default. The final close only marks the account. The optional holding limit counts rows since the fill and takes effect without an extra lag.
+
+`run.portfolio` 保留批次维度，`run.trades` 提供 `trade_count`、`trade_win_rate`、`payoff_ratio`、`avg_hold_days` 和 `open_positions`。前四项只统计已平仓交易。 / The portfolio always retains its batch dimension. Trade statistics exclude open lots except for the open count. Undefined ratios are NaN. Events have shape `[P,T-start-1,N]` and codes 0 (none), 1 (buy), 2 (sell), 3 (stop loss), 4 (take profit), 5 (expiry). Use `capture_events=False` to omit them.
 
 ### 参数与结果 · Parameters and results
 
@@ -111,7 +131,7 @@ The operators below are package exports defined in the linked IR module. The Alp
 | --- | --- |
 | Expressions / 表达式 | `Expr`, `Param`, `param`, `ALPHA101` |
 | Elementwise / 逐元素 | `abs`, `exp`, `log`, `sqrt`, `sign`, `power`, `signedpower`, `minimum`, `maximum`, `where`, `eq`, `ne`, `gt`, `ge`, `lt`, `le`, `logical_and`, `logical_or`, `logical_not` |
-| Time series / 时序变换 | `delay`, `shift`, `diff`, `pct_change`, `ffill`, `cummax`, `drawdown` |
+| Time series / 时序变换 | `delay`, `shift`, `diff`, `pct_change`, `cross_up`, `cross_down`, `ffill`, `cummax`, `drawdown` |
 | Rolling / 滚动窗口 | `rolling_sum`, `rolling_mean`, `rolling_min`, `rolling_max`, `rolling_std`, `rolling_prod`, `rolling_cov`, `rolling_corr`, `ts_argmin`, `ts_argmax`, `ts_rank`, `decay_linear` |
 | Stateful indicators / 有状态指标 | `ema`, `ewm_mean`, `ewm_var`, `ewm_std`, `rsi`, `macd`, `trange`, `atr`, `bbands` |
 | Cross-section / 截面 | `cs_rank`, `cs_zscore`, `cs_demean`, `cs_scale`, `cs_winsorize`, `cs_neutralize` |

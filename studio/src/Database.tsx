@@ -21,7 +21,7 @@ import {
   Search,
   Trash2,
 } from 'lucide-react'
-import { api, download, message, pct, tone, type Dataset } from './model.ts'
+import { api, download, message, pct, singleInstrument, tone, type Dataset } from './model.ts'
 import {
   marketCollections,
   marketLabel,
@@ -213,7 +213,7 @@ export default function DatabasePage({ datasets, current, references, removed, i
             key={source.id + (source.revision ?? '')}
             source={source}
             label={previous.includes(source) ? tr('{0}（历史版本）', label) : label}
-            active={current === source.id && !source.draft}
+            active={current === source.id && (!source.draft || singleInstrument(source))}
             apply={() => onUse(source)}
             remove={() => setDeleting(source)}
             rename={() => edit('rename')}
@@ -346,10 +346,10 @@ function DatasetPanel({
               {tr('导出 CSV')}
             </button>
           )}
-          {!source.draft && (
+          {(!source.draft || singleInstrument(source)) && (
             <Button className="arc-ui button primary" type="button" onClick={apply}>
               <span className="row">
-                {active ? tr('返回工作台') : tr('用于回测')}
+                {active ? tr('返回工作台') : source.draft ? tr('用于条件交易') : tr('用于回测')}
                 <ArrowRight size={16} />
               </span>
             </Button>
@@ -358,9 +358,11 @@ function DatasetPanel({
       </header>
       {source.draft && !!source.rows && (
         <p className="db-info">
-          {source.custom
-            ? tr('回测至少需要两个标的和三个交易日。')
-            : tr('已加入个股库。回测至少需要两个标的和三个交易日。')}
+          {singleInstrument(source)
+            ? tr('单标的数据可用于条件交易。按排名选股至少需要两个标的。')
+            : source.custom
+              ? tr('回测至少需要两个标的和三个交易日。')
+              : tr('已加入个股库。回测至少需要两个标的和三个交易日。')}
         </p>
       )}
       {items ? (

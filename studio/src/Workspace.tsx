@@ -24,6 +24,7 @@ import {
 } from 'lucide-react'
 import {
   countGrid,
+  strategyDatasets,
   dateWindows,
   rangeLabel,
   rangeText,
@@ -63,11 +64,12 @@ export function WorkHeading({
   undo?: () => void
   rangeDays?: number[]
 }) {
-  const data = info.datasets.find((d) => d.id === config.dataset)
-  const market = data ? datasetLabel(data, info.datasets) + ' · ' + tr('日线') : tr('选择股票池')
+  const datasets = useMemo(() => strategyDatasets(info, config.mode), [info, config.mode])
+  const data = datasets.find((d) => d.id === config.dataset)
+  const market = data ? datasetLabel(data, datasets) + ' · ' + tr('日线') : tr('选择股票池')
   const markets = useMemo(
-    () => info.datasets.map((d) => ({ value: d.id, label: datasetLabel(d, info.datasets, true) })),
-    [info.datasets, locale],
+    () => datasets.map((d) => ({ value: d.id, label: datasetLabel(d, datasets, true) })),
+    [datasets, locale],
   )
   return (
     <div className="titlebar work-toolbar">
@@ -109,10 +111,10 @@ export function WorkHeading({
             value={data?.id ?? ''}
             displayLabel={market}
             placeholder={tr('选择股票池')}
-            disabled={!info.datasets.length}
+            disabled={!datasets.length}
             options={markets}
             onValueChange={(id) => {
-              const next = info.datasets.find((d) => d.id === id)
+              const next = datasets.find((d) => d.id === id)
               if (next) selectMarket(next)
             }}
           />
@@ -238,7 +240,7 @@ export function StudioEditor({
         <div className="panel-head">
           <h2>
             <CodeXml />
-            {tr('因子编辑器')}
+            {config.mode === 'signals' ? tr('条件交易') : tr('因子编辑器')}
           </h2>
           <div className="row end editor-tools">
             <button type="button" className="plain small" onClick={() => open('templates')}>

@@ -14,6 +14,7 @@ import { StudyResult, BacktestResult, CompareResults } from './ChatResults.tsx'
 import type { BacktestTool, MiningIndex, SkillName, TaskReference } from './mining.ts'
 import {
   portfolioLabel,
+  strategyDatasets,
   api,
   cardName,
   dataIssue,
@@ -87,16 +88,19 @@ function StudyList({ job }: { job: Job | null }) {
 }
 
 function Strategy({ config, info }: { config: Config; info: Bootstrap }) {
-  const source = info.datasets.find((d) => d.id === config.dataset)
+  const sources = strategyDatasets(info, config.mode)
+  const source = sources.find((d) => d.id === config.dataset)
   return (
     <div className="plan-summary">
       <strong>{strategyName(config)}</strong>
       <p>
-        {source ? datasetLabel(source, info.datasets) : config.dataset} · {config.start} – {config.end}
+        {source ? datasetLabel(source, sources) : config.dataset} · {config.start} – {config.end}
       </p>
       <p className="fine">
         {portfolioLabel(config)} ·{' '}
-        {tr('每 {0} 天调仓，单边 {1} bp，信号滞后 {2} 天', config.rebalance, config.feeBps, config.lag)}
+        {config.mode === 'signals'
+          ? tr('每日检查 · 单边 {0} bp · 滞后 {1} 日', config.feeBps, config.lag)
+          : tr('每 {0} 天调仓，单边 {1} bp，信号滞后 {2} 天', config.rebalance, config.feeBps, config.lag)}
       </p>
       <pre>{config.code}</pre>
       {config.axes.map((a) => (

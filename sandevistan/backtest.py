@@ -314,13 +314,17 @@ def _equity(returns):
     return torch.cumprod(growth, dim=-1, dtype=torch.float64).nan_to_num_()
 
 
-def _metrics(returns, turnover, equity, annual_periods):
+def _metrics(returns, turnover, equity, annual_periods, *, moments=None):
     length = returns.shape[-1]
     final = equity[:, -1]
     annual_return = torch.where(
         final > 0, torch.expm1(final.log() * (annual_periods / length)), -1.0,
     )
-    volatility, mean = torch.std_mean(returns, dim=-1, correction=int(length > 1))
+    if moments is None:
+        volatility, mean = torch.std_mean(returns, dim=-1, correction=int(length > 1))
+        avg_turnover = turnover.mean(-1)
+    else:
+        volatility, mean, avg_turnover = moments
     expected_scale = math.sqrt(annual_periods)
     sharpe = torch.where(volatility > 0, (mean / volatility) * expected_scale, 0.0)
     peak = equity.cummax(dim=-1).values.clamp_min_(1.0)
@@ -329,7 +333,7 @@ def _metrics(returns, turnover, equity, annual_periods):
     return (
         annual_return.nan_to_num_(), (volatility * expected_scale).nan_to_num_(),
         sharpe.nan_to_num_(), max_drawdown.nan_to_num_(), calmar.nan_to_num_(),
-        turnover.mean(-1), (returns > 0).sum(-1).double() / length,
+        avg_turnover, (returns > 0).sum(-1).double() / length,
     )
 
 

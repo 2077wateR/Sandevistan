@@ -72,8 +72,8 @@ def validate(cfg, *, stream=False):
         r"daily|demo|csv-[a-f0-9]{20}", cfg["dataset"]
     ):
         raise ValueError("请先选择有效的数据集")
-    if cfg.get("mode") not in ("top_k", "long_short"):
-        raise ValueError("仅支持 Top K 多头或按比例多空")
+    if cfg.get("mode") not in ("top_k", "long_short", "signals"):
+        raise ValueError("请选择 Top K 多头、按比例多空或条件交易")
     if cfg["mode"] == "long_short" or "longPct" in cfg or "shortPct" in cfg:
         selection_percentages(cfg)
     for key, low, high, label in (
@@ -86,7 +86,7 @@ def validate(cfg, *, stream=False):
     if not number(cfg.get("feeBps"), 0, 500):
         raise ValueError("单边费率应为 0 到 500 个基点")
     _validate_ranges(cfg)
-    return Formula(cfg.get("code"), cfg.get("axes"), stream=stream)
+    return Formula(cfg.get("code"), cfg.get("axes"), stream=stream, signals=cfg["mode"] == "signals")
 
 
 def batches(formula, assigned=None):
@@ -157,27 +157,36 @@ def _windows(dates):
 def _rows(result, start, indices, formula, dates, *, binary=False):
     import torch
 
-    from sandevistan._grid_report import field_tensor
+    from sandevistan._grid_report import FULL_FIELDS, field_tensor
 
     portfolio = result.portfolio
     if portfolio is None or not portfolio.daily_returns.is_cuda:
         raise RuntimeError("没有收到 CUDA 组合结果")
+    if formula.signals:
+        # The execution kernel starts flat at the first trade date and only
+        # returns settled days. It has no cross-sectional score to correlate.
+        start = 0
     gains, draws = _curves(portfolio.equity_curve[:, start:])
     series = {
         "gain": gains,
         "draw": draws,
         "daily": portfolio.daily_returns[:, start:],
         "turnover": portfolio.daily_turnover[:, start:],
-        "ic": result.daily_ic[:, start:],
-        "rankIc": result.daily_rank_ic[:, start:],
     }
+    if formula.signals:
+        names = (*FULL_FIELDS["portfolio"], *result.trades)
+        values = [getattr(portfolio.summary["all"], key) for key in FULL_FIELDS["portfolio"]]
+        values.extend(result.trades.values())
+    else:
+        series.update(ic=result.daily_ic[:, start:], rankIc=result.daily_rank_ic[:, start:])
+        names = result.field_names
+        values = [field_tensor(result, key, "all").double() for key in names]
     # Match the engine's limited-liability equity convention even on total loss.
     daily_growth = (1 + series["daily"]).clamp_min(0)
     # Preserve each period's reduction order, but transfer a whole batch at once.
     windows = _windows(dates)
     changes = torch.stack([daily_growth[:, a:b].prod(-1) - 1 for a, b in windows.values()], dim=1)
-    names = result.field_names
-    metrics = torch.stack([field_tensor(result, key, "all").double() for key in names], dim=1).tolist()
+    metrics = torch.stack(values, dim=1).tolist()
     periods = changes.tolist()
     if binary:
         # One bounded transfer, keeping the curves numeric until compression.
@@ -191,6 +200,9 @@ def _rows(result, start, indices, formula, dates, *, binary=False):
             for key, values in host.items()
         }
         summary = {key: v if math.isfinite(v) else None for key, v in zip(names, metrics[j], strict=True)}
+        if formula.signals:
+            summary.update(dict.fromkeys((*FULL_FIELDS["ic"], *FULL_FIELDS["rank_ic"])))
+            curves.update(ic=[None] * len(dates), rankIc=[None] * len(dates))
         total = curves["gain"][-1]
         summary["total"] = float(total) if total is not None and math.isfinite(total) else None
         yield {
@@ -243,7 +255,7 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
             selection = {"long_pct": long_pct / 100, "short_pct": short_pct / 100}
         else:
             selection = {"top_k": cfg["topK"]}
-        portfolio = sdv.PortfolioConfig(
+        portfolio = None if formula.signals else sdv.PortfolioConfig(
             mode=cfg["mode"],
             annual_periods=252,
             fee_rate=cfg["feeBps"] / 10000,
@@ -373,8 +385,50 @@ def _benchmark(baseline):
     return {"gain": _list(gains), "draw": _list(draws), "daily": _list(baseline)}
 
 
+def _signal_inputs(cfg, formula, raw, mask, market):
+    from types import SimpleNamespace
+
+    import torch
+
+    def rules(ids):
+        return [(*formula.risk_values(i), cfg["feeBps"] / 10000) for i in ids]
+
+    terminal = torch.as_tensor(market["nextClose"][-1:], device=mask.device).contiguous()
+    return SimpleNamespace(close=raw["close"], terminal=terminal, tradable_mask=mask, lag=cfg["lag"], rules=rules)
+
+
+def _signal_batches(expr, vectors, indices, data, start, *, capture=False):
+    import torch
+
+    from sandevistan.runtime import (
+        _auto_grid_chunk,
+        _grid_chunk,
+        _grid_memory,
+        _grid_plan,
+        _parameter_vectors,
+    )
+    from sandevistan.signals import _run_signals
+
+    plan, config, prepared = _grid_plan(expr, None)
+    shape, device, _, _ = prepared
+    p, params, _ = _parameter_vectors(plan, vectors or {"combination": indices}, device, config)
+    capacity = p
+    if plan.param_slots and p > 1:
+        capacity = _auto_grid_chunk(
+            plan, config, shape, device, p, data.close, (), online=None,
+            memory=_grid_memory(device), portfolio_config=None, mask=None,
+        )
+    for first in range(0, p, capacity):
+        part = indices[first:first + capacity]
+        action = _grid_chunk(plan, config, prepared, params, first, first + len(part))
+        controls = torch.tensor(data.rules(part), dtype=torch.float64, device=device)
+        yield part, _run_signals(action, data.close, data.terminal, data.tradable_mask, controls, start,
+                                 data.lag, capture=capture)
+        del action
+
+
 def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, groups, sample, assigned_count,
-                     *, panels=None, emit=None, reuse_stats=None, binary_curves=False):
+                     *, panels=None, emit=None, reuse_stats=None, capture=None, binary_curves=False):
     """Keep GPU tensors scoped to one fresh portfolio, including its own warmup."""
     import torch
 
@@ -384,8 +438,11 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
 
     start = market["offset"]
     raw, fwd, mask, baseline = panels or _panels(torch, market, formula, device)
+    signals = _signal_inputs(cfg, formula, raw, mask, market) if formula.signals else None
     if getattr(worker, "daily", None) is not None:
         worker.daily.bind({**raw, "fwd": fwd, "mask": mask}, market["firstRow"])
+        if signals is not None:
+            worker.daily.bind_terminal(signals.terminal, market["firstRow"] + len(fwd))
     # Wrap raw leaves in lazy expressions even for formulas such as close / open.
     inputs = {field: sdv.Expr("input", attrs={"tensor": raw[field]}) for field in formula.fields}
 
@@ -417,7 +474,7 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
 
     scores = None
     metrics = ("ic", "rank_ic", cfg["mode"])
-    if emit is not None and worker is None:
+    if emit is not None and worker is None and signals is None:
         from .grid_scores import WindowScores
 
         scores = WindowScores(fwd, mask, start, portfolio, fixed_ranks)
@@ -425,9 +482,9 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
     def build(fixed, indices, vectors):
         args = fixed | {key: sdv.param(key) for key in vectors}
         expr = formula.build(inputs, args, call)
-        if cfg["lag"]:
+        if cfg["lag"] and not formula.signals:
             expr = sdv.delay(expr, cfg["lag"])
-        if sdv.infer_lookback(expr, vectors) > start:
+        if sdv.infer_lookback(expr, vectors) + (cfg["lag"] if formula.signals else 0) > start:
             raise ValueError("预热数据不足，请缩短窗口")
         return expr, indices, vectors
 
@@ -451,11 +508,18 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
         if worker:
             for part, result in remote_package.run_batches(
                 worker, tasks, fwd, mask, start, portfolio,
-                resident=resident, fixed_ranks=fixed_ranks,
+                resident=resident, fixed_ranks=fixed_ranks, signals=signals,
             ):
                 collect(result, part, "正在汇总远端组合表现")
                 del result
             sync = worker.transfer_stats()["syncSeconds"] - previous_sync
+        elif signals is not None:
+            (expr, indices, vectors), = tasks
+            for part, result in _signal_batches(expr, vectors, indices, signals, start, capture=capture is not None):
+                if capture is not None:
+                    capture(result, signals)
+                collect(result, part, "正在汇总条件交易")
+                del result
         elif combined is not None:
             collect(combined, [i for _, ids, _ in tasks for i in ids], "正在汇总组合表现")
             del combined

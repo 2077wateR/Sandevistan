@@ -6,12 +6,13 @@ from . import io
 from ._cuda_graph import clear as clear_cuda_graph_cache
 from ._remote_cuda import RemoteGPU
 from .backtest import BacktestMetrics, BacktestResult, PortfolioConfig, backtest
+from .signals import SignalResult, signal_backtest
 from .codegen import clear_cache, inspect_code, inspect_plan
 from .combine import combine_factors
 from .eval import GridSearchResult, SliceMetrics, cs_ic
 from .io import AlignedPanels, load_aligned_panels
 from .ir import (
-    Expr, Param, abs, atr, bbands, cs_demean, cs_neutralize, cs_rank, cs_scale, cs_winsorize, cs_zscore, cummax, decay_linear, delay, diff, drawdown, ema, eq,
+    Expr, Param, abs, atr, bbands, cross_down, cross_up, cs_demean, cs_neutralize, cs_rank, cs_scale, cs_winsorize, cs_zscore, cummax, decay_linear, delay, diff, drawdown, ema, eq,
     ewm_mean, ewm_std, ewm_var, exp, ffill, ge, gt, le, log, logical_and, logical_not, logical_or, lt,
     macd, maximum, minimum, ne, param, pct_change, power,
     rolling_corr, rolling_cov, rolling_max, rolling_mean, rolling_min, rolling_prod, rolling_std, rolling_sum, rsi, shift,
@@ -36,8 +37,9 @@ __all__ = [
     "ALPHA101", "AlignedPanels", "BacktestMetrics", "BacktestResult", "PortfolioConfig", "backtest", "io", "load_aligned_panels",
     "MarketData", "StrategyReport", "load", "quick_backtest",
     "ClusterGridResult", "RemoteGPU", "cluster_eval_factors", "cluster_grid_search",
+    "SignalResult", "signal_backtest",
     "CompileConfig", "EvalFactorsResult", "Expr", "GridSearchResult", "Param", "SliceMetrics", "TimeframeIndex", "abs", "align_to_base", "atr", "bbands", "build_timeframe_index", "clear_cache", "clear_cuda_graph_cache",
-    "combine_factors", "compute", "compute_grid", "compute_to_host", "cs_demean", "cs_ic", "cs_neutralize",
+    "combine_factors", "compute", "compute_grid", "compute_to_host", "cross_down", "cross_up", "cs_demean", "cs_ic", "cs_neutralize",
     "cs_rank", "cs_scale", "cs_winsorize", "cs_zscore", "cummax", "decay_linear", "delay", "diff", "drawdown", "ema",
     "eq", "eval_factors", "ewm_mean", "ewm_std", "ewm_var", "exp", "ffill", "ge", "gt",
     "grid_search", "infer_lookback", "inspect_code", "inspect_plan", "le", "log", "logical_and", "logical_not", "logical_or", "lt", "macd", "maximum", "minimum",

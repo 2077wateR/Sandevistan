@@ -19,7 +19,7 @@ from .engine import validate
 from .formula import FIELDS, FUNCTIONS, MAX_AXIS, STREAM_LIMIT
 from .jobs import encode, run_path
 from .records import file_lock
-from .templates import DEFAULT_SELECTION, TEMPLATES
+from .templates import ALL_TEMPLATES, DEFAULT_SELECTION, crossover_template
 
 LOCAL = Path(__file__).parent / ".local"
 MODEL = LOCAL / "bge-small-zh-v1.5"
@@ -198,6 +198,15 @@ def _performance(action, text, run, row):
             f"{label} {period}共 {len(run['dates'])} 个结算日。\n"
         )
     m = row["metrics"]
+    if run["config"].get("mode") == "signals" and (
+        action == "ic" or re.search("交易|平仓|胜率|盈亏比|成交", text) and action != "best"
+    ):
+        return {
+            "text": prefix + f"已平仓 {int(m['trade_count'])} 笔，交易胜率 {_pct(m['trade_win_rate'])}，"
+            f"盈亏比 {_num(m['payoff_ratio'], 2)}，期末持仓 {int(m['open_positions'])} 个。"
+            "条件交易按每只标的的买卖信号回测，不计算截面 IC。",
+            "target": "trades",
+        }
     if action == "ic":
         return {
             "text": prefix + f"平均 IC 为 {_num(m['ic_mean'])}，Rank IC 为 {_num(m['rank_ic_mean'])}，"
@@ -207,7 +216,9 @@ def _performance(action, text, run, row):
         }
     if action == "best":
         field, label = ("sharpe", "夏普比率")
-        if "回撤" in text:
+        if run["config"].get("mode") == "signals" and "胜率" in text:
+            field, label = ("trade_win_rate", "交易胜率")
+        elif "回撤" in text:
             field, label = "max_drawdown", "最大回撤"
         elif "收益" in text:
             field, label = "total", "累计收益"
@@ -300,8 +311,8 @@ def _edits(text, axes):
     return changes
 
 
-def _template_proposal(text, index):
-    template = TEMPLATES[index]
+def _template_proposal(text, index, mode=None):
+    template = ALL_TEMPLATES[index]
     patch = {k: template[k] for k in ("name", "code", "axes")}
     label = {2: "低波动", 4: "(?:RSI|相对强弱)", 5: "(?:价格)?动量"}.get(index)
     if label:
@@ -311,6 +322,10 @@ def _template_proposal(text, index):
                 dict(axis, values=[int(period[1])]) if i == 0 else axis
                 for i, axis in enumerate(patch["axes"])
             ]
+    if template.get("mode") == "signals":
+        patch.update(mode="signals", rebalance=1)
+    elif mode == "signals":
+        patch.update(mode="long_short")
     patch.update(_edits(text, patch["axes"]))
     return {"text": template["description"] + " 可在副本中试用，保留原策略。", "patch": patch, "new": True}
 
@@ -328,7 +343,7 @@ def _grid(cfg):
                 value = (keys[0] + keys[1]) / 2
         else:
             value = keys[0] * 1.5 or 1
-        value = round(value) if name in formula.static else round(value, 6)
+        value = round(value) if name in formula.period_params else round(value, 6)
         if value not in keys:
             keys = sorted([*keys, value])
         axes.append({"name": name, "values": keys})
@@ -347,6 +362,12 @@ def _grid(cfg):
 
 def local_reply(text, cfg, run, row):
     edits = _edits(text, cfg.get("axes", []))
+    cross = crossover_template(text)
+    if (cross is not None and re.search("写|生成|创建|设计|新建|做一个|来一个|create|write", text, re.IGNORECASE)
+            and not re.search("解释|检查|分析", text)):
+        return _template_proposal(text, cross, cfg.get("mode"))
+    if row and run["config"].get("mode") == "signals" and re.search("交易胜率|盈亏比|平仓笔数|成交明细", text):
+        return _performance("best" if re.search("最高|最好", text) else "analysis", text, run, row)
     if (
         not edits
         and not re.search(
@@ -382,11 +403,11 @@ def local_reply(text, cfg, run, row):
                 action = f"template{key}"
                 break
         if action.startswith("template"):
-            return _template_proposal(text, int(action[8:]))
+            return _template_proposal(text, int(action[8:]), cfg.get("mode"))
     if edits and action not in ("devices", "history", "heat", "export"):
         return {"text": "已按你的要求整理配置。应用后请重新运行，旧报告将继续保留。", "patch": edits}
     if action.startswith("template"):
-        return _template_proposal(text, int(action[8:]))
+        return _template_proposal(text, int(action[8:]), cfg.get("mode"))
     if action in ("heat", "export") and row is None:
         return {"text": "请先运行一次回测，或从记录中打开一份报告。", "target": "history"}
     if action == "heat":
@@ -552,7 +573,9 @@ def model_reply(body, cfg, run, row):
     prompt = (
         f"你是量化研究操作助手，以{language}回答。指标是所选历史组合的结果，可能与当前策略不同。不要承诺收益。"
         '只回复 JSON {"text":"回复","patch":{}}，不修改时省略 patch。仅可建议修改策略字段。'
-        "code 使用受限 Python 表达式，最后赋给 score，只允许算术、比较、赋值和白名单函数。"
+        "code 使用受限 Python 表达式，只允许算术、比较、赋值、&、|、~ 和白名单函数。选股策略最后赋给 score。"
+        "金叉死叉使用 mode=signals，分别赋给 buy 和 sell，可用 cross_up 和 cross_down。"
+        "可选 stop_loss、take_profit 为小数，max_hold_days 为交易日，零表示禁用。"
         f"字段 {FIELDS}。函数签名 x=序列，p=整数周期，v=数值或序列。可用函数 {FUNCTIONS}。"
         "网格变量在代码中直接使用，axes 为 [{name, values:[数字]}]，不得执行代码或连接设备。"
     )

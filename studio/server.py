@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import ai_settings, assistant, devices, market, stocks, stream_store
+from . import ai_settings, assistant, devices, market, stocks, stream_store, trades
 from .engine import validate
 from .formula import FIELDS, FUNCTIONS, MAX_AXIS, MAX_GRID, STREAM_LIMIT
 from .jobs import Scheduler, encode, history, remove_runs, run_path
@@ -19,7 +19,7 @@ from .market_tasks import MarketTasks
 from .plugins.rdagent import research, runtime
 from .plugins.rdagent import service as mining
 from .records import file_lock
-from .templates import TEMPLATES, default_config
+from .templates import ALL_TEMPLATES, TEMPLATES, default_config
 
 WEB = Path(__file__).parent / "dist"
 # The Windows registry can map .js to text/plain. Module scripts and
@@ -79,7 +79,7 @@ def bootstrap():
     return {
         "datasets": datasets,
         "draftDatasets": [d for d in all_datasets if d.get("draft")],
-        "templates": TEMPLATES,
+        "templates": ALL_TEMPLATES,
         "fields": FIELDS,
         "functions": FUNCTIONS,
         "limit": MAX_GRID,
@@ -149,6 +149,8 @@ def post(path, obj):
         return mining.submit(SCHEDULER, obj)
     if path == "/api/mining/remove":
         return mining.remove(SCHEDULER, obj.get("id"))
+    if path == "/api/runs/trades":
+        return trades.page(SCHEDULER, obj)
     if path in ("/api/runs/page", "/api/runs/row", "/api/runs/selection"):
         with stream_store.reader(run_path(obj["id"]).with_suffix(".sqlite")) as db:
             if path == "/api/runs/row":
@@ -161,7 +163,7 @@ def post(path, obj):
             raise ValueError("请求格式无效")
         ids = [obj["id"]] if "id" in obj else obj["ids"]
         with SCHEDULER.lock:
-            if SCHEDULER.active and SCHEDULER.active in ids:
+            if (SCHEDULER.active and SCHEDULER.active in ids) or (SCHEDULER.replaying and SCHEDULER.replaying in ids):
                 raise ValueError("任务进行中，请先暂停或取消")
             remove_runs(ids)
         return catalog()
@@ -198,9 +200,12 @@ class Handler(BaseHTTPRequestHandler):
     def export(self, path):
         q = parse_qs(urlsplit(self.path).query)
         with stream_store.reader(path) as db:
-            rows = stream_store.export_rows(
-                db, int(q.get("window", ["0"])[0]), q.get("view", ["grid"])[0], q.get("lang", ["zh-CN"])[0]
-            )
+            window = int(q.get("window", ["0"])[0])
+            view = q.get("view", ["grid"])[0]
+            if view == "trades":
+                rows = trades.export_rows(db, window, int(q["index"][0]))
+            else:
+                rows = stream_store.export_rows(db, window, view, q.get("lang", ["zh-CN"])[0])
             output = io.StringIO()
             writer = csv.writer(output, quoting=csv.QUOTE_ALL)
             writer.writerow(next(rows))

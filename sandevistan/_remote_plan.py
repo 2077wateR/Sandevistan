@@ -157,6 +157,25 @@ def _portfolio(program, factor, returns, mask, shape, start, config):
     return {"gross": gross, "turnover": traded}
 
 
+def _signals(program, factor, batched, data, start, shape, bindings):
+    """Keep position paths on the worker. Only daily totals and trade statistics travel back."""
+    from .signals import _BLOCK, _STATS, _execute_signals, _signal_totals
+
+    t, n = shape
+    tiles = triton.cdiv(n, _BLOCK)
+    size = 2 * (t - start) + _STATS
+    partials = program.array(size * tiles, np.float64)
+    totals = program.array(size, np.float64)
+    rules = bindings["rules"] = program.array(4, np.float64)
+    mask = program.panel(data.tradable_mask)
+    program.add(_execute_signals, (tiles, _batch), factor, program.panel(data.close),
+                program.panel(data.terminal), mask, rules, partials, mask, t, n, start,
+                data.lag, tiles, t * n if batched else 0, BLOCK=_BLOCK, CAPTURE=False)
+    program.add(_signal_totals, (_rows(size), 1), partials, totals, tiles,
+                WIDTH=triton.next_power_of_2(tiles), warps=1)
+    return {"totals": totals}
+
+
 def build_program(worker, plan, prepared, split, config, data, metrics, start, portfolio, online, aligned,
                   *, daily=False, score_suffix=False):
     program = Program(worker)
@@ -172,7 +191,7 @@ def build_program(worker, plan, prepared, split, config, data, metrics, start, p
 
     stages, panels = split
     env = {gid: program.panel(tensor) for gid, tensor in panels.items()}
-    returns = program.panel(data.fwd_ret)
+    returns = None if metrics == ("signals",) else program.panel(data.fwd_ret)
     bindings = {}
     for slot in plan.param_slots:
         dtype = np.float64 if slot.force_fp64 or config.compute_dtype == "float64" else np.float32
@@ -199,6 +218,10 @@ def build_program(worker, plan, prepared, split, config, data, metrics, start, p
             program.mark_fixed(first, inputs, outputs, rank=getattr(stage, "op", None) == "cs_rank")
             env.update(zip(stage.output_gids, outputs, strict=True))
         factor = env[plan.root_gids[0]]
+        if metrics == ("signals",):
+            results = _signals(program, factor, plan.root_gids[0] in plan.batched_gids,
+                               data, start, shape, bindings)
+            return program, bindings, results
         if "ic" in metrics:
             results["ic"] = program.array(days)
             program.add(evaluation._pearson_kernel, (days, _batch), scored(factor), scored(returns), results["ic"],

@@ -101,18 +101,21 @@ class DailyReader:
                       "remoteFactors": 0, "localFactors": 0}
 
     def bind(self, panels, left):
-        self.inputs = {id(t): (name, t) for name, t in panels.items()}
+        self.inputs = {id(t): (name, t, left) for name, t in panels.items()}
         self.left = left
+
+    def bind_terminal(self, terminal, row):
+        self.inputs[id(terminal)] = ("close", terminal, row)
 
     def load(self, buffer, tensor):
         pair = self.inputs.get(id(tensor))
         if pair is None or pair[1] is not tensor:
             return False
-        name = pair[0]
+        name, _, left = pair
         step = tensor.shape[1] * tensor.element_size()
         height = block_rows(step)
         chunks = self.blocks[name]
-        ranges = [(self.left, len(tensor))]
+        ranges = [(left, len(tensor))]
         # Derived trailing returns always start with NaN in a fresh window.
         if name == "returns" and self.derived_returns and self.left:
             ranges = [(0, 1), (self.left + 1, len(tensor) - 1)]

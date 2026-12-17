@@ -59,7 +59,7 @@ def plan_ranges(cfg, formula, dates):
     return plans
 
 
-def calendar_dates(key):
+def calendar_dates(key, *, signals=False):
     """Read the trading calendar without loading any price panels."""
     if key == "daily":
         return daily_data()[0]
@@ -67,12 +67,12 @@ def calendar_dates(key):
         return DEMO_DATES
     base = csv_path(key)
     with file_lock, np.load(base.with_suffix(".npz"), allow_pickle=False) as data:
-        saved_dataset(base)
+        saved_dataset(base, signals=signals)
         return data["dates"]
 
 
 def calendar_days(cfg, formula):
-    dates = calendar_dates(cfg["dataset"])
+    dates = calendar_dates(cfg["dataset"], signals=formula.signals)
     return [last - start for _, start, last in plan_ranges(cfg, formula, dates)]
 
 
@@ -372,9 +372,13 @@ def store_csv(meta, dates, panels, items, *, guard=None):
     return meta
 
 
-def saved_dataset(base):
+def single_instrument(meta):
+    return meta.get("count") == 1 and meta.get("days", 0) >= 3 and "close" in meta.get("fields", ())
+
+
+def saved_dataset(base, *, signals=False):
     meta = json.loads(base.with_suffix(".json").read_bytes())
-    if meta.get("draft"):
+    if meta.get("draft") and not (signals and single_instrument(meta)):
         raise ValueError("回测至少需要两个标的和三个交易日")
     return meta
 
@@ -400,11 +404,19 @@ def remove_dataset(key):
 def load_market(cfg, formula, device):
     """Open one data source, then yield independent panels in request order."""
     key = cfg["dataset"]
+    codes = None
     needed = {"close", *formula.fields}
     if key == "daily":
         if "vwap" in needed:
             needed.add("amount")
         dates, meta = daily_data()
+        if formula.signals:
+            path = DAILY / "codes.npy"
+            if path.is_file():
+                names = np.load(path, allow_pickle=False)
+                if names.ndim != 1 or names.dtype.kind not in "USiu":
+                    raise ValueError("标的清单与行情代码不匹配")
+                codes = [s.strip() for s in names.astype(str).tolist()]
         needed.update({"tradable_mask", "volume"})
         source = {
             k: np.load(DAILY / f"{k}.npy", mmap_mode="r", allow_pickle=False)
@@ -417,7 +429,13 @@ def load_market(cfg, formula, device):
     else:
         base = csv_path(key)
         with file_lock, np.load(base.with_suffix(".npz"), allow_pickle=False) as data:
-            meta = saved_dataset(base)
+            meta = saved_dataset(base, signals=formula.signals)
+            if formula.signals:
+                from .stocks import _index
+
+                archive = base.with_suffix(".bars")
+                stat = archive.stat()
+                codes = [row["code"] for row in _index(archive, (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))]
             dates = data["dates"]
             # NPZ members are compressed independently. Do not inflate unused
             # OHLC columns just to discard them when slicing the window.
@@ -430,6 +448,12 @@ def load_market(cfg, formula, device):
     if cfg["mode"] == "top_k" and cfg["topK"] > meta["count"]:
         raise ValueError(f"持仓数超过数据集的 {meta['count']} 个标的")
     close = source["close"]
+    if formula.signals:
+        if codes is None:
+            prefix = "DEMO" if key == "demo" else "COL"
+            codes = [f"{prefix}-{i + 1:04}" for i in range(meta["count"])]
+        if len(codes) != meta["count"] or len(set(codes)) != len(codes) or not all(codes):
+            raise ValueError("标的清单与行情代码不匹配")
     if any(arr.shape != close.shape for arr in source.values()):
         raise ValueError("行情字段形状不一致")
     # Only input I/O and calendar alignment live here. Returns, tradability,
@@ -452,6 +476,7 @@ def load_market(cfg, formula, device):
             "firstRow": left,
             "offset": start - left,
             "dataset": meta,
+            **({"codes": codes} if codes is not None else {}),
             "dates": dates[start + 1 : last + 1].astype(str).tolist(),
             "baseDate": str(dates[start]),
         }

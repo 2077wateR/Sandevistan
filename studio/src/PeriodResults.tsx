@@ -5,7 +5,9 @@ import {
   dateWindows,
   idLabel,
   metric,
-  metricLabels,
+  reportFields,
+  reportLabel,
+  signalGrid,
   paramsText,
   rangeLabel,
   rangeText,
@@ -29,7 +31,15 @@ import { Sparkline } from './Chart.tsx'
 import { JumpToRow } from './StreamControls.tsx'
 import { preview, useStreamQuery } from './useStream.ts'
 
-const fields: Field[] = ['total', 'annual_return', 'sharpe', 'max_drawdown', 'win_rate', 'ic_mean', 'icir']
+const factorGrid: Field[] = [
+  'total',
+  'annual_return',
+  'sharpe',
+  'max_drawdown',
+  'win_rate',
+  'ic_mean',
+  'icir',
+]
 const pageSize = 10
 
 function PeriodDates({ start, end }: DateWindow) {
@@ -49,6 +59,8 @@ type Props = {
 }
 
 export function PeriodResults({ report, rowId, index, change, select }: Props) {
+  const mode = report.config.mode
+  const fields = mode === 'signals' ? signalGrid : factorGrid
   const [view, setView] = useState<'one' | 'all'>('one')
   const [field, setField] = useState<Field>('total')
   const [page, setPage] = useState(0)
@@ -85,7 +97,7 @@ export function PeriodResults({ report, rowId, index, change, select }: Props) {
     ? [...new Map(data?.flat().map((r) => [r.id, r])).values()].sort((a, b) => a.id - b.id)
     : report.rows.slice(page * pageSize, (page + 1) * pageSize)
   const caption = all
-    ? tr('各组合分时段的{0}', metricLabels[field])
+    ? tr('各组合分时段的{0}', reportLabel(field, mode))
     : tr('组合 #{0} 各时段表现', idLabel(rowId))
   return (
     <>
@@ -108,7 +120,7 @@ export function PeriodResults({ report, rowId, index, change, select }: Props) {
             label={tr('对比指标')}
             value={field}
             onValueChange={(v) => setField(v as Field)}
-            options={Object.entries(metricLabels).map(([value, label]) => ({ value, label }))}
+            options={reportFields(mode).map((value) => ({ value, label: reportLabel(value, mode) }))}
           />
         ) : report.paged ? (
           <JumpToRow index={rowId} count={count} select={select} />
@@ -176,7 +188,7 @@ export function PeriodResults({ report, rowId, index, change, select }: Props) {
                   <TableHead scope="col">{tr('设置区间')}</TableHead>
                   {fields.map((k) => (
                     <TableHead scope="col" key={k}>
-                      {metricLabels[k]}
+                      {reportLabel(k, mode)}
                     </TableHead>
                   ))}
                   <TableHead scope="col">{tr('结算日数')}</TableHead>
@@ -219,7 +231,7 @@ export function PeriodResults({ report, rowId, index, change, select }: Props) {
                               '组合 #{0}，{1}，{2} {3}',
                               idLabel(r.id),
                               rangeLabel(i),
-                              metricLabels[field],
+                              reportLabel(field, mode),
                               value,
                             )}
                             onClick={() => change(i)}

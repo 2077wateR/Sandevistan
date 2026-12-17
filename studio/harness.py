@@ -12,6 +12,7 @@ from . import agent_skills, jobs, market, stream_store
 from .engine import validate
 from .plugins.rdagent import research, service
 from .records import file_lock
+from .templates import CROSS_TEMPLATES
 
 READ_TOOLS = {
     "list_datasets": "以下是工作台中的行情数据。",
@@ -58,7 +59,7 @@ BACKTEST = re.compile(
     re.IGNORECASE,
 )
 GRID = re.compile(
-    r"网格搜索|参数搜索|(?:寻找|找到|搜索|优化|跑).{0,8}(?:最佳|最优)?参数(?:组合)?(?!网格)|grid search|parameter sweep",
+    r"网格搜索|网格回测|参数搜索|(?:寻找|找到|搜索|优化|跑).{0,8}(?:最佳|最优)?参数(?:组合)?(?!网格)|grid search|parameter sweep",
     re.IGNORECASE,
 )
 FOLLOW = re.compile(
@@ -70,7 +71,8 @@ ANALYZE = re.compile(
 )
 GENERATE = re.compile(r"生成|设计|写一|编写|创建|提出|构建|generate|create|design|write", re.IGNORECASE)
 TEMPLATES = (
-    ("双均线|均线交叉|moving average crossover", 1),
+    *CROSS_TEMPLATES,
+    ("双均线", 1),
     ("macd", 3),
     ("rsi|相对强弱", 4),
     ("低波动", 2),
@@ -116,6 +118,8 @@ EDIT_KEYS = CONFIG_KEYS - {"dataset", "extraRanges"}
 def _source(text, cfg, changes):
     """Resolve a local dataset by name. Never send the catalog to a provider."""
     datasets = market.datasets()
+    if cfg.get("mode") == "signals":
+        datasets += [d for d in market.datasets(include_drafts=True) if d.get("draft") and market.single_instrument(d)]
     compact = re.sub(r"\s+", "", text.casefold())
     matches = [s for s in datasets if re.sub(r"\s+", "", s["name"].casefold()) in compact]
     if not matches:
@@ -525,6 +529,8 @@ def route(body, cfg, *, suggested=None, patch=None, earlier=None, goal=None, obj
     source = _source(text, cfg, changes)
     count = _count(text, N + r"\s*(?:张\s*(?:显卡|卡|gpu)|卡|gpus?)", 0)
     if optimize and not grid:
+        if cfg.get("mode") == "signals":
+            return {"text": "条件交易可用参数网格比较买卖规则和风控参数。因子挖掘需要输出 score 的选股策略。", "target": "grid"}
         baseline = bool(
             use_ref
             or body.get("proposal")
@@ -558,8 +564,10 @@ def route(body, cfg, *, suggested=None, patch=None, earlier=None, goal=None, obj
         code = re.sub(r"(?:[，。 ]*(?:并)?(?:帮我)?(?:回测|跑一下)(?:一下)?)?[。！! ]*$", "", supplied[1])
         axes = [a for a in cfg["axes"] if re.search(r"\b" + re.escape(a["name"]) + r"\b", code)]
         cfg.update(name="Studio · " + code[:48], code=code, axes=axes)
+        if cfg["mode"] == "signals":
+            cfg["mode"] = "long_short"
     elif patch:
-        cfg.update({k: v for k, v in patch.items() if k in ("name", "code", "axes")})
+        cfg.update({k: v for k, v in patch.items() if k in ("name", "code", "axes", "mode")})
     elif (
         not use_ref
         and not (body.get("proposal") and follow)
@@ -567,7 +575,7 @@ def route(body, cfg, *, suggested=None, patch=None, earlier=None, goal=None, obj
     ):
         index = next((i for pattern, i in TEMPLATES if re.search(pattern, text, re.IGNORECASE)), None)
         if index is not None:
-            cfg.update(assistant._template_proposal(text, index)["patch"])
+            cfg.update(assistant._template_proposal(text, index, cfg["mode"])["patch"])
         elif GENERATE.search(text):
             if body.get("useModel") is True and not suggested:
                 return None
@@ -577,6 +585,8 @@ def route(body, cfg, *, suggested=None, patch=None, earlier=None, goal=None, obj
         if "patch" not in result:
             return result
         cfg.update(result["patch"])
+    if cfg["mode"] == "signals":
+        cfg["rebalance"] = 1
     formula = validate(cfg, stream=True)
     if not source["start"] <= cfg["start"] < cfg["end"] <= source["end"]:
         raise ValueError("请选择数据集内有效的研究区间")

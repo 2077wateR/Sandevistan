@@ -13,6 +13,7 @@ import {
   keyOf,
   physicalKey,
   platformName,
+  strategyDatasets,
   type Bootstrap,
 } from './model.ts'
 import type { ToolControls } from './ChatTools.tsx'
@@ -66,7 +67,8 @@ export function usePlanDevices(
   const gpu = card
     ? cards.find((g) => cardKey(g) === card)
     : (cards.find((g) => preferred && cardKey(g) === cardKey(preferred)) ?? cards[0])
-  const source = info.datasets.find((d) => d.id === settings.dataset)
+  const sources = strategyDatasets(info, settings.mode)
+  const source = sources.find((d) => d.id === settings.dataset)
   const options = distinctCards(
     choices.filter(
       (c) =>
@@ -236,11 +238,8 @@ export function usePlanDevices(
                   onCheckedChange={(v) => setConsent(v === true ? scope : '')}
                   label={
                     research
-                      ? tr(
-                          '允许向所选节点发送「{0}」的行情数值和计算任务',
-                          datasetLabel(source, info.datasets),
-                        )
-                      : tr('允许在所选节点运行「{0}」的回测', datasetLabel(source, info.datasets))
+                      ? tr('允许向所选节点发送「{0}」的行情数值和计算任务', datasetLabel(source, sources))
+                      : tr('允许在所选节点运行「{0}」的回测', datasetLabel(source, sources))
                   }
                   description={
                     research

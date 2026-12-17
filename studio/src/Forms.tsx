@@ -28,6 +28,8 @@ import {
   type Template,
   countGrid,
   datasetSelection,
+  usableDataset,
+  singleInstrument,
   defaultTailPct,
   selectionIssue,
   parseValues,
@@ -293,7 +295,7 @@ export function Settings({
 }) {
   const [state, setState] = useState(config),
     [error, setError] = useState('')
-  const datasets = library.filter((d) => !d.draft)
+  const datasets = library.filter((d) => usableDataset(d, state.mode))
   const [deleting, setDeleting] = useState<Dataset | null>(null)
   const sourceRow = useRef<HTMLDivElement>(null)
   const errorBox = useRef<HTMLParagraphElement>(null)
@@ -321,7 +323,7 @@ export function Settings({
       const problem = selectionIssue(state)
       if (problem) return warn(problem)
     }
-    apply(state)
+    apply(state.mode === 'signals' ? { ...state, rebalance: 1 } : state)
   }
   const numberField = (
     k: 'topK' | 'rebalance' | 'feeBps' | 'longPct' | 'shortPct',
@@ -383,8 +385,10 @@ export function Settings({
                     <MarketImport
                       imported={(d) => {
                         changeDatasets([...library.filter((a) => a.id !== d.id), d])
-                        if (d.draft) warn(tr('已加入个股库。回测至少需要两个标的和三个交易日。'))
-                        else choose(d)
+                        if (usableDataset(d, state.mode)) choose(d)
+                        else if (singleInstrument(d))
+                          warn(tr('已加入个股库。单标的数据可在条件交易模式下使用。'))
+                        else warn(tr('已加入个股库。回测至少需要两个标的和三个交易日。'))
                       }}
                     />
                     {source && canDeleteDataset(source) && (
@@ -406,7 +410,7 @@ export function Settings({
                   close={() => setDeleting(null)}
                   removed={(ds) => {
                     changeDatasets(ds)
-                    const original = ds.find((d) => d.id === config.dataset && !d.draft)
+                    const original = ds.find((d) => d.id === config.dataset && usableDataset(d, state.mode))
                     if (original) choose(original)
                     else setError(tr('请选择可用的行情数据集'))
                     requestAnimationFrame(() =>
@@ -441,15 +445,20 @@ export function Settings({
                   options={[
                     { value: 'long_short', label: tr('按比例多空') },
                     { value: 'top_k', label: tr('Top K 多头') },
+                    { value: 'signals', label: tr('条件交易') },
                   ]}
                   onValueChange={(value) => {
                     const mode = value as Config['mode']
-                    if (mode === 'top_k' && selectionIssue(state)) {
+                    if (mode !== 'long_short' && selectionIssue(state)) {
                       update({ mode, longPct: config.longPct, shortPct: config.shortPct })
                     } else update({ mode })
                   }}
                 />
-                {state.mode === 'top_k' ? (
+                {state.mode === 'signals' ? (
+                  <p className="subtle signal-settings">
+                    {tr('每只标的分配等额初始资金，每日检查 buy 和 sell。空仓保留现金，持仓时不加仓。')}
+                  </p>
+                ) : state.mode === 'top_k' ? (
                   numberField('topK', tr('持仓数量'), 1, source?.count ?? 10000)
                 ) : (
                   <>
@@ -466,7 +475,7 @@ export function Settings({
                 )}
               </div>
               <div className="fields">
-                {numberField('rebalance', tr('调仓周期（交易日）'), 1, 252)}
+                {state.mode !== 'signals' && numberField('rebalance', tr('调仓周期（交易日）'), 1, 252)}
                 {numberField('feeBps', tr('单边费率（bp）'), 0, 500, 0.01)}
                 <SelectField
                   label={tr('信号成交时间')}
@@ -482,6 +491,11 @@ export function Settings({
                   <Input value={tr('可交易标的等权')} readOnly />
                 </label>
               </div>
+              {state.mode === 'signals' && (
+                <p className="subtle">
+                  {tr('切换模式会保留当前代码。可从策略模板新建金叉死叉策略，或在编辑器中写入 buy 和 sell。')}
+                </p>
+              )}
               {!state.lag && (
                 <Alert
                   className="arc-ui studio-control studio-alert"
@@ -586,7 +600,10 @@ export function Templates({ info, create }: { info: Bootstrap; create: (t: Templ
           <button key={t.name} type="button" onClick={() => create(t)}>
             <Layers3 size={19} />
             <div>
-              <b>{tr('{0} · {1} 组', strategyName(t), countGrid(t.axes))}</b>
+              <b>
+                {tr('{0} · {1} 组', strategyName(t), countGrid(t.axes))}
+                {t.mode === 'signals' && ' · ' + tr('条件交易')}
+              </b>
               <span>{description(t.description)}</span>
             </div>
             <ChevronRight size={17} />
