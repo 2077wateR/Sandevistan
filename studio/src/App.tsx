@@ -1,4 +1,4 @@
-import { strategyName, datasetName, templateName } from './display.ts'
+import { strategyName, datasetLabel, datasetName, templateName } from './display.ts'
 import { serviceText } from './serviceText.ts'
 import { tr, getLocale, languages, setLanguage, subscribeLanguage, type Locale } from './i18n.ts'
 import Toast from './prism/shared/arc/free/toast/toast'
@@ -401,11 +401,22 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
   const tasks = countGrid(cfg.axes) * dateWindows(cfg).length
   const participating = selected.slice(0, tasks)
   const hasRemote = participating.some((c) => c.node)
-  const syncView =
-    modal === 'run' && cfg.dataset === 'daily' && participating.some((c) => c.node && c.gpu.usePackage)
-  const sync = useMarketSync(syncView ? 'run' : page === 'devices' ? 'devices' : null, info.nodes)
-  const runOptions = syncView ? { ...transferOptions, replicas: sync.replicas } : transferOptions
   const usePackage = participating.some((c) => c.node && c.gpu.usePackage)
+  const syncView = modal === 'run' && usePackage
+  const sync = useMarketSync(
+    syncView ? 'run' : page === 'devices' ? 'devices' : null,
+    info,
+    cfg.dataset,
+    participating,
+  )
+  const runOptions = syncView
+    ? {
+        ...transferOptions,
+        replicas: sync.loading ? undefined : sync.replicas,
+        requiresReplica: sync.requiresReplica,
+      }
+    : transferOptions
+  const waitingForCopy = syncView && (sync.loading || !!sync.replicaIssue)
   const localData = participating.some((c) => !c.node || c.gpu.usePackage)
   const staleCards = pool !== null && pool.length !== selected.length
   const chooseSingle = (c: Choice) => {
@@ -563,7 +574,15 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
   const inputIssue =
     usePackage && hardware && !hardware.cards.some((g) => g.available)
       ? tr('自动准备需要本机 CUDA 显卡处理行情，请改用远端已有项目。')
-      : dataIssue(cfg, source, checked, hasRemote, usePackage, localData || !hasRemote)
+      : dataIssue(
+          cfg,
+          source,
+          checked,
+          hasRemote,
+          usePackage,
+          localData || !hasRemote,
+          participating.every((c) => !c.node || c.gpu.usePackage),
+        )
   const disabled = starting
     ? tr('正在提交任务')
     : !hardware
@@ -586,7 +605,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     setStorage('sdv-job', null)
   }, [pending, initial])
   async function submit(confirmed = false, resume?: string) {
-    if (job || starting) return
+    if (job || starting || (confirmed && waitingForCopy)) return
     if (!participating.length || disabled) {
       toast(disabled || tr('请选择可用显卡'), true)
       return
@@ -1223,12 +1242,17 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
               cards={participating}
               policy={policy}
               tasks={tasks}
-              source={source && datasetName(source)}
+              source={source && datasetLabel(source, info.datasets)}
               options={runOptions}
               change={setTransferOptions}
             />
             {syncView && sync.loading && <p role="status">{tr('正在读取同步记录…')}</p>}
             {syncView && sync.error && <p role="alert">{sync.error}</p>}
+            {sync.replicaIssue && !sync.error && (
+              <p className="error-text" role="alert">
+                {sync.replicaIssue}
+              </p>
+            )}
             {selected.length > participating.length && (
               <p>
                 {tr(
@@ -1243,7 +1267,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
           <Actions close={close}>
             <button
               type="button"
-              disabled={!!disabled || !!job || (syncView && sync.loading)}
+              disabled={!!disabled || !!job || waitingForCopy}
               className="button primary"
               onClick={() => submit(true, resumeId)}
             >

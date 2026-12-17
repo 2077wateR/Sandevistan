@@ -1,5 +1,43 @@
 // Daily replica controls and controller errors share the same four locales.
 export const syncMessages = {
+  选择同步行情: ['Dataset to sync', '동기화할 시세', '同期する相場データ'],
+  需先同步: ['Sync first', '먼저 동기화 필요', '要事前同期'],
+  '远端行情副本最多支持 8192 个标的，请选择更小的股票池。': [
+    'Remote copies support up to 8,192 symbols. Select a smaller universe.',
+    '원격 사본은 최대 8,192개 종목을 지원합니다. 더 작은 종목군을 선택하세요.',
+    'リモートのコピーは最大 8,192 銘柄までです。より小さな銘柄群を選択してください。',
+  ],
+  查看进行中的任务: ['View active task', '진행 중인 작업 보기', '実行中のタスクを表示'],
+  '另一份行情正在处理，完成后可操作当前行情。': [
+    'Another dataset is being processed. You can manage this one when the task finishes.',
+    '다른 시세를 처리 중입니다. 작업이 끝나면 이 시세를 관리할 수 있습니다.',
+    '別のデータセットを処理中です。完了後にこのデータセットを操作できます。',
+  ],
+  '请先在计算资源的「行情预同步」中将「{0}」同步到 {1}。': [
+    'In Compute resources, use Market data sync to sync “{0}” to {1} first.',
+    '컴퓨팅 리소스의 시세 사전 동기화에서 먼저 “{0}”을(를) {1}에 동기화하세요.',
+    '先に計算リソースの「相場データの事前同期」で「{0}」を {1} に同期してください。',
+  ],
+  'CSV 和下载的行情仅支持本机显卡或已同步的自动准备节点。': [
+    'CSV and downloaded data require a local GPU or a synced auto-setup node.',
+    'CSV와 다운로드한 시세는 로컬 GPU 또는 동기화된 자동 준비 노드에서만 사용할 수 있습니다.',
+    'CSV とダウンロードした相場データは、ローカル GPU または同期済みの自動準備ノードで使用できます。',
+  ],
+  '导入的 CSV 或下载的行情需先同步到所选节点，或选择本机 GPU': [
+    'Sync imported CSV or downloaded data to the selected node first, or choose a local GPU.',
+    '가져온 CSV 또는 다운로드한 시세를 선택한 노드에 먼저 동기화하거나 로컬 GPU를 선택하세요.',
+    '取り込んだ CSV またはダウンロードした相場データを先に対象ノードに同期するか、ローカル GPU を選択してください。',
+  ],
+  '只同步对齐后的日线数据，原始 CSV 文件和标的详情保留在本机。': [
+    'Only aligned daily data is synced. Original CSV files and instrument details stay on this computer.',
+    '정렬된 일봉 데이터만 동기화합니다. 원본 CSV 파일과 종목 상세 정보는 로컬에 유지됩니다.',
+    '日付を揃えた日足データのみ同期します。元の CSV ファイルと銘柄の詳細はこの端末に残ります。',
+  ],
+  '删除本机行情会保留远端副本。如需一并删除，请先在「行情预同步」中清除副本。': [
+    'Deleting local data leaves remote copies in place. To remove them too, clear them in Market data sync first.',
+    '로컬 시세를 삭제해도 원격 사본은 남습니다. 함께 삭제하려면 먼저 시세 사전 동기화에서 사본을 지우세요.',
+    'ローカルの相場データを削除してもリモートのコピーは残ります。両方を削除する場合は、先に「相場データの事前同期」でコピーを消去してください。',
+  ],
   '移除节点会保留远端行情。如需删除副本，请先在行情预同步中清除。': [
     'Removing the node leaves its data on disk. Clear the copy in Market data sync before removing the node.',
     '노드를 제거해도 원격 시세는 남습니다. 삭제하려면 먼저 시세 사전 동기화에서 지우세요.',
@@ -72,10 +110,10 @@ export const syncMessages = {
   ],
   清除远端行情副本: ['Clear remote market data', '원격 시세 사본 삭제', 'リモートの相場データを削除'],
   确认清除: ['Clear copy', '삭제 확인', 'コピーを削除'],
-  '只清除此节点的日线副本。本机数据、回测报告和临时缓存不受影响。': [
-    'Clear only the daily data copy on this node. Local data, backtest reports and temporary caches are unaffected.',
-    '이 노드의 일봉 사본만 삭제합니다. 로컬 데이터, 백테스트 보고서와 임시 캐시는 유지됩니다.',
-    'このノードの日足のコピーだけを削除します。ローカルデータ、バックテスト結果、一時キャッシュは残ります。',
+  '只清除此节点上「{0}」的副本。其他行情、本机数据、回测报告和临时缓存不受影响。': [
+    'Clear only the copy of “{0}” on this node. Other datasets, local data, backtest reports and temporary caches are unaffected.',
+    '이 노드의 “{0}” 사본만 삭제합니다. 다른 시세, 로컬 데이터, 백테스트 보고서와 임시 캐시는 유지됩니다.',
+    'このノードの「{0}」のコピーだけを削除します。他の相場データ、ローカルデータ、バックテスト結果、一時キャッシュは残ります。',
   ],
   校验行情副本: ['Verify market data', '시세 사본 검증', '相場データを検証'],
   确认同步行情: ['Confirm market data sync', '시세 동기화 확인', '相場データの同期を確認'],

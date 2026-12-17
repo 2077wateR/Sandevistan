@@ -11,7 +11,7 @@ from itertools import islice, pairwise
 from . import parallel, remote_package
 from .devices import supports_cuda
 from .formula import Formula, number
-from .market import MAX_RANGES, load_market, requested_ranges
+from .market import MAX_RANGES, REPLICA_REQUIRED, load_market, requested_ranges
 from .templates import DEFAULT_SELECTION
 
 
@@ -215,9 +215,9 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
     if mining_session is not None:
         if not package or mining_session[0] != cfg["dataset"] or package.get("cache"):
             raise ValueError("请确认挖掘节点和要发送的数据集")
-    elif package and cfg["dataset"] not in {"daily", "demo"}:
-        raise ValueError("导入的数据只允许在本机运行")
-    if package and "marketVersion" in package and (mining_session or cfg["dataset"] != "daily"):
+    elif package and cfg["dataset"].startswith("csv-") and not package.get("marketVersion"):
+        raise ValueError(REPLICA_REQUIRED)
+    if package and "marketVersion" in package and mining_session:
         raise ValueError("远端行情副本只支持日线回测")
     import torch
 
@@ -313,7 +313,7 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
                 if "marketVersion" in package:
                     from .market_sync import attach
 
-                    attach(worker, package)
+                    attach(worker, package, cfg["dataset"])
                 if emit is not None:
                     emit(packageReady=True)
                 report(0, "已复用远端运行包" if worker.reused else "已创建远端运行包")

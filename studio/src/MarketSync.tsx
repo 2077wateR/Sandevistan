@@ -12,7 +12,7 @@ import {
   TableHeader,
   TableRow,
 } from './prism/shared/dashboardcn/primitives/table'
-import { datasetName } from './display.ts'
+import { datasetLabel } from './display.ts'
 import { locale, tr } from './i18n.ts'
 import { serviceText } from './serviceText.ts'
 import {
@@ -24,11 +24,11 @@ import {
   platformName,
   type NodeConfig,
 } from './model.ts'
-import { Actions, ConfirmDelete, IconButton, Modal } from './ui.tsx'
+import { Actions, ConfirmDelete, IconButton, Modal, SelectField } from './ui.tsx'
 import type { Replica, SyncAction, SyncControl, SyncItem } from './useMarketSync.ts'
 import './marketSync.css'
 
-type Request = { action: SyncAction; nodes: NodeConfig[]; stamp?: string }
+type Request = { action: SyncAction; nodes: NodeConfig[]; dataset: string; stamp?: string }
 
 function statusLabel(copy?: Replica, item?: SyncItem, action?: SyncAction) {
   switch (item?.state) {
@@ -78,31 +78,39 @@ function SmallButton({
 }
 
 export function MarketSync({ control }: { control: SyncControl }) {
-  const { data, eligible, error, loading, refresh } = control
+  const { data, datasets, selected, selectDataset, eligible, error, loading, refresh } = control
   const [ids, setIds] = useState<string[]>([])
   const [request, ask] = useState<Request | null>(null)
   const [posting, setPosting] = useState(false)
   const [issue, setIssue] = useState('')
-  const task = data?.task
+  const taskDataset = data?.task?.dataset
+  const other = taskDataset && taskDataset !== selected?.id ? taskDataset : null
+  const task = other ? null : data?.task
   const source = data?.source
-  const busy = posting || !!task?.running || loading
+  const busy = posting || !!data?.task?.running || loading
+  const changeDataset = (id: string) => {
+    setIds([])
+    setIssue('')
+    selectDataset(id)
+  }
   const available = eligible.filter((node) => !needsPassword(node))
   const picked = available.filter((node) => ids.includes(node.id))
   const targets = picked.length ? picked : available
   const askFor = (action: SyncAction, nodes: NodeConfig[]) => {
+    if (!selected || busy) return
     setIssue('')
-    ask({ action, nodes, stamp: source?.stamp })
+    ask({ action, nodes, dataset: selected.id, stamp: source?.stamp })
   }
   const start = async () => {
-    if (!request || posting) return
-    const { action, nodes, stamp } = request
+    if (!request || posting || request.dataset !== selected?.id) return
+    const { action, nodes, dataset, stamp } = request
     setPosting(true)
     setIssue('')
     try {
       await api('market-sync', {
         action,
         confirmAction: action,
-        dataset: 'daily',
+        dataset,
         stamp,
         targets: nodes.map((n) => ({
           id: n.id,
@@ -140,19 +148,13 @@ export function MarketSync({ control }: { control: SyncControl }) {
   }
   const notice = error || (!request && issue) || (data?.error && serviceText(data.error))
   const failed = task && Object.values(task.items).filter((i) => i.state === 'failed').length
+  const label = selected ? datasetLabel(source ?? selected, datasets, true) : ''
   const summary = source && (
     <>
-      <strong>{datasetName(source)}</strong>
       <span>
         {source.start} – {source.end}
       </span>
-      <span>
-        {tr(
-          '{0} 个标的 · {1} 个交易日',
-          source.count.toLocaleString(locale),
-          source.days.toLocaleString(locale),
-        )}
-      </span>
+      <span>{tr('共 {0} 个交易日', source.days.toLocaleString(locale))}</span>
       <span>{tr('每台 {0}', byteSize(source.size))}</span>
     </>
   )
@@ -173,7 +175,11 @@ export function MarketSync({ control }: { control: SyncControl }) {
               refresh()
             }}
           />
-          {task?.running ? (
+          {other && data?.task?.running ? (
+            <SmallButton disabled={posting} click={() => changeDataset(other)}>
+              {tr('查看进行中的任务')}
+            </SmallButton>
+          ) : task?.running ? (
             <SmallButton disabled={posting || task.cancelled || task.action === 'clear'} click={cancel}>
               {tr('取消操作')}
             </SmallButton>
@@ -189,16 +195,36 @@ export function MarketSync({ control }: { control: SyncControl }) {
           )}
         </div>
       </div>
-      {source && <div className="sync-source">{summary}</div>}
+      <div className="sync-selection">
+        <SelectField
+          className="sync-selector"
+          contentClassName="sync-menu"
+          label={tr('选择同步行情')}
+          value={selected?.id ?? ''}
+          displayLabel={label}
+          placeholder={tr('选择同步行情')}
+          disabled={posting || !!request || !datasets.length}
+          options={datasets.map((d) => ({
+            value: d.id,
+            label: datasetLabel(d, datasets, true) + ' · ' + d.start + ' – ' + d.end,
+          }))}
+          onValueChange={changeDataset}
+        />
+        <div className="sync-source" aria-live="polite">
+          {summary}
+        </div>
+      </div>
       {notice && <Alert className="arc-ui studio-control studio-alert" tone="warning" title={notice} />}
       <p className="sync-note" role="status">
         {loading
           ? tr('正在读取同步记录…')
-          : task?.running
-            ? tr('正在处理 {0} 台节点，可离开此页', Object.keys(task.items).length)
-            : failed
-              ? tr('{0} 台节点操作失败，请查看下方原因', failed)
-              : tr('只显示自动准备节点的本机记录。同步后，日线回测会优先读取远端副本。')}
+          : other && data?.task?.running
+            ? tr('另一份行情正在处理，完成后可操作当前行情。')
+            : task?.running
+              ? tr('正在处理 {0} 台节点，可离开此页', Object.keys(task.items).length)
+              : failed
+                ? tr('{0} 台节点操作失败，请查看下方原因', failed)
+                : tr('只显示自动准备节点的本机记录。同步后，日线回测会优先读取远端副本。')}
       </p>
       <Table className="sync-table" aria-label={tr('节点行情副本')}>
         <TableHeader>
@@ -214,7 +240,7 @@ export function MarketSync({ control }: { control: SyncControl }) {
             const copy = data?.copies[node.id]
             const item = task?.items[node.id]
             const active = item?.state === 'running'
-            const unavailable = busy || needsPassword(node)
+            const unavailable = busy || !!error || needsPassword(node)
             const label = statusLabel(copy, item, task?.action)
             return (
               <TableRow key={node.id}>
@@ -241,7 +267,7 @@ export function MarketSync({ control }: { control: SyncControl }) {
                       className="sync-state"
                       data-state={item?.state === 'failed' ? 'failed' : copy?.state}
                     >
-                      {loading ? '…' : label}
+                      {loading ? '…' : error ? '—' : label}
                     </span>
                   )}
                   {item?.error ? (
@@ -289,7 +315,7 @@ export function MarketSync({ control }: { control: SyncControl }) {
                     <IconButton
                       icon={Trash2}
                       label={tr('清除 {0} 的行情副本', node.name)}
-                      disabled={unavailable}
+                      disabled={unavailable || !selected}
                       className="danger-text"
                       onClick={() => askFor('clear', [node])}
                     />
@@ -307,7 +333,10 @@ export function MarketSync({ control }: { control: SyncControl }) {
             confirmLabel={tr('确认清除')}
             close={close}
             remove={start}
-            detail={tr('只清除此节点的日线副本。本机数据、回测报告和临时缓存不受影响。')}
+            detail={tr(
+              '只清除此节点上「{0}」的副本。其他行情、本机数据、回测报告和临时缓存不受影响。',
+              label,
+            )}
           >
             <code className="param-summary">
               {request.nodes[0].name} · {request.nodes[0].host} · {request.nodes[0].port}
@@ -321,7 +350,10 @@ export function MarketSync({ control }: { control: SyncControl }) {
             busy={posting}
           >
             <div className="modal-body">
-              <div className="sync-source">{summary}</div>
+              <div className="sync-source">
+                <strong>{label}</strong>
+                {summary}
+              </div>
               <ul className="sync-targets">
                 {request.nodes.map((node) => (
                   <li key={node.id}>
@@ -341,6 +373,9 @@ export function MarketSync({ control }: { control: SyncControl }) {
                     '仅同步到可信节点。每日行情、标的顺序、交易日、收益和交易掩码将保留到手动清除。更新时只传缺失或变化的部分。',
                   )}
                 </p>
+              )}
+              {request.action === 'sync' && request.dataset.startsWith('csv-') && (
+                <p>{tr('只同步对齐后的日线数据，原始 CSV 文件和标的详情保留在本机。')}</p>
               )}
               {issue && <Alert className="arc-ui studio-control studio-alert" tone="danger" title={issue} />}
             </div>

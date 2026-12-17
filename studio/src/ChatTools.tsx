@@ -133,7 +133,7 @@ function BacktestPlan({
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState('')
   const width = count * dateWindows(config).length
-  const { gpu, extras, remote, controls, ready, source } = usePlanDevices(
+  const { gpu, extras, remote, controls, ready, source, replicas } = usePlanDevices(
     tools,
     info,
     config,
@@ -151,6 +151,7 @@ function BacktestPlan({
       !!remote.length,
       remote.some((c) => c.gpu.usePackage),
       true,
+      remote.every((c) => c.gpu.usePackage),
     )
   const canRun = ready && check?.result && !issue && !tools.job && !starting
   async function submit() {
@@ -159,7 +160,10 @@ function BacktestPlan({
     setError('')
     try {
       started(
-        await api<Job>('jobs', { ...jobPayload(config, [{ gpu }, ...extras]), stream: !!info.streamLimit }),
+        await api<Job>('jobs', {
+          ...jobPayload(config, [{ gpu }, ...extras], { cache: false, replicas }),
+          stream: !!info.streamLimit,
+        }),
       )
     } catch (e) {
       setError(message(e))

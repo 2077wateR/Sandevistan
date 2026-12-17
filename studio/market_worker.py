@@ -17,6 +17,7 @@ def main():
             result = market_sync.transfer(
                 worker, request["slot"], request["action"], request["stamp"],
                 lambda done, uploaded: send(done=done, uploaded=uploaded),
+                dataset=request["dataset"],
             )
         send(result=result)
     except ValueError as exc:

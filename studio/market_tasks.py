@@ -13,14 +13,20 @@ from .jobs import _terminate
 
 
 def _settings(obj):
-    action, targets = obj.get("action"), obj.get("targets")
+    action, targets, dataset = obj.get("action"), obj.get("targets"), obj.get("dataset")
+    market_sync.check_dataset(dataset)
     if (action not in ("sync", "verify", "clear") or obj.get("confirmAction") != action
-            or obj.get("dataset") != "daily" or not isinstance(targets, list) or not targets
+            or not isinstance(targets, list) or not targets
             or (action == "clear" and len(targets) != 1)):
         raise ValueError("请确认行情操作、数据集和目标节点")
     stamp = obj.get("stamp")
-    if action != "clear" and stamp != market_sync.source_info()["stamp"]:
-        raise ValueError("本机行情已变化，请刷新后再确认")
+    if action != "clear":
+        try:
+            expected = market_sync.source_info(dataset)["stamp"]
+        except FileNotFoundError:
+            raise ValueError("本机行情已变化，请刷新后再确认") from None
+        if stamp != expected:
+            raise ValueError("本机行情已变化，请刷新后再确认")
     nodes = {}
     for entry in targets:
         if not isinstance(entry, dict) or type(entry.get("confirmPort")) is not int:
@@ -33,7 +39,7 @@ def _settings(obj):
         if node["auth"] == "password" and not node["hasPassword"]:
             raise ValueError(devices.MISSING_PASSWORD)
         nodes[node["id"]] = node
-    return action, stamp, nodes
+    return dataset, action, stamp, nodes
 
 
 class MarketTasks:
@@ -53,12 +59,24 @@ class MarketTasks:
                 self.job["items"].pop(key)
             return devices.update_profile(obj, remove=remove)
 
-    def status(self):
+    def remove_dataset(self, key):
+        with self.lock:
+            if self.job and self.job["running"] and self.job["dataset"] == key:
+                raise ValueError("任务正在使用这份行情，请在任务结束后删除")
+            market.remove_dataset(key)
+
+    def status(self, dataset="daily"):
+        market_sync.check_dataset(dataset)
         with self.lock:
             task = deepcopy(self.job)
+        if task and task["dataset"] != dataset and not task["running"]:
+            task = None
         try:
-            source = market_sync.source_info()
+            source = market_sync.source_info(dataset)
             error = None
+        except market_sync.MarketTooWide as exc:
+            source = None
+            error = str(exc)
         except (ValueError, OSError, TypeError, IndexError, EOFError, OverflowError):
             source = None
             error = "本机没有可同步的日线行情，请检查数据目录和各字段维度"
@@ -68,11 +86,13 @@ class MarketTasks:
         for node in nodes:
             if not devices.auto_prepare(node):
                 continue
-            key = market_sync.slot(node)
+            key = market_sync.slot(node, dataset)
             try:
                 row = market_sync.receipt(key)
                 if not row:
                     continue
+                if row.get("dataset", "daily") != dataset:
+                    raise ValueError("本机同步记录损坏，请重新同步")
                 current = source and row["stamp"] == source["stamp"]
                 state = "ready" if current else "stale" if row["stamp"] else "invalid"
                 copies[node["id"]] = {
@@ -81,14 +101,15 @@ class MarketTasks:
                 }
             except (ValueError, OSError, KeyError):
                 copies[node["id"]] = {"state": "invalid"}
-        return {"source": source, "error": error, "copies": copies, "task": task}
+        return {"dataset": dataset, "source": source, "error": error, "copies": copies, "task": task}
 
     def start(self, obj):
-        action, stamp, nodes = _settings(obj)
         with self.lock:
             if self.job and self.job["running"]:
                 raise ValueError("已有行情操作正在进行")
+            dataset, action, stamp, nodes = _settings(obj)
             job = {
+                "dataset": dataset,
                 "id": uuid.uuid4().hex, "action": action, "running": True, "cancelled": False,
                 "items": {key: {"state": "waiting", "done": 0, "uploaded": 0} for key in nodes},
             }
@@ -99,7 +120,7 @@ class MarketTasks:
             except RuntimeError:
                 self.job = None
                 raise
-        return self.status()
+        return self.status(dataset)
 
     def cancel(self, identifier):
         with self.lock:
@@ -107,9 +128,10 @@ class MarketTasks:
                     or self.job["action"] == "clear"):
                 raise ValueError("行情操作已结束，请刷新")
             self.job["cancelled"] = True
+            dataset = self.job["dataset"]
             if self.proc:
                 _terminate(self.proc)
-        return self.status()
+        return self.status(dataset)
 
     def close(self):
         with self.lock:
@@ -162,7 +184,8 @@ class MarketTasks:
             raise ValueError("该节点没有可用的自动准备显卡")
         request = {
             "package": {"node": devices.check_profile(node), "ordinal": card["index"], "uuid": card["uuid"]},
-            "slot": market_sync.slot(node), "stamp": stamp, "action": job["action"],
+            "dataset": job["dataset"], "slot": market_sync.slot(node, job["dataset"]),
+            "stamp": stamp, "action": job["action"],
         }
         with devices.ssh_options(node) as options:
             with self.lock:

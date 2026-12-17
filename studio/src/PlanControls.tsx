@@ -16,6 +16,7 @@ import {
   type Bootstrap,
 } from './model.ts'
 import type { ToolControls } from './ChatTools.tsx'
+import { useMarketSync } from './useMarketSync.ts'
 
 export function Disclosure({
   title,
@@ -72,11 +73,14 @@ export function usePlanDevices(
         gpu &&
         c.gpu.available &&
         physicalKey(c) !== physicalKey({ gpu }) &&
-        (!c.node || (research ? autoPrepare(c.node) : !settings.dataset.startsWith('csv-'))),
+        (!c.node ||
+          (research ? autoPrepare(c.node) : !settings.dataset.startsWith('csv-') || c.gpu.usePackage)),
     ),
   )
   const extras = options.filter((c) => enabled.includes(keyOf(c)))
   const remote = extras.filter((c) => c.node)
+  const checkCopies = !research && remote.some((c) => c.gpu.usePackage)
+  const sync = useMarketSync(checkCopies ? 'run' : null, info, settings.dataset, remote)
   const scope = JSON.stringify([
     settings.dataset,
     settings.start,
@@ -89,6 +93,7 @@ export function usePlanDevices(
       c.gpu.index,
       c.node && platformName(c.node),
       c.gpu.usePackage,
+      c.node && sync.replicas[c.node.id],
     ]),
   ])
   const count = extras.length + 1
@@ -99,6 +104,8 @@ export function usePlanDevices(
     source &&
     count <= width &&
     !tooLarge &&
+    !sync.loading &&
+    !sync.replicaIssue &&
     extras.length === enabled.length &&
     (!remote.length || consent === scope) &&
     (!mismatch || override === scope)
@@ -138,7 +145,23 @@ export function usePlanDevices(
               disabled={starting || (!checked && count >= width)}
               label={(c.node?.name || tr('本机')) + ' · GPU ' + c.gpu.index + ' · ' + cardName(c.gpu.name)}
               description={
-                c.node ? c.node.host + ':' + c.node.port + ' · ' + platformName(c.node) : undefined
+                c.node
+                  ? [
+                      c.node.host + ':' + c.node.port,
+                      platformName(c.node),
+                      checked &&
+                        checkCopies &&
+                        c.gpu.usePackage &&
+                        !sync.loading &&
+                        (sync.replicas[c.node.id]
+                          ? tr('读取远端副本')
+                          : sync.requiresReplica
+                            ? tr('需先同步')
+                            : tr('按需上传')),
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : undefined
               }
               onCheckedChange={(v) =>
                 reset(v === true ? [...enabled, key] : enabled.filter((x) => x !== key))
@@ -197,6 +220,12 @@ export function usePlanDevices(
             <p role="alert" className="error-text">
               {tr('轻量运行包最多支持 8192 个标的，请改用已有项目。')}
             </p>
+          ) : sync.loading ? (
+            <p role="status">{tr('正在读取同步记录…')}</p>
+          ) : sync.replicaIssue ? (
+            <p role="alert" className="error-text">
+              {sync.error || sync.replicaIssue}
+            </p>
           ) : (
             remote.length > 0 &&
             source && (
@@ -216,7 +245,11 @@ export function usePlanDevices(
                   description={
                     research
                       ? tr('含预热、研究和验证期。远端保存运行包，不缓存行情。API 密钥留在本机。')
-                      : tr('自动准备节点会接收行情数值和运行包，已有项目节点会接收策略代码和配置。')
+                      : remote.every((c) => c.node && sync.replicas[c.node.id])
+                        ? tr(
+                            '已同步节点读取并校验日线副本，接收参数和编译后的程序。不支持的因子由本机计算后发送。',
+                          )
+                        : tr('自动准备节点会接收行情数值和运行包，已有项目节点会接收策略代码和配置。')
                   }
                 />
               </div>
@@ -228,5 +261,5 @@ export function usePlanDevices(
       )}
     </>
   )
-  return { gpu, extras, remote, controls, ready, source }
+  return { gpu, extras, remote, controls, ready, source, replicas: sync.replicas }
 }

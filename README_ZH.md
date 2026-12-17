@@ -164,7 +164,7 @@
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-gpu-picker-dark.png">
   <img src="./assets/studio/zh-gpu-picker-light.png" alt="选择计算设备窗口，智能多卡模式下只勾选了本机 GPU 0" width="540" loading="lazy"></picture></p>
 
-点击**添加远程 GPU**填写连接信息。确认传输前请阅读[多卡并行指南](./studio/README.md#本机和远程显卡一起回测)。Studio 使用导入 CSV 的普通回测只在本机运行。
+点击**添加远程 GPU**填写连接信息。确认传输前请阅读[多卡并行指南](./studio/README.md#本机和远程显卡一起回测)。用 CSV 或 Twelve Data 行情回测时，可选择本机显卡，也可先将[选定的行情同步](./studio/README.md#提前同步日线行情)到各台可信的自动准备节点。
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-node-dark.png">

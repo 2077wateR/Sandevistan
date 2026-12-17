@@ -164,7 +164,7 @@ The GPU button in the top bar opens the device picker. **Adaptive** reduces work
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-gpu-picker-dark.png">
   <img src="./assets/studio/en-gpu-picker-light.png" alt="Compute device picker in Adaptive mode with only GPU 0 selected" width="540" loading="lazy"></picture></p>
 
-**Add remote GPU** opens the connection form. Review the [multi-GPU setup guide](./studio/README.md#本机和远程显卡一起回测) before approving a transfer. Ordinary Studio backtests on imported CSV files run locally.
+**Add remote GPU** opens the connection form. Review the [multi-GPU setup guide](./studio/README.md#本机和远程显卡一起回测) before approving a transfer. For imported CSV and Twelve Data backtests, use local GPUs or [sync the selected dataset](./studio/README.md#提前同步日线行情) to each trusted auto-setup node first.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-node-dark.png">

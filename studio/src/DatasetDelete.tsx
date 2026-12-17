@@ -31,6 +31,7 @@ export function DatasetDelete({
         <span>{tr('{0} 至 {1}', source.start, source.end)}</span>
         <code>{source.id}</code>
       </div>
+      <p>{tr('删除本机行情会保留远端副本。如需一并删除，请先在「行情预同步」中清除副本。')}</p>
       {references > 0 && (
         <p className="delete-references">
           {tr('此浏览器中有 {0} 份策略草稿引用这份行情。再次回测前需重新导入或选择其他行情。', references)}

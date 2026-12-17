@@ -25,6 +25,9 @@ DAILY = Path(os.environ.get("SDV_STUDIO_DAILY", ROOT / "cache" / "dual_gpu_real_
 BASE = ("open", "high", "low", "close", "volume", "amount")
 DEMO_DATES = np.arange("2022-01-03", "2026-04-18", dtype="datetime64[D]")
 DEMO_DATES = DEMO_DATES[np.is_busday(DEMO_DATES)]
+DEMO_COUNT = 160
+DEMO_SEED = 138
+REPLICA_REQUIRED = "导入的 CSV 或下载的行情需先同步到所选节点，或选择本机 GPU"
 MAX_RANGES = 32
 
 
@@ -100,6 +103,10 @@ def daily_data():
     return dates, dataset_meta("daily", name, dates, shape[1], fields)
 
 
+def demo_meta():
+    return dataset_meta("demo", "模拟市场", DEMO_DATES, DEMO_COUNT, FIELDS)
+
+
 def datasets():
     result = []
     if (DAILY / "dates.npy").is_file():
@@ -107,7 +114,7 @@ def datasets():
             result.append(daily_data()[1])
         except (ValueError, OSError):
             pass
-    result.append(dataset_meta("demo", "模拟市场", DEMO_DATES, 160, FIELDS))
+    result.append(demo_meta())
     with file_lock:
         for path in sorted((STATE / "datasets").glob("*.json")):
             if path.with_suffix(".npz").is_file():
@@ -121,8 +128,8 @@ def demo(device):
 
     if device.type != "cuda":
         raise ValueError("模拟行情需要 CUDA 显卡")
-    rng = torch.Generator(device=device).manual_seed(138)
-    shape = (len(DEMO_DATES), 160)
+    rng = torch.Generator(device=device).manual_seed(DEMO_SEED)
+    shape = (len(DEMO_DATES), DEMO_COUNT)
 
     def normal(size=shape):
         return torch.randn(size, device=device, generator=rng, dtype=torch.float32)
@@ -279,7 +286,7 @@ def load_market(cfg, formula, device):
         }
     elif key == "demo":
         dates, source = DEMO_DATES, demo(device)
-        meta = dataset_meta(key, "模拟市场", dates, 160, FIELDS)
+        meta = demo_meta()
     else:
         base = csv_path(key)
         with np.load(base.with_suffix(".npz"), allow_pickle=False) as data:

@@ -25,8 +25,9 @@ const ModalHost = createContext<HTMLDialogElement | null>(null)
 
 export function SelectField({
   className = '',
+  contentClassName = '',
   ...props
-}: Omit<ComponentProps<typeof Select>, 'portalContainer' | 'contentClassName'>) {
+}: Omit<ComponentProps<typeof Select>, 'portalContainer'>) {
   const host = useContext(ModalHost)
   const [expanded, setExpanded] = useState(props.defaultOpen ?? false)
   const open = props.open ?? expanded
@@ -46,7 +47,7 @@ export function SelectField({
       <Select
         {...props}
         portalContainer={host}
-        contentClassName="arc-ui studio-control studio-menu"
+        contentClassName={'arc-ui studio-control studio-menu ' + contentClassName}
         onOpenChange={(next) => {
           setExpanded(next)
           props.onOpenChange?.(next)

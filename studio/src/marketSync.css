@@ -10,6 +10,30 @@
 .daily-sync .panel-head h2 {
   white-space: normal;
 }
+.sync-selection {
+  display: grid;
+  grid-template-columns: minmax(16rem, 26rem) minmax(0, 1fr);
+  align-items: end;
+  gap: 10px 20px;
+  padding-block-start: 6px;
+}
+.sync-selection .sync-source {
+  min-block-size: 38px;
+}
+.studio-menu.sync-menu[role='listbox'] {
+  max-width: min(42rem, calc(100vw - 32px));
+}
+.sync-menu [role='option'] > span {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.sync-selector [role='combobox'] > span[aria-hidden='true'] > span {
+  white-space: normal;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  padding-block: 4px;
+}
 .sync-source,
 .sync-actions {
   display: flex;
@@ -24,8 +48,9 @@
 }
 .sync-source strong {
   color: var(--text);
+  overflow-wrap: anywhere;
 }
-.daily-sync .sync-source,
+.sync-selection,
 .sync-note,
 .daily-sync > .studio-alert {
   margin-inline: 20px;
@@ -114,6 +139,12 @@
   overflow-wrap: anywhere;
 }
 @container (width < 850px) {
+  .sync-selection {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sync-selection .sync-source {
+    min-block-size: 0;
+  }
   .sync-table,
   .sync-table tbody,
   .sync-table tr > * {

@@ -446,7 +446,7 @@ export function byteSize(bytes: number) {
   return (bytes / 1e9).toFixed(2) + ' GB'
 }
 
-export type TransferOptions = { cache: boolean; replicas?: Record<string, string> }
+export type TransferOptions = { cache: boolean; replicas?: Record<string, string>; requiresReplica?: boolean }
 export const noTransferOptions: TransferOptions = { cache: false }
 
 export function jobPayload(
@@ -467,7 +467,7 @@ export function jobPayload(
           ...confirmPlatform(node),
           ...(gpu.usePackage ? { confirmPackage: config.dataset } : {}),
           ...(gpu.usePackage && options.cache ? { confirmCache: config.dataset } : {}),
-          ...(gpu.usePackage && config.dataset === 'daily' && options.replicas?.[node.id]
+          ...(gpu.usePackage && options.replicas?.[node.id]
             ? { confirmReplica: options.replicas[node.id] }
             : {}),
         }
@@ -505,9 +505,10 @@ export function dataIssue(
   remote: boolean,
   usePackage = false,
   needsLocalData = !remote || usePackage,
+  allowReplica = false,
 ) {
-  if (remote && cfg.dataset.startsWith('csv-'))
-    return tr('导入的 CSV 只保存在本机，请选择本机显卡或其他行情。')
+  if (remote && cfg.dataset.startsWith('csv-') && !allowReplica)
+    return tr('CSV 和下载的行情仅支持本机显卡或已同步的自动准备节点。')
   if (!needsLocalData) return ''
   if (!source) return tr('当前策略引用的数据集不可用，请重新导入或选择其他行情。')
   if (usePackage && source.count > 8192) return tr('轻量运行包最多支持 8192 个标的，请改用已有项目。')

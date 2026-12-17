@@ -29,7 +29,7 @@ from .devices import (
     worker_command,
 )
 from .engine import custom_selection, validate
-from .market import ROOT, STATE, requested_ranges
+from .market import REPLICA_REQUIRED, ROOT, STATE, requested_ranges
 from .records import file_lock, remove_records
 from .streaming import Pipeline
 
@@ -156,7 +156,7 @@ def local_target(ordinal, identity, cards):
 
 def _target(cfg, payload, cards, controller, *, mining=False):
     if "confirmReplica" in payload and (
-        mining or cfg["dataset"] != "daily" or payload.get("confirmPackage") != "daily"
+        mining or payload.get("confirmPackage") != cfg["dataset"]
         or payload.get("node") is None
     ):
         raise ValueError("远端行情副本只支持自动准备节点的日线回测")
@@ -179,8 +179,8 @@ def _target(cfg, payload, cards, controller, *, mining=False):
         if mining and (payload.get("confirmMining") != cfg["dataset"]
                        or payload.get("confirmPackage") != cfg["dataset"] or "confirmCache" in payload):
             raise ValueError("请确认挖掘节点和要发送的数据集")
-        if not mining and cfg["dataset"].startswith("csv-"):
-            raise ValueError("本地导入的 CSV 不会发送到远程，请选择本机 GPU")
+        if not mining and cfg["dataset"].startswith("csv-") and "confirmReplica" not in payload:
+            raise ValueError(REPLICA_REQUIRED)
         identity = payload.get("uuid")
         if not isinstance(identity, str) or not re.fullmatch(
             r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", identity
@@ -198,11 +198,8 @@ def _target(cfg, payload, cards, controller, *, mining=False):
             if "confirmReplica" in payload:
                 from . import market_sync
 
-                key = market_sync.slot(node)
-                saved = market_sync.receipt(key)
-                if (not saved or saved["version"] != payload["confirmReplica"]
-                        or saved["stamp"] != market_sync.source_info()["stamp"]):
-                    raise ValueError("远端行情版本已变化，请重新同步后再回测")
+                key = market_sync.slot(node, cfg["dataset"])
+                saved = market_sync.confirmed(key, cfg["dataset"], payload["confirmReplica"])
                 package.update(marketSlot=key, marketVersion=saved["version"])
             if "confirmCache" in payload:
                 package["cache"] = True

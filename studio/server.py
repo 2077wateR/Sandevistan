@@ -166,7 +166,7 @@ def post(path, obj):
             active = SCHEDULER.jobs.get(SCHEDULER.active)
             if active and active.get("dataset") == obj["id"]:
                 raise ValueError("任务正在使用这份行情，请在任务结束后删除")
-            market.remove_dataset(obj["id"])
+            MARKET_TASKS.remove_dataset(obj["id"])
         return market.datasets()
     raise FileNotFoundError
 
@@ -278,7 +278,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/devices":
                 return self.respond(devices.local_devices())
             if path == "/api/market-sync":
-                return self.respond(MARKET_TASKS.status())
+                keys = parse_qs(urlsplit(self.path).query, keep_blank_values=True).get("dataset", ["daily"])
+                if len(keys) != 1:
+                    raise ValueError("数据集编号无效")
+                return self.respond(MARKET_TASKS.status(keys[0]))
             if path == "/api/runs":
                 return self.respond(catalog())
             if path == "/api/mining/runtime":
