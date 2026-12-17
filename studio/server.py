@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import ai_settings, assistant, devices, market, stream_store
+from . import ai_settings, assistant, devices, market, stocks, stream_store
 from .engine import validate
 from .formula import FIELDS, FUNCTIONS, MAX_AXIS, MAX_GRID, STREAM_LIMIT
 from .jobs import Scheduler, encode, history, remove_runs, run_path
@@ -68,7 +68,8 @@ def job_status(identifier, *, wait=False):
 
 
 def bootstrap():
-    datasets = market.datasets()
+    all_datasets = market.datasets(include_drafts=True)
+    datasets = [d for d in all_datasets if not d.get("draft")]
     source = datasets[0]
     defaults = default_config(source["id"])
     if defaults["start"] < source["start"] or defaults["end"] > source["end"]:
@@ -77,6 +78,7 @@ def bootstrap():
         defaults.update({k: TEMPLATES[5][k] for k in ("name", "code", "axes")})
     return {
         "datasets": datasets,
+        "draftDatasets": [d for d in all_datasets if d.get("draft")],
         "templates": TEMPLATES,
         "fields": FIELDS,
         "functions": FUNCTIONS,
@@ -89,6 +91,18 @@ def bootstrap():
         "history": catalog(),
         "job": SCHEDULER.status(),
     }
+
+
+@contextlib.contextmanager
+def _lock_dataset(key, check):
+    # Match deletion lock order and hold these only for the final publication.
+    with SCHEDULER.lock, MARKET_TASKS.lock, file_lock:
+        active = SCHEDULER.jobs.get(SCHEDULER.active)
+        sync = MARKET_TASKS.job
+        if (active and active.get("dataset") == key) or (sync and sync["running"] and sync["dataset"] == key):
+            raise ValueError("任务正在使用这份行情，请在任务结束后修改")
+        check()
+        yield
 
 
 def post(path, obj):
@@ -161,13 +175,19 @@ def post(path, obj):
         return assistant.test_connection(obj)
     if path == "/api/assistant/models":
         return assistant.list_models(obj)
+    if path == "/api/datasets/save":
+        return stocks.save(obj, _lock_dataset)
+    if path == "/api/stocks/detail":
+        return stocks.detail(obj.get("source"), obj.get("code"))
     if path == "/api/datasets/remove":
         with SCHEDULER.lock:
             active = SCHEDULER.jobs.get(SCHEDULER.active)
             if active and active.get("dataset") == obj["id"]:
                 raise ValueError("任务正在使用这份行情，请在任务结束后删除")
+            if "revision" in obj:
+                stocks.check_revision(obj["id"], obj["revision"])
             MARKET_TASKS.remove_dataset(obj["id"])
-        return market.datasets()
+        return market.datasets(include_drafts=True)
     raise FileNotFoundError
 
 
@@ -249,19 +269,23 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond({"error": "要求本机同源访问"}, status=403)
         try:
             if method == "POST":
-                csv_upload = path == "/api/datasets"
+                upload = path == "/api/datasets"
                 size = int(self.headers.get("Content-Length", "0"))
-                limit = 16 * 1024**2 if csv_upload else 65536
+                limit = 16 * 1024**2 if upload else 65536
                 if path in ("/api/jobs", "/api/validate"):
                     limit = 256 * 1024
-                if path == "/api/runs/remove":
+                if path in ("/api/runs/remove", "/api/datasets/save"):
                     limit = 1024**2  # One selection can contain thousands of 32-character IDs.
                 if not 0 < size <= limit:
                     raise ValueError("请求为空或超过大小限制")
                 content = self.rfile.read(size)
-                if csv_upload:
-                    obj = market.import_csv(content, unquote(self.headers.get("X-Filename", "")))
-                    return self.respond(obj)
+                if upload:
+                    name = unquote(self.headers.get("X-Filename", ""))
+                    kind = self.headers.get("X-Format", "csv").lower()
+                    if kind not in ("csv", "parquet"):
+                        raise ValueError("请选择 CSV 或 Parquet 文件")
+                    load = market.import_parquet if kind == "parquet" else market.import_csv
+                    return self.respond(load(content, name, group=self.headers.get("X-Market", "auto")))
                 if self.headers.get_content_type() != "application/json":
                     raise ValueError("请提交 JSON")
                 obj = json.loads(content)
@@ -270,6 +294,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(post(path, obj))
             if path == "/api/bootstrap":
                 return self.respond(bootstrap())
+            if path == "/api/stocks":
+                return self.respond(stocks.catalog())
+            if path in ("/api/datasets/example.csv", "/api/datasets/example.parquet"):
+                return self.respond(*market.example(path.endswith(".parquet")))
             if path.startswith("/api/datasets/") and path.endswith(".json"):
                 key = path.removeprefix("/api/datasets/").removesuffix(".json")
                 return self.respond(market.csv_bars(key), compressed=True)

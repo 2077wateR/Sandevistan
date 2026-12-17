@@ -13,7 +13,6 @@ import {
   Check,
   ChevronRight,
   Database,
-  FileUp,
   Grid2x2,
   Layers3,
   Plus,
@@ -27,7 +26,6 @@ import {
   type Config,
   type Dataset,
   type Template,
-  api,
   countGrid,
   datasetSelection,
   defaultTailPct,
@@ -36,8 +34,8 @@ import {
   message,
   rangeValues,
   rangeIssue,
-  download,
 } from './model.ts'
+import { MarketImport } from './MarketImport.tsx'
 import { PeriodEditor } from './PeriodEditor.tsx'
 import { Modal, IconButton, Actions, Segmented, Empty, SelectField } from './ui.tsx'
 import { ValidatedField, validateFields } from './ValidatedField.tsx'
@@ -279,65 +277,11 @@ export function GridForm({ config, apply, close, info, focus }: Change & { info:
   )
 }
 
-export function CsvImport({
-  imported,
-  error,
-  busy,
-}: {
-  imported: (data: Dataset) => void
-  error: (text: string) => void
-  busy?: (loading: boolean) => void
-}) {
-  const file = useRef<HTMLInputElement>(null)
-  const [loading, setLoading] = useState(false)
-  async function upload(doc: File) {
-    setLoading(true)
-    busy?.(true)
-    error('')
-    try {
-      if (doc.size > 16 * 1024 * 1024) throw Error(tr('文件超过 16 MiB，请缩小范围'))
-      imported(await api<Dataset>('datasets', doc))
-    } catch (e) {
-      error(message(e))
-    } finally {
-      setLoading(false)
-      busy?.(false)
-    }
-  }
-  return (
-    <>
-      <input
-        hidden
-        ref={file}
-        aria-label={tr('选择本机 CSV')}
-        type="file"
-        accept=".csv,text/csv"
-        onChange={(e) => {
-          const doc = e.target.files?.[0]
-          if (doc) void upload(doc)
-          e.target.value = ''
-        }}
-      />
-      <Button
-        variant="secondary"
-        className="arc-ui studio-control button"
-        type="button"
-        disabled={loading}
-        loading={loading}
-        onClick={() => file.current?.click()}
-      >
-        <FileUp size={16} />
-        {tr('导入 CSV')}
-      </Button>
-    </>
-  )
-}
-
 export function Settings({
   config,
   apply,
   close,
-  datasets,
+  datasets: library,
   changeDatasets,
   references,
   datesOnly = false,
@@ -349,8 +293,8 @@ export function Settings({
 }) {
   const [state, setState] = useState(config),
     [error, setError] = useState('')
-  const [loading, setLoading] = useState(false),
-    [deleting, setDeleting] = useState<Dataset | null>(null)
+  const datasets = library.filter((d) => !d.draft)
+  const [deleting, setDeleting] = useState<Dataset | null>(null)
   const sourceRow = useRef<HTMLDivElement>(null)
   const errorBox = useRef<HTMLParagraphElement>(null)
   function warn(text: string) {
@@ -436,19 +380,17 @@ export function Settings({
                 />
                 {changeDatasets && (
                   <>
-                    <CsvImport
-                      error={setError}
-                      busy={setLoading}
+                    <MarketImport
                       imported={(d) => {
-                        changeDatasets([...datasets.filter((a) => a.id !== d.id), d])
-                        choose(d)
+                        changeDatasets([...library.filter((a) => a.id !== d.id), d])
+                        if (d.draft) warn(tr('已加入个股库。回测至少需要两个标的和三个交易日。'))
+                        else choose(d)
                       }}
                     />
                     {source && canDeleteDataset(source) && (
                       <IconButton
                         icon={Trash2}
                         label={tr('移除已导入数据集')}
-                        disabled={loading}
                         aria-haspopup="dialog"
                         onClick={() => setDeleting(source)}
                       />
@@ -464,7 +406,7 @@ export function Settings({
                   close={() => setDeleting(null)}
                   removed={(ds) => {
                     changeDatasets(ds)
-                    const original = ds.find((d) => d.id === config.dataset)
+                    const original = ds.find((d) => d.id === config.dataset && !d.draft)
                     if (original) choose(original)
                     else setError(tr('请选择可用的行情数据集'))
                     requestAnimationFrame(() =>
@@ -472,29 +414,6 @@ export function Settings({
                     )
                   }}
                 />
-              )}
-              {changeDatasets && (
-                <details>
-                  <summary>{tr('查看 CSV 格式')}</summary>
-                  <p>
-                    {tr(
-                      'UTF-8 编码，每行一条日线，必填 date、code、close。可选 open、high、low、volume、amount。支持最多 20 万行、16 MiB。文件仅在本机保存。',
-                    )}
-                  </p>
-                  <button
-                    type="button"
-                    className="plain accent"
-                    onClick={() =>
-                      download(
-                        'date,code,close,volume\n2025-01-02,A,10.2,10000\n2025-01-02,B,21,13980\n2025-01-03,A,10.5,13000\n2025-01-03,B,20.6,12980\n2025-01-06,A,10.9,10500\n2025-01-06,B,20.1,13500\n',
-                        tr('行情格式.csv'),
-                        'text/csv',
-                      )
-                    }
-                  >
-                    {tr('下载格式示例')}
-                  </button>
-                </details>
               )}
             </>
           )}
@@ -584,12 +503,7 @@ export function Settings({
           )}
         </div>
         <Actions close={close}>
-          <Button
-            variant="primary"
-            type="submit"
-            disabled={loading}
-            className="arc-ui studio-control button primary"
-          >
+          <Button variant="primary" type="submit" className="arc-ui studio-control button primary">
             <Check size={16} />
             {tr(datesOnly ? '应用区间' : '应用配置')}
           </Button>

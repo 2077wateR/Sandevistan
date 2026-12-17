@@ -98,6 +98,8 @@ def _saved(dataset, load):
             if any(meta.get(k) != v for k, v in expected.items()):
                 raise ValueError("日线日期维度不匹配")
             arrays = {name: data[name] for name in fields} if load and meta["count"] <= _MAX_SYMBOLS else {}
+            if arrays and "tradable_mask" in data.files:
+                arrays["tradable_mask"] = data["tradable_mask"]
     return dates, meta, arrays
 
 

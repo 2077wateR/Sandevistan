@@ -43,7 +43,8 @@ export function DailyPrices({
   const bars = period === 'all' ? item.bars : item.bars.slice(-Number(period))
   const current = bars[bars.length - 1]
   const end = bars.length - (page - 1) * pageSize
-  const columns = priceFields(source)
+  const individual = item.fields ? { ...source, fields: item.fields } : source
+  const columns = priceFields(individual)
   const label = instrumentLabel(item, source)
   const caption = tr('{0} 日线明细', item.code)
   return (
@@ -74,7 +75,7 @@ export function DailyPrices({
               type="button"
               className="button compact"
               onClick={() =>
-                download(marketCsv(source, [item]), item.code + '-daily.csv', 'text/csv;charset=utf-8')
+                download(marketCsv(individual, [item]), item.code + '-daily.csv', 'text/csv;charset=utf-8')
               }
             >
               <Download size={15} />

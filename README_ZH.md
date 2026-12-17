@@ -99,7 +99,9 @@
 <a id="database"></a>
 ### 数据库 · 检查行情
 
-导入 CSV 后，搜索标的、检查日线覆盖范围，再点击**用于回测**。图中的 `SDV-160.csv` 是为演示导入流程从模拟市场生成的文件。
+在**个股库**按 A 股、美股等市场或行情来源筛选，跨页勾选后点**添加到数据集**，可选已有数据集或新建。在**我的数据集**中可以重命名、增删个股或删除整份数据集。每份自建数据集都保留独立日线副本。
+
+点**添加 CSV** 或**添加 Parquet**，在窗口里查看[字段格式](./studio/README.md#导入-csv-和-parquet)并下载示例。选择文件，确认名称和市场后点**提交导入**。检查日线覆盖范围，再点**用于回测**。图中的 `SDV-160.csv` 是为演示导入流程从模拟市场生成的文件。
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-database-mobile-dark.png">
@@ -164,7 +166,7 @@
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-gpu-picker-dark.png">
   <img src="./assets/studio/zh-gpu-picker-light.png" alt="选择计算设备窗口，智能多卡模式下只勾选了本机 GPU 0" width="540" loading="lazy"></picture></p>
 
-点击**添加远程 GPU**填写连接信息。确认传输前请阅读[多卡并行指南](./studio/README.md#本机和远程显卡一起回测)。用 CSV 或 Twelve Data 行情回测时，可选择本机显卡，也可先将[选定的行情同步](./studio/README.md#提前同步日线行情)到各台可信的自动准备节点。
+点击**添加远程 GPU**填写连接信息。确认传输前请阅读[多卡并行指南](./studio/README.md#本机和远程显卡一起回测)。用自建数据集、CSV、Parquet 或 Twelve Data 行情回测时，可选择本机显卡，也可先将[选定的行情同步](./studio/README.md#提前同步日线行情)到各台可信的自动准备节点。
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-node-dark.png">

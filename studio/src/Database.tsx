@@ -1,7 +1,7 @@
 import { datasetLabel, datasetName, datasetVersion } from './display.ts'
 import { canDeleteDataset, DatasetDelete } from './DatasetDelete.tsx'
 import { tr } from './i18n.ts'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
   ArrowRight,
   ChartCandlestick,
@@ -11,6 +11,11 @@ import {
   Database,
   Download,
   FileSpreadsheet,
+  FolderPlus,
+  ListFilter,
+  ListMinus,
+  ListPlus,
+  Pencil,
   FolderOpen,
   HardDrive,
   Search,
@@ -27,14 +32,22 @@ import {
   price,
   type Instrument,
 } from './marketData.ts'
-import { CsvImport } from './Forms.tsx'
+import { MarketImport } from './MarketImport.tsx'
+import { DatasetEditor, saveMembers, type SelectionTarget } from './DatasetEditor.tsx'
+import { StockLibrary } from './StockLibrary.tsx'
+import {
+  StockCheck,
+  StockPages,
+  StockRange,
+  StockSearch,
+  useStockChecks,
+  useStockPage,
+} from './StockTable.tsx'
 import { TableScroll } from './TableScroll.tsx'
-import { Empty, Loading } from './ui.tsx'
+import { Empty, Loading, ConfirmDelete, SelectField } from './ui.tsx'
 import { Sparkline } from './Chart.tsx'
 import { DailyPrices } from './DailyPrices.tsx'
 import { Button } from './prism/shared/arc/free/button/button'
-import { SearchField } from './prism/shared/arc/free/search-field/search-field'
-import { Pagination } from './prism/shared/arc/free/pagination/pagination'
 import {
   Table,
   TableBody,
@@ -47,6 +60,12 @@ import {
 import './prism/shared/arc/free/foundation.css'
 import './database.css'
 
+const narrow = matchMedia('(max-width: 940px)')
+function watchWidth(change: () => void) {
+  narrow.addEventListener('change', change)
+  return () => narrow.removeEventListener('change', change)
+}
+
 type Props = {
   datasets: Dataset[]
   current: string
@@ -57,25 +76,36 @@ type Props = {
 }
 
 export default function DatabasePage({ datasets, current, references, removed, imported, onUse }: Props) {
-  const [error, setError] = useState('')
+  const [target, setTarget] = useState<SelectionTarget>()
+  const [editing, edit] = useState<'create' | 'rename'>()
   const [deleting, setDeleting] = useState<Dataset | null>(null)
-  const [importing, setImporting] = useState(false)
+  const compact = useSyncExternalStore(watchWidth, () => narrow.matches)
   const selected = useRef<HTMLButtonElement>(null)
+  const mobileList = useRef<HTMLElement>(null)
   const { active: curated, previous } = marketCollections(datasets)
-  const local = datasets.filter((d) => !d.provider)
-  const [id, select] = useState(
-    () => datasets.find((d) => d.id === current && d.rows)?.id ?? curated[0]?.id ?? current,
-  )
-  const source = datasets.find((d) => d.id === id) ?? curated[0] ?? datasets[0]
+  const local = datasets.filter((d) => !d.provider && !d.custom)
+  const custom = datasets.filter((d) => d.custom).sort((a, b) => a.name.localeCompare(b.name))
+  const [id, change] = useState(() => datasets.find((d) => d.id === current && d.rows)?.id ?? 'stocks')
+  function select(key: string) {
+    setTarget(undefined)
+    change(key)
+  }
+  function saved(item: Dataset) {
+    imported(item)
+    select(item.id)
+  }
+  const source = datasets.find((d) => d.id === id) ?? datasets[0]
   const label = datasetLabel(source, datasets)
   function group(title: string, items: Dataset[]) {
-    if (!items.length) return null
+    if (!items.length && items !== custom) return null
     return (
       <section className="db-group" aria-label={title}>
         <h2>{title}</h2>
+        {!items.length && <p className="db-aside-empty">{tr('尚未创建数据集')}</p>}
         {items.map((d) => {
-          const Icon =
-            d.id === 'daily'
+          const Icon = d.custom
+            ? FolderOpen
+            : d.id === 'daily'
               ? HardDrive
               : d.id === 'demo'
                 ? ChartCandlestick
@@ -86,8 +116,8 @@ export default function DatabasePage({ datasets, current, references, removed, i
             <button
               type="button"
               key={d.id}
-              ref={d.id === source.id ? selected : undefined}
-              aria-pressed={d.id === source.id}
+              ref={d.id === id ? selected : undefined}
+              aria-pressed={d.id === id}
               className="db-source"
               onClick={() => select(d.id)}
             >
@@ -113,38 +143,96 @@ export default function DatabasePage({ datasets, current, references, removed, i
   }
   return (
     <>
-      <div className="titlebar">
+      <div className="titlebar db-title">
         <h1>{tr('数据库')}</h1>
-        <CsvImport
-          error={setError}
-          busy={setImporting}
-          imported={(d) => {
-            imported(d)
-            select(d.id)
-          }}
-        />
+        <div className="db-actions">
+          <MarketImport imported={saved} />
+          <Button
+            className="arc-ui studio-control button primary"
+            type="button"
+            aria-haspopup="dialog"
+            onClick={() => edit('create')}
+          >
+            <FolderPlus size={16} aria-hidden />
+            {tr('新建数据集')}
+          </Button>
+        </div>
       </div>
-      {error && (
-        <p role="alert" className="warning">
-          {error}
-        </p>
-      )}
       <div className="db-layout">
-        <aside className="panel db-collections" aria-label={tr('行情数据集')}>
-          {group('Twelve Data', curated)}
-          {group(tr('本机行情'), local)}
-          {group(tr('历史版本'), previous)}
-        </aside>
-        <DatasetPanel
-          key={source.id}
-          source={source}
-          label={previous.includes(source) ? tr('{0}（历史版本）', label) : label}
-          active={current === source.id}
-          apply={() => onUse(source)}
-          importing={importing}
-          remove={() => setDeleting(source)}
-        />
+        {compact ? (
+          <aside ref={mobileList} className="panel db-quick-switch" aria-label={tr('行情数据集')}>
+            <button
+              type="button"
+              className="db-source"
+              aria-pressed={id === 'stocks'}
+              onClick={() => select('stocks')}
+            >
+              {tr('个股库')}
+            </button>
+            <SelectField
+              className="label-hidden"
+              label={tr('行情数据集')}
+              placeholder={tr('选择数据集')}
+              value={id === 'stocks' ? '' : id}
+              options={[...custom, ...local, ...curated, ...previous].map((d) => ({
+                value: d.id,
+                label: datasetLabel(d, datasets, true),
+              }))}
+              onValueChange={select}
+            />
+          </aside>
+        ) : (
+          <aside className="panel db-collections" aria-label={tr('行情数据集')}>
+            <div className="db-group db-stock-entry">
+              <button
+                type="button"
+                className="db-source"
+                aria-pressed={id === 'stocks'}
+                onClick={() => select('stocks')}
+              >
+                <ListFilter size={16} aria-hidden />
+                {tr('个股库')}
+              </button>
+            </div>
+            {group(tr('我的数据集'), custom)}
+            {group(tr('本机行情'), local)}
+            {group('Twelve Data', curated)}
+            {group(tr('历史版本'), previous)}
+          </aside>
+        )}
+        {id === 'stocks' ? (
+          <StockLibrary
+            key={target?.dataset.id ?? 'stocks'}
+            datasets={datasets}
+            target={target}
+            cancel={() => select(target?.dataset.id ?? 'stocks')}
+            saved={saved}
+          />
+        ) : (
+          <DatasetPanel
+            key={source.id + (source.revision ?? '')}
+            source={source}
+            label={previous.includes(source) ? tr('{0}（历史版本）', label) : label}
+            active={current === source.id && !source.draft}
+            apply={() => onUse(source)}
+            remove={() => setDeleting(source)}
+            rename={() => edit('rename')}
+            saved={saved}
+            add={(items) => {
+              setTarget({ dataset: source, codes: new Set(items.map((i) => i.code)) })
+              change('stocks')
+            }}
+          />
+        )}
       </div>
+      {editing && (
+        <DatasetEditor
+          target={editing === 'rename' ? source : undefined}
+          datasets={datasets}
+          saved={saved}
+          close={() => edit(undefined)}
+        />
+      )}
       {deleting && (
         <DatasetDelete
           source={deleting}
@@ -152,9 +240,12 @@ export default function DatabasePage({ datasets, current, references, removed, i
           close={() => setDeleting(null)}
           removed={(next) => {
             removed(next)
-            setError('')
             select(next.find((d) => d.id === current)?.id ?? next[0].id)
-            requestAnimationFrame(() => selected.current?.focus())
+            requestAnimationFrame(() =>
+              (
+                selected.current ?? mobileList.current?.querySelector<HTMLElement>('[role="combobox"]')
+              )?.focus(),
+            )
           }}
         />
       )}
@@ -167,14 +258,18 @@ function DatasetPanel({
   label,
   active,
   apply,
-  importing,
+  add,
+  rename,
+  saved,
   remove,
 }: {
   source: Dataset
   label: string
   active: boolean
   apply: () => void
-  importing: boolean
+  add: (items: Instrument[]) => void
+  rename: () => void
+  saved: (item: Dataset) => void
   remove: () => void
 }) {
   const [items, setItems] = useState<Instrument[]>()
@@ -205,13 +300,36 @@ function DatasetPanel({
           )}
         </h2>
         <div className="db-actions">
+          {source.custom && (
+            <>
+              <Button
+                type="button"
+                variant="secondary"
+                className="arc-ui studio-control button"
+                aria-haspopup="dialog"
+                onClick={rename}
+              >
+                <Pencil size={15} aria-hidden />
+                {tr('重命名')}
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                className="arc-ui studio-control button"
+                disabled={!!source.rows && !items}
+                onClick={() => add(items ?? [])}
+              >
+                <ListPlus size={16} aria-hidden />
+                {tr('添加个股')}
+              </Button>
+            </>
+          )}
           {canDeleteDataset(source) && (
             <Button
               className="arc-ui studio-control button delete-trigger"
               type="button"
               variant="danger"
               aria-haspopup="dialog"
-              disabled={importing}
               onClick={remove}
             >
               <Trash2 size={16} />
@@ -228,16 +346,25 @@ function DatasetPanel({
               {tr('导出 CSV')}
             </button>
           )}
-          <Button className="arc-ui button primary" type="button" onClick={apply}>
-            <span className="row">
-              {active ? tr('返回工作台') : tr('用于回测')}
-              <ArrowRight size={16} />
-            </span>
-          </Button>
+          {!source.draft && (
+            <Button className="arc-ui button primary" type="button" onClick={apply}>
+              <span className="row">
+                {active ? tr('返回工作台') : tr('用于回测')}
+                <ArrowRight size={16} />
+              </span>
+            </Button>
+          )}
         </div>
       </header>
+      {source.draft && !!source.rows && (
+        <p className="db-info">
+          {source.custom
+            ? tr('回测至少需要两个标的和三个交易日。')
+            : tr('已加入个股库。回测至少需要两个标的和三个交易日。')}
+        </p>
+      )}
       {items ? (
-        <Instruments items={items} source={source} />
+        <Instruments items={items} source={source} saved={saved} />
       ) : error ? (
         <Empty icon={CircleAlert} title={tr('行情明细加载失败')} detail={error}>
           <button
@@ -253,6 +380,12 @@ function DatasetPanel({
         </Empty>
       ) : source.rows ? (
         <Loading label={tr('正在读取本机行情')} />
+      ) : source.custom ? (
+        <Empty
+          icon={FolderOpen}
+          title={tr('数据集还没有个股')}
+          detail={tr('点击「添加个股」，从个股库选择股票。')}
+        />
       ) : (
         <div className="db-overview">
           <h3>
@@ -277,43 +410,86 @@ function DatasetPanel({
   )
 }
 
-const pageSize = 25
-function Instruments({ items, source }: { items: Instrument[]; source: Dataset }) {
-  const [query, search] = useState('')
+function Instruments({
+  items,
+  source,
+  saved,
+}: {
+  items: Instrument[]
+  source: Dataset
+  saved: (d: Dataset) => void
+}) {
+  const paging = useStockPage()
+  const checks = useStockChecks<Instrument>()
+  const [removing, remove] = useState(false)
   const [selected, inspect] = useState<Instrument | null>(null)
-  const [page, setPage] = useState(1)
-  const matchesQuery = query.trim() ? items.filter((i) => matches(i, query, source)) : items
-  const hasMarket = items.some((item) => item.market)
+  const matchesQuery = paging.query.trim() ? items.filter((i) => matches(i, paging.query, source)) : items
+  const hasMarket = !!source.group || items.some((item) => item.market || item.group)
   const volume = source.fields.includes('volume')
-  const pages = Math.ceil(matchesQuery.length / pageSize)
-  const list = matchesQuery.slice((page - 1) * pageSize, page * pageSize)
+  const list = paging.visible(matchesQuery)
   return (
     <>
       <search className="db-filter">
-        <div className="arc-ui db-search">
-          <SearchField
-            label={tr('搜索标的')}
-            placeholder={tr('搜索代码、名称或市场')}
-            clearLabel={tr('清空搜索')}
-            autoComplete="off"
-            value={query}
-            onValueChange={(q) => {
-              search(q)
-              setPage(1)
-            }}
-          />
-        </div>
+        <StockSearch paging={paging} />
         <span role="status">{tr('{0} 个标的', matchesQuery.length)}</span>
         <span className="db-currency">
-          {source.provider ? tr('美元 · 按拆分调整 · 美股交易日') : tr('本机 CSV · 按原值导入')}
+          {source.provider
+            ? tr('美元 · 按拆分调整 · 美股交易日')
+            : source.custom
+              ? tr('自建数据集 · 原币种')
+              : source.format === 'parquet'
+                ? tr('本机 Parquet · 按原值导入')
+                : tr('本机 CSV · 按原值导入')}
         </span>
       </search>
+      {source.custom && checks.selection.size > 0 && (
+        <div className="db-selection">
+          <span role="status">{tr('已选 {0} 只个股', checks.selection.size)}</span>
+          <button type="button" className="plain accent" onClick={checks.clear}>
+            {tr('清空选择')}
+          </button>
+          <Button
+            type="button"
+            className="arc-ui studio-control button delete-trigger"
+            variant="danger"
+            aria-haspopup="dialog"
+            onClick={() => remove(true)}
+          >
+            <ListMinus size={16} aria-hidden />
+            {tr('移除个股')}
+          </Button>
+        </div>
+      )}
+      {removing && (
+        <ConfirmDelete
+          title={tr('移除个股')}
+          detail={tr(
+            '从“{0}”移除 {1} 只个股，保留原始行情和其他数据集。',
+            source.name,
+            checks.selection.size,
+          )}
+          close={() => remove(false)}
+          confirmLabel={tr('确认移除')}
+          remove={async () => saved(await saveMembers(source, [...checks.selection.keys()]))}
+        >
+          <div className="db-stock-tags">
+            {[...checks.selection.keys()].map((c) => (
+              <code key={c}>{c}</code>
+            ))}
+          </div>
+        </ConfirmDelete>
+      )}
       {list.length ? (
         <TableScroll className="db-instruments" label={tr('标的行情')}>
           <Table>
             <TableCaption className="sr-only">{tr('{0} 最近交易日行情', datasetName(source))}</TableCaption>
             <TableHeader>
               <TableRow>
+                {source.custom && (
+                  <TableHead scope="col" className="db-check-cell">
+                    {checks.all(list)}
+                  </TableHead>
+                )}
                 <TableHead scope="col">{tr('标的')}</TableHead>
                 {hasMarket && (
                   <TableHead scope="col" className="db-market">
@@ -352,11 +528,23 @@ function Instruments({ items, source }: { items: Instrument[]; source: Dataset }
                   <TableRow
                     key={item.code}
                     className="selectable"
+                    data-checked={checks.selection.has(item.code) || undefined}
                     onClick={(event) => {
-                      event.currentTarget.querySelector('button')?.focus({ preventScroll: true })
+                      event.currentTarget
+                        .querySelector<HTMLButtonElement>('.db-symbol')
+                        ?.focus({ preventScroll: true })
                       inspect(item)
                     }}
                   >
+                    {source.custom && (
+                      <TableCell className="db-check-cell" onClick={(e) => e.stopPropagation()}>
+                        <StockCheck
+                          label={tr('选择 {0}', item.code)}
+                          checked={checks.selection.has(item.code)}
+                          change={(v) => checks.toggle([item], v)}
+                        />
+                      </TableCell>
+                    )}
                     <TableHead scope="row">
                       <button
                         type="button"
@@ -374,9 +562,7 @@ function Instruments({ items, source }: { items: Instrument[]; source: Dataset }
                       <TableCell className="db-market">{marketLabel(item, source) || '—'}</TableCell>
                     )}
                     <TableCell className="db-range">
-                      <time dateTime={start}>{start}</time>
-                      <span> - </span>
-                      <time dateTime={last[0]}>{last[0]}</time>
+                      <StockRange start={start} end={last[0]} />
                     </TableCell>
                     <TableCell className={'db-mini ' + tone(trail[trail.length - 1] - trail[0])}>
                       <Sparkline values={trail} />
@@ -397,17 +583,12 @@ function Instruments({ items, source }: { items: Instrument[]; source: Dataset }
         </TableScroll>
       ) : (
         <Empty icon={Search} title={tr('没有匹配的标的')}>
-          <button className="button" type="button" onClick={() => search('')}>
+          <button className="button" type="button" onClick={() => paging.change('')}>
             {tr('显示全部标的')}
           </button>
         </Empty>
       )}
-      {pages > 1 && (
-        <div className="arc-ui db-pager">
-          <span>{tr('第 {0} / {1} 页', page, pages)}</span>
-          <Pagination label={tr('标的分页')} page={page} pageCount={pages} onPageChange={setPage} />
-        </div>
-      )}
+      <StockPages count={matchesQuery.length} paging={paging} />
       {selected && <DailyPrices source={source} item={selected} close={() => inspect(null)} />}
     </>
   )

@@ -35,7 +35,9 @@ export function selectionIssue({ longPct = defaultTailPct, shortPct = defaultTai
     ? serviceText('做多和做空比例之和不能超过 100%')
     : ''
 }
+export type MarketGroup = 'CN' | 'US' | 'HK' | 'ETF' | 'other'
 export type Dataset = {
+  group?: MarketGroup
   id: string
   name: string
   start: string
@@ -45,6 +47,10 @@ export type Dataset = {
   fields: string[]
   rows?: number
   provider?: string
+  format?: 'csv' | 'parquet'
+  custom?: boolean
+  draft?: boolean
+  revision?: string
 }
 export function datasetSelection(d: Dataset, topK: number): Partial<Config> {
   return { dataset: d.id, start: d.start, end: d.end, extraRanges: undefined, topK: Math.min(topK, d.count) }
@@ -282,6 +288,7 @@ export type Bootstrap = {
   nodes: NodeConfig[]
   templates: Template[]
   datasets: Dataset[]
+  draftDatasets?: Dataset[]
   fields: string[]
   functions: Record<string, [string, string]>
   limit: number
@@ -482,10 +489,11 @@ export const paramsText = (p: Record<string, number>) =>
     .join('  ·  ') || tr('固定因子')
 export const errorText = (e: unknown) => (e instanceof Error ? e.message : tr('操作失败，请重试'))
 export const message = (e: unknown) => serviceText(errorText(e))
-export function isStale(cfg: Config, run: RunView) {
+export function isStale(cfg: Config, run: RunView, source?: Dataset) {
   const { config } = run
   const settings = ['code', 'dataset', 'start', 'end', 'mode', 'topK', 'rebalance', 'feeBps', 'lag'] as const
   return (
+    run.source?.revision !== source?.revision ||
     settings.some((key) => cfg[key] !== config[key]) ||
     (cfg.mode === 'long_short' &&
       ((cfg.longPct ?? defaultTailPct) !== (config.longPct ?? defaultTailPct) ||
@@ -508,7 +516,7 @@ export function dataIssue(
   allowReplica = false,
 ) {
   if (remote && cfg.dataset.startsWith('csv-') && !allowReplica)
-    return tr('CSV 和下载的行情仅支持本机显卡或已同步的自动准备节点。')
+    return tr('CSV、Parquet、下载行情和自建数据集仅支持本机显卡或已同步的自动准备节点。')
   if (!needsLocalData) return ''
   if (!source) return tr('当前策略引用的数据集不可用，请重新导入或选择其他行情。')
   if (usePackage && source.count > 8192) return tr('轻量运行包最多支持 8192 个标的，请改用已有项目。')
@@ -753,14 +761,21 @@ export async function api<T>(
   headers?: HeadersInit,
 ): Promise<T> {
   const upload = data instanceof File
+  const uploadHeaders = new Headers(headers)
+  if (upload) {
+    uploadHeaders.set('X-Studio', '1')
+    if (!uploadHeaders.has('X-Filename'))
+      uploadHeaders.set(
+        'X-Filename',
+        encodeURIComponent(data.name.replace(/\.(csv|parquet|parquest|pq)$/i, '')),
+      )
+  }
   const options: RequestInit =
     data === undefined
       ? { headers }
       : {
           method: 'POST',
-          headers: upload
-            ? { 'X-Studio': '1', 'X-Filename': encodeURIComponent(data.name.replace(/\.csv$/i, '')) }
-            : { 'X-Studio': '1', 'Content-Type': 'application/json' },
+          headers: upload ? uploadHeaders : { 'X-Studio': '1', 'Content-Type': 'application/json' },
           body: upload ? data : JSON.stringify(data),
         }
   let response: Response

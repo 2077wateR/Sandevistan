@@ -99,7 +99,9 @@ Choose **Edit** to change a draft in place while keeping the current strategy op
 <a id="database"></a>
 ### Database · Inspect market data
 
-Import a CSV, search for a symbol and check its date coverage before selecting **Use for backtest**. The example file `SDV-160.csv` was generated from the simulated market for this tour.
+Filter the **Stock library** by market or source. Select stocks across pages and choose **Add to dataset** to create or update a local dataset. In **My datasets**, you can rename it, add or remove members, or delete it. Each dataset keeps its own copy of daily prices.
+
+**Add CSV** and **Add Parquet** open a form showing required fields, optional columns and a downloadable example. Choose a file, confirm its name and market, then select **Import file**. Check date coverage before selecting **Use for backtest**. The example file `SDV-160.csv` was generated from the simulated market for this tour.
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-database-mobile-dark.png">
@@ -164,7 +166,7 @@ The GPU button in the top bar opens the device picker. **Adaptive** reduces work
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-gpu-picker-dark.png">
   <img src="./assets/studio/en-gpu-picker-light.png" alt="Compute device picker in Adaptive mode with only GPU 0 selected" width="540" loading="lazy"></picture></p>
 
-**Add remote GPU** opens the connection form. Review the [multi-GPU setup guide](./studio/README.md#本机和远程显卡一起回测) before approving a transfer. For imported CSV and Twelve Data backtests, use local GPUs or [sync the selected dataset](./studio/README.md#提前同步日线行情) to each trusted auto-setup node first.
+**Add remote GPU** opens the connection form. Review the [multi-GPU setup guide](./studio/README.md#本机和远程显卡一起回测) before approving a transfer. For custom datasets, CSV, Parquet and Twelve Data backtests, use local GPUs or [sync the selected dataset](./studio/README.md#提前同步日线行情) to each trusted auto-setup node first.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-node-dark.png">

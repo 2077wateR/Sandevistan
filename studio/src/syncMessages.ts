@@ -18,20 +18,20 @@ export const syncMessages = {
     '컴퓨팅 리소스의 시세 사전 동기화에서 먼저 “{0}”을(를) {1}에 동기화하세요.',
     '先に計算リソースの「相場データの事前同期」で「{0}」を {1} に同期してください。',
   ],
-  'CSV 和下载的行情仅支持本机显卡或已同步的自动准备节点。': [
-    'CSV and downloaded data require a local GPU or a synced auto-setup node.',
-    'CSV와 다운로드한 시세는 로컬 GPU 또는 동기화된 자동 준비 노드에서만 사용할 수 있습니다.',
-    'CSV とダウンロードした相場データは、ローカル GPU または同期済みの自動準備ノードで使用できます。',
+  'CSV、Parquet、下载行情和自建数据集仅支持本机显卡或已同步的自动准备节点。': [
+    'CSV, Parquet, downloaded and custom datasets require a local GPU or a synced auto-setup node.',
+    'CSV, Parquet, 다운로드한 시세와 사용자 데이터 세트는 로컬 GPU 또는 동기화된 자동 준비 노드에서만 사용할 수 있습니다.',
+    'CSV、Parquet、ダウンロード済みおよびカスタムのデータセットは、ローカル GPU または同期済みの自動準備ノードで使用できます。',
   ],
-  '导入的 CSV 或下载的行情需先同步到所选节点，或选择本机 GPU': [
-    'Sync imported CSV or downloaded data to the selected node first, or choose a local GPU.',
-    '가져온 CSV 또는 다운로드한 시세를 선택한 노드에 먼저 동기화하거나 로컬 GPU를 선택하세요.',
-    '取り込んだ CSV またはダウンロードした相場データを先に対象ノードに同期するか、ローカル GPU を選択してください。',
+  'CSV、Parquet、下载行情和自建数据集需先同步到所选节点，或选择本机 GPU': [
+    'Sync CSV, Parquet, downloaded or custom datasets to the selected node first, or choose a local GPU.',
+    'CSV, Parquet, 다운로드한 시세 또는 사용자 데이터 세트를 선택한 노드에 먼저 동기화하거나 로컬 GPU를 선택하세요.',
+    'CSV、Parquet、ダウンロード済みまたはカスタムのデータセットを先に対象ノードに同期するか、ローカル GPU を選択してください。',
   ],
-  '只同步对齐后的日线数据，原始 CSV 文件和标的详情保留在本机。': [
-    'Only aligned daily data is synced. Original CSV files and instrument details stay on this computer.',
-    '정렬된 일봉 데이터만 동기화합니다. 원본 CSV 파일과 종목 상세 정보는 로컬에 유지됩니다.',
-    '日付を揃えた日足データのみ同期します。元の CSV ファイルと銘柄の詳細はこの端末に残ります。',
+  '只同步对齐后的日线数据，原始 CSV、Parquet 文件和标的详情保留在本机。': [
+    'Only aligned daily data is synced. Original CSV and Parquet files and instrument details stay on this computer.',
+    '정렬된 일봉 데이터만 동기화합니다. 원본 CSV 및 Parquet 파일과 종목 상세 정보는 로컬에 유지됩니다.',
+    '日付を揃えた日足データのみ同期します。元の CSV、Parquet ファイルと銘柄の詳細はこの端末に残ります。',
   ],
   '删除本机行情会保留远端副本。如需一并删除，请先在「行情预同步」中清除副本。': [
     'Deleting local data leaves remote copies in place. To remove them too, clear them in Market data sync first.',

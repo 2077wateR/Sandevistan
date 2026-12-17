@@ -277,7 +277,8 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
   }
   const [tab, setTab] = useState<Tab>('grid')
   const [mode, setMode] = useState<ChartMode>('gain')
-  const check = useStrategyCheck(cfg)
+  const source = info.datasets.find((d) => d.id === cfg.dataset)
+  const check = useStrategyCheck(cfg, source?.revision)
   const validation = check?.error ?? null
   const checked = check?.result ?? null
   const [notice, notify] = useState<{ text: string; bad: boolean; copyId?: string } | null>(null)
@@ -477,7 +478,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     close()
   }
   const selectDataset = (item: Dataset, periods: 'keep' | 'all') => {
-    if (cfg.dataset === item.id) return
+    if (cfg.dataset === item.id && cfg.topK <= item.count && !rangeIssue(cfg, item)) return
     const selection = datasetSelection(item, cfg.topK)
     if (periods === 'keep' && !rangeIssue(cfg, item)) {
       update({ dataset: item.id, topK: selection.topK }, true)
@@ -531,6 +532,17 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     close()
   }
   const updateHistory = (history: Summary[]) => setInfo((i) => ({ ...i, history }))
+  const library = useMemo(
+    () => [...info.datasets, ...(info.draftDatasets ?? [])],
+    [info.datasets, info.draftDatasets],
+  )
+  function changeDatasets(next: Dataset[]) {
+    setInfo((prev) => ({
+      ...prev,
+      datasets: next.filter((d) => !d.draft),
+      draftDatasets: next.filter((d) => d.draft),
+    }))
+  }
   const datasetReferences = (id: string) => store.list.filter((s) => s.config.dataset === id).length
   const removeSummaries = async (ids: string[]) => {
     const history = await api<Summary[]>('runs/remove', ids.length === 1 ? { id: ids[0] } : { ids })
@@ -570,7 +582,6 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     return () => controller.abort()
   }, [reportId, store.id, streaming, openWindows, fail])
   const { row, loading: loadingRow, error: rowError, retry: retryRow } = useDetail(run, rangeIndex, rowId)
-  const source = info.datasets.find((d) => d.id === cfg.dataset)
   const inputIssue =
     usePackage && hardware && !hardware.cards.some((g) => g.available)
       ? tr('自动准备需要本机 CUDA 显卡处理行情，请改用远端已有项目。')
@@ -904,7 +915,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
               pause={pause}
               resume={() => void submit(false, report?.id)}
               disabled={disabled}
-              stale={!!report && (isStale(cfg, report) || cfg.name !== report.config.name)}
+              stale={!!report && (isStale(cfg, report, source) || cfg.name !== report.config.name)}
               restore={() => report && apply({ extraRanges: undefined, ...report.config })}
             />
             {picker.parallel && selected.length > 0 && !staleCards && (
@@ -980,7 +991,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
                 changeRange={selectRange}
                 rowId={rowId}
                 row={row}
-                stale={!!run && isStale(cfg, run)}
+                stale={!!run && isStale(cfg, run, source)}
                 mode={mode}
                 change={setMode}
                 select={selectRow}
@@ -1031,19 +1042,14 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
           )}
           {page === 'database' && (
             <DatabasePage
-              datasets={info.datasets}
+              datasets={library}
               current={cfg.dataset}
               references={datasetReferences}
               removed={(datasets) => {
-                setInfo((prev) => ({ ...prev, datasets }))
+                changeDatasets(datasets)
                 toast(tr('已删除本机行情副本'))
               }}
-              imported={(item) =>
-                setInfo((prev) => ({
-                  ...prev,
-                  datasets: [...prev.datasets.filter((d) => d.id !== item.id), item],
-                }))
-              }
+              imported={(item) => changeDatasets([...library.filter((d) => d.id !== item.id), item])}
               onUse={(item) => {
                 selectDataset(item, 'all')
                 go('work')
@@ -1126,8 +1132,8 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
           <Settings
             config={cfg}
             apply={apply}
-            datasets={info.datasets}
-            changeDatasets={(datasets) => setInfo((i) => ({ ...i, datasets }))}
+            datasets={library}
+            changeDatasets={changeDatasets}
             references={datasetReferences}
             datesOnly={modal === 'dates'}
             close={close}

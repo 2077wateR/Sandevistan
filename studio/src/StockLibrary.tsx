@@ -1,0 +1,344 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowLeft, ChevronRight, CircleAlert, ListPlus, Search } from 'lucide-react'
+import { api, message, type Dataset } from './model.ts'
+import { tr } from './i18n.ts'
+import { datasetLabel } from './display.ts'
+import {
+  groupName,
+  instrumentLabel,
+  marketGroups,
+  matches,
+  number,
+  stockList,
+  type Stock,
+  type StockCatalog,
+  type Instrument,
+} from './marketData.ts'
+import { Empty, Loading, Segmented, SelectField } from './ui.tsx'
+import { DatasetEditor, type SelectionTarget } from './DatasetEditor.tsx'
+import { DailyPrices } from './DailyPrices.tsx'
+import {
+  StockCheck,
+  StockPages,
+  StockRange,
+  StockSearch,
+  useStockChecks,
+  useStockPage,
+} from './StockTable.tsx'
+import { TableScroll } from './TableScroll.tsx'
+import { Button } from './prism/shared/arc/free/button/button'
+import {
+  Table,
+  TableBody,
+  TableCaption,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from './prism/shared/dashboardcn/primitives/table'
+
+export function StockLibrary({
+  datasets,
+  target,
+  cancel,
+  saved,
+}: {
+  datasets: Dataset[]
+  target?: SelectionTarget
+  cancel: () => void
+  saved: (data: Dataset) => void
+}) {
+  const [catalog, load] = useState<StockCatalog>()
+  const [error, fail] = useState('')
+  const [attempt, retry] = useState(0)
+  const [group, setGroup] = useState('all')
+  const [sourceId, setSource] = useState('all')
+  const [adding, add] = useState(false)
+  const [detail, show] = useState<{ item: Instrument; source: Dataset }>()
+  const [loadingCode, loading] = useState('')
+  const request = useRef<AbortController | null>(null)
+  const paging = useStockPage()
+  const checks = useStockChecks<Stock>()
+  const selected = [...checks.selection.values()]
+  useEffect(() => {
+    const controller = new AbortController()
+    api<StockCatalog>('stocks', undefined, controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) load(data)
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) fail(message(e))
+      })
+    return () => {
+      controller.abort()
+      request.current?.abort()
+    }
+  }, [attempt])
+
+  const sources = useMemo(() => new Map(datasets.map((d) => [d.id, d])), [datasets])
+  const choices = useMemo(() => {
+    const ids = new Set(catalog?.items.map((i) => i.source))
+    return datasets.filter((d) => ids.has(d.id))
+  }, [catalog, datasets])
+  const stocks = useMemo(
+    () => stockList(catalog?.items ?? [], sources, sourceId === 'all' ? '' : sourceId),
+    [catalog, sources, sourceId],
+  )
+  const groups = marketGroups().filter(
+    (m) => m.value === 'CN' || m.value === 'US' || catalog?.items.some((s) => s.group === m.value),
+  )
+  const results = stocks.filter(
+    (s) =>
+      (group === 'all' || s.group === group) &&
+      (!paging.query.trim() ||
+        matches(s, paging.query, sources.get(s.source)) ||
+        groupName(s.group).includes(paging.query.trim())),
+  )
+  const list = paging.visible(results)
+  function unavailable(s: Stock) {
+    const chosen = checks.selection.get(s.code)
+    return target?.codes.has(s.code) || (!!chosen && chosen.source !== s.source)
+  }
+  const selectable = list.filter((s) => !unavailable(s))
+  async function inspect(stock: Stock) {
+    request.current?.abort()
+    const controller = (request.current = new AbortController())
+    loading(stock.code)
+    fail('')
+    try {
+      const item = await api<Instrument>(
+        'stocks/detail',
+        { source: stock.source, code: stock.code },
+        controller.signal,
+      )
+      if (!controller.signal.aborted) show({ item, source: sources.get(stock.source)! })
+    } catch (e) {
+      if (!controller.signal.aborted) fail(message(e))
+    } finally {
+      if (!controller.signal.aborted) loading('')
+    }
+  }
+  function reset() {
+    paging.change('')
+    setGroup('all')
+    setSource('all')
+  }
+  return (
+    <section className="panel db-main" aria-label={tr('个股库')}>
+      <header className="db-main-head">
+        <h2>{target ? tr('为“{0}”添加个股', target.dataset.name) : tr('个股库')}</h2>
+        <div className="db-actions">
+          {target && (
+            <Button
+              type="button"
+              variant="secondary"
+              className="arc-ui studio-control button"
+              onClick={cancel}
+            >
+              <ArrowLeft size={16} aria-hidden />
+              {tr('返回数据集')}
+            </Button>
+          )}
+          <Button
+            type="button"
+            className="arc-ui studio-control button primary"
+            disabled={!selected.length}
+            aria-haspopup="dialog"
+            onClick={() => add(true)}
+          >
+            <ListPlus size={16} aria-hidden />
+            {tr('添加到数据集')}
+          </Button>
+        </div>
+      </header>
+      {!catalog ? (
+        error ? (
+          <Empty icon={CircleAlert} title={tr('个股库加载失败')} detail={error}>
+            <Button
+              variant="secondary"
+              type="button"
+              className="arc-ui studio-control button"
+              onClick={() => {
+                fail('')
+                retry((i) => i + 1)
+              }}
+            >
+              {tr('重新加载')}
+            </Button>
+          </Empty>
+        ) : (
+          <Loading label={tr('正在读取本机行情')} />
+        )
+      ) : (
+        <>
+          <search className="db-filter db-stock-filter">
+            <div className="db-group-switch">
+              <Segmented
+                label={tr('市场分类')}
+                items={[['all', tr('全部')], ...groups.map((m) => [m.value, m.label] as const)]}
+                value={group}
+                change={(next) => {
+                  setGroup(next)
+                  paging.setPage(1)
+                }}
+              />
+            </div>
+            <StockSearch paging={paging} />
+            <SelectField
+              className="label-hidden db-source-picker"
+              label={tr('行情来源')}
+              name="source"
+              value={sourceId}
+              options={[
+                { value: 'all', label: tr('全部来源') },
+                ...choices.map((d) => ({ value: d.id, label: datasetLabel(d, choices) })),
+              ]}
+              onValueChange={(v) => {
+                setSource(v)
+                paging.setPage(1)
+              }}
+            />
+          </search>
+          <div className="db-selection">
+            <span role="status">
+              {tr('{0} 个标的', number(results.length))} · {tr('已选 {0} 只个股', selected.length)}
+            </span>
+            {!!selected.length && (
+              <button className="plain accent" type="button" onClick={checks.clear}>
+                {tr('清空选择')}
+              </button>
+            )}
+            {!!loadingCode && <span role="status">{tr('正在读取 {0} 的日线', loadingCode)}</span>}
+          </div>
+          {!!catalog.unavailable.length && (
+            <p className="db-info">
+              {tr('以下来源缺少有效代码或日线明细，暂不可选。')}
+              {catalog.unavailable.map((id) => sources.get(id)?.name ?? id).join(' · ')}
+            </p>
+          )}
+          {error && (
+            <p role="alert" className="warning">
+              {error}
+            </p>
+          )}
+          {list.length ? (
+            <TableScroll className="db-instruments db-stock-list" label={tr('个股列表')}>
+              <Table>
+                <TableCaption className="sr-only">{tr('按市场选择个股')}</TableCaption>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead scope="col" className="db-check-cell">
+                      {checks.all(selectable)}
+                    </TableHead>
+                    <TableHead scope="col">{tr('标的')}</TableHead>
+                    <TableHead scope="col" className="db-market">
+                      {tr('市场')}
+                    </TableHead>
+                    <TableHead scope="col" className="db-range">
+                      {tr('数据时间段')}
+                    </TableHead>
+                    <TableHead scope="col" className="db-origin">
+                      {tr('行情来源')}
+                    </TableHead>
+                    <TableHead scope="col" className="db-more">
+                      {tr('明细')}
+                    </TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {list.map((s) => {
+                    const source = sources.get(s.source)!
+                    const label = instrumentLabel(s, source)
+                    const checked = checks.selection.get(s.code)?.source === s.source
+                    const locked = unavailable(s)
+                    return (
+                      <TableRow
+                        key={s.source + ':' + s.code}
+                        className="selectable"
+                        data-checked={checked || undefined}
+                        onClick={() => {
+                          if (!locked) checks.toggle([s], !checked)
+                        }}
+                      >
+                        <TableCell className="db-check-cell">
+                          <StockCheck
+                            label={tr('选择 {0}', s.code)}
+                            checked={checked}
+                            disabled={locked}
+                            change={(v) => checks.toggle([s], v)}
+                          />
+                        </TableCell>
+                        <TableHead scope="row">
+                          <button
+                            type="button"
+                            className="db-symbol"
+                            aria-haspopup="dialog"
+                            aria-label={tr('查看 {0} 日线', s.code)}
+                            aria-description={label}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              void inspect(s)
+                            }}
+                          >
+                            <strong>{s.code}</strong>
+                            {label && <span>{label}</span>}
+                            {locked && (
+                              <span>
+                                {target?.codes.has(s.code) ? tr('已在数据集中') : tr('已选其他来源')}
+                              </span>
+                            )}
+                          </button>
+                        </TableHead>
+                        <TableCell className="db-market">{groupName(s.group)}</TableCell>
+                        <TableCell className="db-range">
+                          <StockRange start={s.start} end={s.end} />
+                        </TableCell>
+                        <TableCell className="db-origin">{datasetLabel(source, choices)}</TableCell>
+                        <TableCell className="db-more">
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            aria-label={s.code + ' ' + tr('日线明细')}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              void inspect(s)
+                            }}
+                          >
+                            <ChevronRight size={16} aria-hidden />
+                          </button>
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </Table>
+            </TableScroll>
+          ) : (
+            <Empty
+              icon={Search}
+              title={stocks.length || catalog.items.length ? tr('没有匹配的标的') : tr('个股库暂无行情')}
+              detail={catalog.items.length ? '' : tr('添加 CSV 或 Parquet 文件后，可在这里选择个股。')}
+            >
+              {!!catalog.items.length && (
+                <button className="button" type="button" onClick={reset}>
+                  {tr('显示全部标的')}
+                </button>
+              )}
+            </Empty>
+          )}
+          <StockPages count={results.length} paging={paging} />
+        </>
+      )}
+      {adding && (
+        <DatasetEditor
+          datasets={datasets}
+          target={target?.dataset}
+          stocks={selected}
+          close={() => add(false)}
+          saved={saved}
+        />
+      )}
+      {detail && <DailyPrices {...detail} close={() => show(undefined)} />}
+    </section>
+  )
+}

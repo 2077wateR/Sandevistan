@@ -8,7 +8,7 @@ import json
 import os
 import re
 import tempfile
-from datetime import date
+from datetime import date, datetime, time
 from pathlib import Path
 
 import numpy as np
@@ -27,8 +27,9 @@ DEMO_DATES = np.arange("2022-01-03", "2026-04-18", dtype="datetime64[D]")
 DEMO_DATES = DEMO_DATES[np.is_busday(DEMO_DATES)]
 DEMO_COUNT = 160
 DEMO_SEED = 138
-REPLICA_REQUIRED = "导入的 CSV 或下载的行情需先同步到所选节点，或选择本机 GPU"
+REPLICA_REQUIRED = "CSV、Parquet、下载行情和自建数据集需先同步到所选节点，或选择本机 GPU"
 MAX_RANGES = 32
+_MIN_PRICE = float(np.finfo("f").tiny)
 
 
 def requested_ranges(cfg):
@@ -64,7 +65,9 @@ def calendar_dates(key):
         return daily_data()[0]
     if key == "demo":
         return DEMO_DATES
-    with np.load(csv_path(key).with_suffix(".npz"), allow_pickle=False) as data:
+    base = csv_path(key)
+    with file_lock, np.load(base.with_suffix(".npz"), allow_pickle=False) as data:
+        saved_dataset(base)
         return data["dates"]
 
 
@@ -107,7 +110,7 @@ def demo_meta():
     return dataset_meta("demo", "模拟市场", DEMO_DATES, DEMO_COUNT, FIELDS)
 
 
-def datasets():
+def datasets(*, include_drafts=False):
     result = []
     if (DAILY / "dates.npy").is_file():
         try:
@@ -118,7 +121,9 @@ def datasets():
     with file_lock:
         for path in sorted((STATE / "datasets").glob("*.json")):
             if path.with_suffix(".npz").is_file():
-                result.append(json.loads(path.read_bytes()))
+                data = json.loads(path.read_bytes())
+                if include_drafts or not data.get("draft"):
+                    result.append(data)
     return result
 
 
@@ -155,81 +160,181 @@ def demo(device):
     }
 
 
-def csv_fields(reader):
-    headers = reader.fieldnames or []
+def _fields(headers, kind):
     if not {"date", "code", "close"} <= set(headers) or len(set(headers)) != len(headers):
-        raise ValueError("CSV 表头至少需要 date,code,close，且字段不能重名")
+        raise ValueError(f"{kind} 表头至少需要 date,code,close，且字段不能重名")
     return [k for k in BASE if k in headers]
 
 
-def csv_observation(row, keys, line):
+def csv_fields(reader):
+    return _fields(reader.fieldnames or [], "CSV")
+
+
+def _day(value):
+    if isinstance(value, datetime):
+        if value.tzinfo is not None or value.time() != time.min:
+            raise ValueError
+        value = value.date()
+    if isinstance(value, date):
+        return value.isoformat()
+    return date.fromisoformat(value.strip()).isoformat()
+
+
+def csv_observation(row, keys, line, kind="CSV"):
     try:
-        day = date.fromisoformat(row["date"].strip()).isoformat()
-        code = row["code"].strip()
-        if not code or len(code) > 48 or None in row:
+        day = _day(row["date"])
+        raw_code = row["code"]
+        code = str(raw_code) if type(raw_code) is int else raw_code.strip()
+        if not code or len(code) > 48 or None in row or not code.isprintable():
+            raise ValueError
+        if any(isinstance(row[k], bool) for k in keys):
             raise ValueError
         values = {k: float(row[k]) for k in keys}
-        if any(not (0 <= v <= 1e18) for v in values.values()) or values["close"] <= 0:
+        if any(not (0 <= v <= 1e18) for v in values.values()) or values["close"] < _MIN_PRICE:
             raise ValueError
-    except (AttributeError, TypeError, ValueError, KeyError):
-        raise ValueError(f"CSV 第 {line} 行字段、数值无效或日期与代码重复") from None
+    except (AttributeError, TypeError, ValueError, KeyError, OverflowError):
+        raise ValueError(f"{kind} 第 {line} 行字段、数值无效或日期与代码重复") from None
     return day, code, values
 
 
-def import_csv(payload, name, *, instruments=None):
-    """Keep the original observations separate from the aligned float32 panel."""
-    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 48:
+def _polars():
+    try:
+        import polars as pl
+    except ImportError as exc:
+        raise ValueError("Parquet 需要 Polars，请在工作台环境安装 sandevistan[io]") from exc
+    return pl
+
+
+def example(parquet):
+    rows = (
+        b"date,code,close,volume\n2025-01-02,000001.SZ,10.2,10000\n2025-01-02,600000.SH,21,13980\n"
+        b"2025-01-03,000001.SZ,10.5,13000\n2025-01-03,600000.SH,20.6,12980\n"
+        b"2025-01-06,000001.SZ,10.9,10500\n2025-01-06,600000.SH,20.1,13500\n"
+    )
+    if not parquet:
+        return rows, "text/csv; charset=utf-8"
+    output = io.BytesIO()
+    _polars().read_csv(rows, try_parse_dates=True).write_parquet(output)
+    return output.getvalue(), "application/vnd.apache.parquet"
+
+
+def _parquet_rows(payload):
+    pl = _polars()
+    try:
+        schema = pl.read_parquet_schema(io.BytesIO(payload))
+        keys = _fields(list(schema), "Parquet")
+        columns = [k for k in ("date", "code", *keys, "name", "market") if k in schema]
+        if any(schema[k].is_nested() or schema[k] == pl.Binary for k in columns):
+            raise ValueError("Parquet 需要普通日期、文本或数字列")
+        frame = pl.read_parquet(
+            io.BytesIO(payload), columns=columns, n_rows=200001, parallel="none", low_memory=True
+        )
+    except (pl.exceptions.PolarsError, pl.exceptions.PanicException, OSError, EOFError) as exc:
+        raise ValueError("无法读取 Parquet，请检查文件是否完整、格式是否正确") from exc
+    if frame.height > 200000:
+        raise ValueError("Parquet 最多支持 20 万行")
+    return keys, frame.iter_rows(named=True)
+
+
+def import_parquet(payload, name, *, group="auto"):
+    return _import_prices(payload, name, "Parquet", group)
+
+
+def import_csv(payload, name, *, instruments=None, group="auto"):
+    return _import_prices(payload, name, "CSV", group, instruments)
+
+
+def dataset_name(name):
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 48 or not name.strip().isprintable():
         raise ValueError("数据集名称应为 1 到 48 个字符")
-    key = "csv-" + hashlib.sha256(payload).hexdigest()[:20]
+    return name.strip()
+
+
+def saved_meta(key, name, dates, count, keys, rows):
+    """Keep partial universes in the library until they can form a backtest panel."""
+    fields = [*keys, "returns"] if keys else []
+    if "amount" in keys and "volume" in keys:
+        fields.append("vwap")
+    if count < 2 or len(dates) < 3:
+        return {
+            "id": key, "name": name, "start": str(dates[0]) if len(dates) else "",
+            "end": str(dates[-1]) if len(dates) else "", "count": count,
+            "days": len(dates), "fields": fields, "rows": rows, "draft": True,
+        }
+    return dataset_meta(key, name, dates, count, fields) | {"rows": rows}
+
+
+def _import_prices(payload, name, kind, group, instruments=None):
+    """Unify row validation and alignment while preserving existing CSV identities."""
+    name = dataset_name(name)
+    if group not in ("auto", "CN", "US", "HK", "ETF", "other"):
+        raise ValueError("市场分类无效")
+    digest = hashlib.sha256(payload)
+    if group != "auto":
+        digest.update(b"\0market=" + group.encode())
+    key = "csv-" + digest.hexdigest()[:20]
     base = csv_path(key)
     with file_lock:
         if instruments is None and all(base.with_suffix(s).is_file() for s in (".json", ".npz", ".bars")):
             existing = json.loads(base.with_suffix(".json").read_bytes())
             if existing.get("provider"):
                 return existing
-    try:
-        reader = csv.DictReader(io.StringIO(payload.decode("utf-8-sig"), newline=""), strict=True)
-    except UnicodeError as exc:
-        raise ValueError("请使用 UTF-8 编码的 CSV 文件") from exc
-    keys = csv_fields(reader)
+    if kind == "CSV":
+        try:
+            reader = csv.DictReader(io.StringIO(payload.decode("utf-8-sig"), newline=""), strict=True)
+        except UnicodeError as exc:
+            raise ValueError("请使用 UTF-8 编码的 CSV 文件") from exc
+        keys = csv_fields(reader)
+    else:
+        keys, reader = _parquet_rows(payload)
     rows = {}
-    for line, row in enumerate(reader, 2):
-        day, code, values = csv_observation(row, keys, line)
+    details = {}
+    for line, row in enumerate(reader, 2 if kind == "CSV" else 1):
+        if len(rows) >= 200000:
+            raise ValueError(f"{kind} 最多支持 20 万行")
+        day, code, values = csv_observation(row, keys, line, kind)
         if (day, code) in rows:
-            raise ValueError(f"CSV 第 {line} 行字段、数值无效或日期与代码重复")
-        if line > 200001:
-            raise ValueError("CSV 最多支持 20 万行")
+            raise ValueError(f"{kind} 第 {line} 行字段、数值无效或日期与代码重复")
         rows[day, code] = values
+        if instruments is None:
+            item = details.setdefault(code, {})
+            for column, attr in (("name", "label"), ("market", "market")):
+                value = row.get(column)
+                if value is None or value == "":
+                    continue
+                if not isinstance(value, str) or len(value) > 120 or not value.isprintable():
+                    raise ValueError(f"{kind} 第 {line} 行名称或市场无效，同一代码请保持一致")
+                value = value.strip()
+                if value and item.setdefault(attr, value) != value:
+                    raise ValueError(f"{kind} 第 {line} 行名称或市场无效，同一代码请保持一致")
+    if not rows:
+        raise ValueError("文件中没有日线记录")
     days = {d: i for i, d in enumerate(sorted({d for d, _ in rows}))}
     codes = {c: i for i, c in enumerate(sorted({c for _, c in rows}))}
     if len(days) * len(codes) > 3_000_000 or len(days) > 5000 or len(codes) > 10000:
         raise ValueError("对齐后的数据过大，请缩小时间或标的范围")
     dates = np.asarray(list(days), dtype="datetime64[D]")
-    fields = [*keys, "returns"]
-    if "amount" in keys and "volume" in keys:
-        fields.append("vwap")
-    meta = dataset_meta(key, name.strip(), dates, len(codes), fields)
-    meta["rows"] = len(rows)
+    meta = saved_meta(key, name, dates, len(codes), keys, len(rows))
     if instruments is not None:
         if set(instruments) != set(codes):
             raise ValueError("标的清单与行情代码不匹配")
         meta["provider"] = "Twelve Data"
-    # Do not turn missing trading days into fabricated rows in previews or exports.
+        details = instruments
+    else:
+        meta["format"] = kind.lower()
+        if group != "auto":
+            meta["group"] = group
     series = {code: [] for code in codes}
     panels = {k: np.full((len(days), len(codes)), np.nan, dtype="f") for k in keys}
     for (day, code), values in rows.items():
         series[code].append([day, *(values.get(k) for k in BASE)])
         for k in keys:
             panels[k][days[day], codes[code]] = values[k]
-    items = []
-    for code, bars in series.items():
-        bars.sort()
-        details = instruments[code] if instruments else {}
-        items.append({**details, "code": code, "bars": bars})
+    items = ({**details[code], "code": code, "bars": sorted(bars)} for code, bars in series.items())
     return store_csv(meta, dates, panels, items)
 
 
-def store_csv(meta, dates, panels, items):
+def store_csv(meta, dates, panels, items, *, guard=None):
     """Publish validated panels and stream one instrument at a time to the browser cache."""
     key = meta["id"]
     base = csv_path(key)
@@ -246,9 +351,31 @@ def store_csv(meta, dates, panels, items):
                 output.write(json.dumps(item, ensure_ascii=False, separators=(",", ":"), allow_nan=False))
             output.write("]")
         temp.with_suffix(".json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
-        with file_lock:
-            for suffix in (".npz", ".bars", ".json"):
-                temp.with_suffix(suffix).replace(base.with_suffix(suffix))
+        with guard() if guard else file_lock:
+            # Keep the old bundle recoverable until every replacement succeeds.
+            backups, published = [], []
+            try:
+                for suffix in (".npz", ".bars", ".json"):
+                    path = base.with_suffix(suffix)
+                    if path.exists():
+                        backup = temp.with_suffix(suffix + ".old")
+                        path.replace(backup)
+                        backups.append((backup, path))
+                    temp.with_suffix(suffix).replace(path)
+                    published.append(path)
+            except OSError:
+                for path in published:
+                    path.unlink(missing_ok=True)
+                for backup, path in backups:
+                    backup.replace(path)
+                raise
+    return meta
+
+
+def saved_dataset(base):
+    meta = json.loads(base.with_suffix(".json").read_bytes())
+    if meta.get("draft"):
+        raise ValueError("回测至少需要两个标的和三个交易日")
     return meta
 
 
@@ -289,7 +416,8 @@ def load_market(cfg, formula, device):
         meta = demo_meta()
     else:
         base = csv_path(key)
-        with np.load(base.with_suffix(".npz"), allow_pickle=False) as data:
+        with file_lock, np.load(base.with_suffix(".npz"), allow_pickle=False) as data:
+            meta = saved_dataset(base)
             dates = data["dates"]
             # NPZ members are compressed independently. Do not inflate unused
             # OHLC columns just to discard them when slicing the window.
@@ -297,7 +425,8 @@ def load_market(cfg, formula, device):
             if "vwap" in needed:
                 needed.add("amount")
             source = {k: data[k] for k in BASE if k in needed and k in data.files}
-        meta = json.loads(base.with_suffix(".json").read_bytes())
+            if "tradable_mask" in data.files:
+                source["tradable_mask"] = data["tradable_mask"]
     if cfg["mode"] == "top_k" and cfg["topK"] > meta["count"]:
         raise ValueError(f"持仓数超过数据集的 {meta['count']} 个标的")
     close = source["close"]

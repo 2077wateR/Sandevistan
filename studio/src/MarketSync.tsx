@@ -375,7 +375,7 @@ export function MarketSync({ control }: { control: SyncControl }) {
                 </p>
               )}
               {request.action === 'sync' && request.dataset.startsWith('csv-') && (
-                <p>{tr('只同步对齐后的日线数据，原始 CSV 文件和标的详情保留在本机。')}</p>
+                <p>{tr('只同步对齐后的日线数据，原始 CSV、Parquet 文件和标的详情保留在本机。')}</p>
               )}
               {issue && <Alert className="arc-ui studio-control studio-alert" tone="danger" title={issue} />}
             </div>
