@@ -2,7 +2,10 @@
 
 import triton
 import triton.language as tl
+from triton.experimental import gluon
+from triton.experimental.gluon import language as gl
 
+from .cross_triton import _cs_rank_radix_kernel, _sort_rank_row_radix
 from .epilogue import _finish
 from .eval import _scan_max, _scan_min
 
@@ -46,7 +49,26 @@ def _return_order(returns, indices, bounds, N: tl.int64, BLOCK: tl.constexpr):
     keys, original = _ordered(y, tl.abs(y) < float("inf"), col, False)
     left, right = _tie_bounds(keys, col, BLOCK)
     tl.store(indices + pos, original, col < N)
-    tl.store(bounds + pos, left | (right << 16), col < N)
+    # Same layout as _factor_metrics.cache_tie_bounds on the local GPU.
+    tl.store(bounds + pos, (left << 16) | right, col < N)
+
+
+@gluon.jit
+def _return_order_radix(returns, indices, bounds, days: gl.int64, N: gl.int64,
+                        keys_buf, indices_buf, BLOCK: gl.constexpr):
+    pid = gl.program_id(0)
+    layout: gl.constexpr = gl.BlockedLayout([1], [32], [gl.num_warps()], [0])
+    col = gl.arange(0, BLOCK, layout=layout)
+    scratch = pid * (2 * BLOCK)
+    for day in range(pid.to(gl.int64), days, gl.num_programs(0)):
+        pos = day * N + col
+        y = gl.load(returns + pos, col < N, other=float("nan"))
+        keys, original, _, _ = _sort_rank_row_radix(
+            y, gl.abs(y) < float("inf"), col, keys_buf + scratch, indices_buf + scratch, BLOCK,
+        )
+        left, right = _tie_bounds(keys, col, BLOCK)
+        gl.store(indices + pos, original, col < N)
+        gl.store(bounds + pos, (left << 16) | right, col < N)
 
 
 @triton.jit
@@ -62,8 +84,8 @@ def _paired_returns(x_rank, indices, bounds, out, N: tl.int64, stride: tl.int64,
     valid = tl.abs(x) < float("inf")
     count = valid.to(tl.int32)
     inclusive = tl.cumsum(count, 0)
-    before = tl.gather(inclusive - count, edges & 0xffff, axis=0)
-    through = tl.gather(inclusive, edges >> 16, axis=0)
+    before = tl.gather(inclusive - count, edges >> 16, axis=0)
+    through = tl.gather(inclusive, edges & 0xffff, axis=0)
     rank = (before + through + 1).to(tl.float32) * 0.5
     row = combo * tl.num_programs(0) + day
     tl.store(out + row * N + original, tl.where(valid, rank, float("nan")), col < N)
@@ -97,6 +119,15 @@ def _rank(source, paired, out, T: tl.int64, N: tl.int64, scale: tl.float64, bias
     tl.store(out + row * N + original, _finish(value, scale, bias, flags), original < N)
 
 
+@gluon.jit
+def _rank_radix(source, out, T: gl.int64, N: gl.int64, batch: gl.int64,
+                scale: gl.float64, bias: gl.float64, flags: gl.int32,
+                keys_buf, indices_buf, BLOCK: gl.constexpr, AVERAGE: gl.constexpr):
+    # The actual width is bound after merging groups or splitting a short tail.
+    _cs_rank_radix_kernel(source, out, T * batch, N, N, 1, scale, bias, flags,
+                          keys_buf, indices_buf, BLOCK, AVERAGE)
+
+
 @triton.jit
 def _targets(factor, mask, indices, ranks, counts, T: tl.int64, N: tl.int64, start: tl.int64,
              period: tl.int64, rows: tl.int64, BLOCK: tl.constexpr, MASKED: tl.constexpr, TOP: tl.constexpr):
@@ -113,6 +144,31 @@ def _targets(factor, mask, indices, ranks, counts, T: tl.int64, N: tl.int64, sta
     if not MASKED:
         tl.store(indices + row * N + col, original, col < N)
     tl.store(ranks + row * N + original, tl.where(col < count, col, -1), original < N)
+
+
+@gluon.jit
+def _targets_radix(factor, mask, indices, ranks, counts, T: gl.int64, N: gl.int64, start: gl.int64,
+                   period: gl.int64, rows: gl.int64, batch: gl.int64, keys_buf, indices_buf,
+                   BLOCK: gl.constexpr, MASKED: gl.constexpr, TOP: gl.constexpr):
+    pid = gl.program_id(0)
+    layout: gl.constexpr = gl.BlockedLayout([1], [32], [gl.num_warps()], [0])
+    col = gl.arange(0, BLOCK, layout=layout)
+    scratch = pid * (2 * BLOCK)
+    for row in range(pid.to(gl.int64), rows * batch, gl.num_programs(0)):
+        day = (row % rows) * period + start
+        x = gl.load(factor + ((row // rows) * T + day) * N + col, col < N, other=float("nan"))
+        valid = gl.abs(x) < float("inf")
+        if MASKED:
+            valid = valid & (gl.load(mask + day * N + col, col < N, other=0) != 0)
+        # Reverse only the primary key. Column order still breaks ties.
+        _, original, _, _ = _sort_rank_row_radix(
+            -x if TOP else x, valid, col, keys_buf + scratch, indices_buf + scratch, BLOCK,
+        )
+        count = gl.sum(valid.to(gl.int32), 0)
+        gl.store(counts + row, count)
+        if not MASKED:
+            gl.store(indices + row * N + col, original, col < N)
+        gl.store(ranks + row * N + original, gl.where(col < count, col, -1), original < N)
 
 
 @triton.jit

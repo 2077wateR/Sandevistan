@@ -1138,8 +1138,7 @@ def _grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
             if ic is not None:
                 _daily_pearson(factor, returns, ic[start:stop])
             if wide_order is not None:
-                for j in range(stop - start):
-                    daily_wide_factor_spearman(factor[j:j + 1], returns, rank_ic[start + j:start + j + 1], wide_order)
+                daily_wide_factor_spearman(factor, returns, rank_ic[start:stop], wide_order)
             elif rank_ic is not None:
                 _daily_spearman(factor, returns, rank_ic[start:stop], return_order=return_order)
             if portfolio_config is not None:

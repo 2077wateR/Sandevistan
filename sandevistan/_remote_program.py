@@ -12,6 +12,7 @@ import numpy as np
 import triton
 from triton.backends.compiler import GPUTarget
 from triton.compiler import ASTSource
+from triton.experimental.gluon import _runtime as gluon_runtime
 
 from ._device_model import memory_reserve
 from ._remote_cuda import Buffer
@@ -22,7 +23,7 @@ from ._remote_factors import FactorCache
 BATCH = object()
 _POINTER = {
     "float32": "*fp32", "float64": "*fp64", "int64": "*i64",
-    "int32": "*i32", "bool": "*i1", "uint8": "*u8",
+    "int32": "*i32", "bool": "*i1", "uint8": "*u8", "uint16": "*u16", "uint32": "*u32",
 }
 _SCALAR = {"i64": "q", "i32": "i", "fp64": "d", "fp32": "f"}
 
@@ -57,7 +58,8 @@ def _compile(fn, arguments, constants, arch, warps, fp_fusion, *, compiler=None)
 def _compile_kernel(fn, signature, flags, arch, warps, fp_fusion):
     signature = dict(signature)
     constants = {name: value for name, _, value in flags}
-    src = ASTSource(fn, signature=signature, constexprs=constants)
+    source = gluon_runtime.GluonASTSource if fn.is_gluon() else ASTSource
+    src = source(fn, signature=signature, constexprs=constants)
     binary = triton.compile(src, target=GPUTarget("cuda", arch, 32),
                             options={"num_warps": warps, "enable_fp_fusion": fp_fusion})
     meta = binary.metadata
@@ -128,6 +130,7 @@ class ResidentPrograms:
     def __init__(self, worker, stats):
         self.worker = worker
         self.sm = worker.sm
+        self.sms = getattr(worker, "sms", 0)
         self.stats = stats
         self.compile_kernel = lru_cache(maxsize=32)(_compile_kernel)
         self.pending = []
@@ -341,16 +344,20 @@ class Program:
             )
         self._launches.append(_Launch(self._modules[binary.hash], (*grid, 1)[:3], args))
 
-    def mark_fixed(self, first, inputs, outputs, *, rank=False):
+    def mark_fixed(self, first, inputs, outputs, *, rank=False, scratch=()):
         """Track only single, pure launches with fully known dependencies."""
         if (not isinstance(self.worker, ResidentPrograms) or not inputs or not outputs
                 or len(self._launches) != first + 1):
             return
         op = self._launches[first]
         src, dst = frozenset(b.id for b in inputs), frozenset(b.id for b in outputs)
+        # Scratch is fully overwritten by this launch. Its prior contents
+        # are never an input to a cached rank.
+        temp = {b.id for b in scratch}
         if (not dst <= self._fixed or src & dst or any(b.id in dst for b in self._zero)
                 or any(callable(dim) for dim in op.grid) or any(arg is BATCH for arg in op.args)
-                or {arg.id for arg in op.args if isinstance(arg, Buffer)} != src | dst):
+                or temp & (src | dst) or not temp <= self._fixed
+                or {arg.id for arg in op.args if isinstance(arg, Buffer)} != src | dst | temp):
             return
         self._stages[first] = op, src, dst, rank
 

@@ -1,4 +1,4 @@
-"""Reuse the same ordering of forward returns in wide single-GPU factor batches."""
+"""Reuse the same ordering of forward returns across wide factor batches."""
 
 from dataclasses import dataclass
 
@@ -112,36 +112,42 @@ def _ordered_pair_reduce(values, indices, ranks, N, count, BLOCK: gl.constexpr, 
 
 
 @gluon.jit(
-    do_not_specialize=("rows", "N"),
+    do_not_specialize=("days", "N", "batch", "stride"),
     do_not_specialize_on_alignment=("factor", "returns", "sorted_returns", "return_indices", "out"),
 )
-def _ordered_spearman_radix(factor, returns, sorted_returns, return_indices, out, rows: gl.int32, N: gl.int32,
+def _ordered_spearman_radix(factor, returns, sorted_returns, return_indices, out, days: gl.int64, N: gl.int64,
+                            batch: gl.int64, stride: gl.int64,
                             keys_buf, indices_buf, ranks_buf, BLOCK: gl.constexpr, BOUNDS: gl.constexpr):
     pid = gl.program_id(0)
     keys_buf += pid * (2 * BLOCK)
     indices_buf += pid * (2 * BLOCK)
     ranks_buf += pid * (2 * BLOCK)
-    for day in range(pid, rows, gl.num_programs(0)):
-        offset = day.to(gl.int64) * N
-        count = _spearman_radix_ranks(factor + offset, returns + offset, N,
-                                      ranks_buf, keys_buf, indices_buf, BLOCK)
-        score = _ordered_pair_reduce(sorted_returns + offset, return_indices + offset, ranks_buf, N, count, BLOCK, BOUNDS)
-        gl.store(out + day, score)
-        _cta_barrier()
+    # Keep division and remainder out of the register-heavy sort. Labels
+    # are shared, but a factor can have an unscored prefix between panels.
+    for combo in range(batch):
+        for day in range(pid, days, gl.num_programs(0)):
+            offset = day.to(gl.int64) * N
+            count = _spearman_radix_ranks(factor + combo * stride + offset, returns + offset, N,
+                                          ranks_buf, keys_buf, indices_buf, BLOCK)
+            score = _ordered_pair_reduce(sorted_returns + offset, return_indices + offset,
+                                         ranks_buf, N, count, BLOCK, BOUNDS)
+            gl.store(out + combo.to(gl.int64) * days + day, score)
+            _cta_barrier()
 
 
 @gluon.jit(
-    do_not_specialize=("N",),
+    do_not_specialize=("N", "stride"),
     do_not_specialize_on_alignment=("factor", "returns", "sorted_returns", "return_indices", "out"),
 )
-def _ordered_spearman_bitonic(factor, returns, sorted_returns, return_indices, out, N: gl.int32,
+def _ordered_spearman_bitonic(factor, returns, sorted_returns, return_indices, out, N: gl.int32, stride: gl.int64,
                               LOG: gl.constexpr, GROUP: gl.constexpr):
     BLOCK: gl.constexpr = 2**LOG
     layout: gl.constexpr = gl.BlockedLayout([GROUP], [32], [gl.num_warps()], [0])
     day = gl.program_id(0).to(gl.int64)
+    combo = gl.program_id(1).to(gl.int64)
     cols = gl.arange(0, BLOCK, layout=layout)
     offset = day * N
-    x = gl.load(factor + offset + cols, cols < N, other=float("nan"))
+    x = gl.load(factor + combo * stride + offset + cols, cols < N, other=float("nan"))
     y = gl.load(returns + offset + cols, cols < N, other=float("nan"))
     valid = (gl.abs(x) < float("inf")) & (gl.abs(y) < float("inf"))
     count = gl.sum(valid.to(gl.int32), 0)
@@ -158,7 +164,8 @@ def _ordered_spearman_bitonic(factor, returns, sorted_returns, return_indices, o
     valid = (cols < N) & (x_rank != 0)
     y_rank = _paired_rank_twice(y, valid, cols, BLOCK)
     cov, vx, vy = _rank_pair_moments(x_rank, y_rank, valid, count)
-    gl.store(out + day, _correlation(cov.to(gl.float64), vx.to(gl.float64), vy.to(gl.float64), count))
+    score = _correlation(cov.to(gl.float64), vx.to(gl.float64), vy.to(gl.float64), count)
+    gl.store(out + combo * gl.num_programs(0) + day, score)
 
 
 def _ultrawide_pairwise(factor, returns, out, order):
@@ -185,21 +192,23 @@ def _ultrawide_pairwise(factor, returns, out, order):
 
 def daily_wide_factor_spearman(factor, returns, out, order):
     """Match the existing paired average ranks using a previously sorted return panel."""
-    _, t, n = factor.shape
+    batch, t, n = factor.shape
     if not _HAS_GLUON_RANK or not _PAIR_RANK_TILE_LIMIT < n <= _RANK_TILE_LIMIT:
-        _ultrawide_pairwise(factor, returns, out, order)
+        for i in range(batch):
+            _ultrawide_pairwise(factor[i:i + 1], returns, out[i:i + 1], order)
         return
     if _use_rank_radix(factor.device, n, t, spearman=True):
         cached = order.bounds is not None
         _launch_rank_radix(_ordered_spearman_radix, factor, t, triton.next_power_of_2(n),
                            returns, order.bounds if cached else order.values, order.indices, out, t, n,
+                           batch, factor.stride(0),
                            spearman=True, num_warps=16 if cached else 8, BOUNDS=cached)
     else:
         with _RANK_LOCK, torch.cuda.device(factor.device):
             # Group the 16 elements per lane to avoid register spills on
             # Turing and on the newer Gluon backends.
             group = 16 if _NEW_RANK_LAYOUT or _compact_spearman(factor.device) else 4
-            _ordered_spearman_bitonic[(t,)](
-                factor, returns, order.values, order.indices, out, n,
+            _ordered_spearman_bitonic[(t, batch)](
+                factor, returns, order.values, order.indices, out, n, factor.stride(0),
                 LOG=(n - 1).bit_length(), GROUP=group, num_warps=16, enable_fp_fusion=False,
             )

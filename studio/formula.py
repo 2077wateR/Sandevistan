@@ -6,6 +6,7 @@ import math
 import operator
 import re
 from dataclasses import dataclass
+from itertools import product
 
 FIELDS = ("open", "high", "low", "close", "volume", "amount", "returns", "vwap")
 # Each signature accepts panels (x), panel/scalar values (v) or fixed periods (p).
@@ -99,39 +100,39 @@ class Combinations:
         self.group_size = next((step for name, _, step in reversed(self.axes) if name in self.static), 1)
 
     def blocks(self, *, separate_layouts=False):
-        """Visit short groups of the second fixed axis across the first.
+        """Visit compatible period layouts together, preserving Cartesian IDs."""
+        fixed = [axis for axis in self.axes if axis[0] in self.static]
+        stride = self.group_size
+        if len(fixed) < 2 or (not separate_layouts and stride > 32):
+            yield from range(self.size)
+            return
 
-        Only change dispatch order. IDs, slices and persisted reports retain
-        Cartesian order. Small tiles keep the two sets of ranks resident.
-        """
-        if len(self.static) == 2 and all(a[0] in self.static for a in self.axes[:2]):
-            _, outer, span = self.axes[0]
-            _, inner, stride = self.axes[1]
-            if len(outer) > 1 and len(inner) > 16 and stride <= 32:
-                if separate_layouts and (1 in outer or 1 in inner):
-                    # Period one often lowers to a different set of kernels.
-                    # This is only a scheduling hint. The worker still checks
-                    # actual modules, buffers and arguments before every reuse.
-                    def partitions(axis):
-                        if 1 in axis:
-                            yield [axis.index(1)]
-                        yield [i for i, value in enumerate(axis) if value != 1]
+        def partitions(axis):
+            # Period one often lowers to different kernels. This is only
+            # a hint. The worker still verifies each complete program layout.
+            _, values, step = axis
+            offsets = range(0, len(values) * step, step)
+            if separate_layouts and 1 in values:
+                special = values.index(1) * step
+                yield (special,)
+                if len(values) > 1:
+                    yield tuple(i for i in offsets if i != special)
+            else:
+                yield offsets
 
-                    for rows in partitions(outer):
-                        for columns in partitions(inner):
-                            for offset in range(0, len(columns), 16):
-                                tile = columns[offset:offset + 16]
-                                for i in rows:
-                                    for j in tile:
-                                        start = i * span + j * stride
-                                        yield from range(start, start + stride)
-                    return
-                for offset in range(0, span, 16 * stride):
-                    for i in range(len(outer)):
-                        start = i * span + offset
-                        yield from range(start, min(start + 16 * stride, (i + 1) * span))
-                return
-        yield from range(self.size)
+        # Share the 16 hot inner periods across all inner axes, leaving
+        # room in the worker's bounded cache for the changing outer branch.
+        # product() pools individual axes, never the Cartesian grid.
+        tile = 16 // (len(fixed) - 1)
+        last = self.axes.index(fixed[-1])
+        scalars = [range(0, len(values) * step, step)
+                   for name, values, step in self.axes[:last] if name not in self.static]
+        for outer, *inner in product(*(partitions(axis) for axis in fixed)):
+            for starts in product(*(range(0, len(axis), tile) for axis in inner)):
+                chunks = [axis[i:i + tile] for axis, i in zip(inner, starts, strict=True)]
+                for offsets in product(outer, *chunks, *scalars):
+                    start = sum(offsets)
+                    yield from range(start, start + stride)
 
     def __len__(self):
         return self.size

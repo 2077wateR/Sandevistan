@@ -1,22 +1,29 @@
 """Lower a parameterized Sandevistan plan to a native CUDA worker program."""
 
 from dataclasses import dataclass, replace
+from os import getenv
+from typing import NamedTuple
 
 import numpy as np
 import torch
 import triton
 
 from . import _backtest_triton as bt
+from . import cross_triton as cross
 from . import eval as evaluation
 from . import ops_triton
+from ._factor_metrics import _ordered_spearman_radix
 from ._launch import launch_warps, online_width
 from ._remote_kernels import (
     _ic_summary,
     _paired_returns,
     _rank,
+    _rank_radix,
     _return_order,
+    _return_order_radix,
     _shift,
     _targets,
+    _targets_radix,
 )
 from ._remote_program import BATCH, Program, ReturnOrder
 from .backtest import _TRITON_MASK_MAX_WIDTH, _rank_parameters
@@ -47,6 +54,28 @@ def _rank_width(n):
         raise ValueError("RemoteGPU requires at most 8192 assets for rank and portfolio operations")
     block = max(128, triton.next_power_of_2(n))
     return block, min(16, max(4, block // 256))
+
+
+class _RankWorkspace(NamedTuple):
+    slots: int
+    buffers: tuple
+
+    @property
+    def sort_buffers(self):
+        return self.buffers[:2]
+
+
+def _rank_workspace(program, days, n):
+    """One scratch slot per persistent CTA, independent of the grid size."""
+    sms = getattr(program.worker, "sms", 0)
+    if (not cross._HAS_GLUON_RANK or not sms or program.worker.sm < 75 or not 4096 < n <= 8192
+            or days < 64 or getenv("SANDEVISTAN_RANK_ALGO") == "bitonic"):
+        return None
+    block, _ = _rank_width(n)
+    slots = min(sms * 2, cross._RANK_RADIX_WORKSPACE_LIMIT // (16 * block))
+    buffers = tuple(program.array(slots * 2 * block, dtype, fixed=True)
+                    for dtype in (np.uint32, np.uint16, np.uint16))
+    return _RankWorkspace(slots, buffers)
 
 
 def split_plan(plan, prepared, config, metrics, portfolio, *, single=False, native_inputs=False):
@@ -110,7 +139,7 @@ def _fused(program, stage, inputs, outputs, bindings, config, shape, device, onl
                 fp_fusion=config.compute_dtype == "float32", **block)
 
 
-def _standalone(program, stage, inputs, outputs, shape, config):
+def _standalone(program, stage, inputs, outputs, shape, config, radix=None):
     t, n = shape
     attrs = stage.attrs
     epilogues = stage.epilogues or (IDENTITY_EPILOGUE,) * len(outputs)
@@ -128,15 +157,21 @@ def _standalone(program, stage, inputs, outputs, shape, config):
                     inputs[0], outputs[0], t, n, attrs["periods"], BLOCK=256)
     elif stage.op == "cs_rank":
         block, warps = _rank_width(n)
-        program.add(_rank, (rows, 1), inputs[0], inputs[0], outputs[0], t, n, *epilogues[0],
-                    BLOCK=block, AVERAGE=attrs.get("ties") == "average", PAIR=False, RETURNS=False, warps=warps)
+        average = attrs.get("ties") == "average"
+        if radix:
+            program.add(_rank_radix, (radix.slots, 1), inputs[0], outputs[0], t, n, BATCH if stage.is_batched else 1,
+                        *epilogues[0], *radix.sort_buffers, BLOCK=block, AVERAGE=average,
+                        warps=8 if cross._NEW_RANK_LAYOUT else 16)
+        else:
+            program.add(_rank, (rows, 1), inputs[0], inputs[0], outputs[0], t, n, *epilogues[0],
+                        BLOCK=block, AVERAGE=average, PAIR=False, RETURNS=False, warps=warps)
     else:
         for src, dst, epilogue in zip(inputs, outputs, epilogues, strict=True):
             program.add(ops_triton._cross_section_kernel, (rows, 1), src, dst, n, *epilogue,
                         BLOCK_N=1024, BATCHED=False, ZSCORE=stage.op == "cs_zscore", warps=8)
 
 
-def _portfolio(program, factor, returns, mask, shape, start, config):
+def _portfolio(program, factor, returns, mask, shape, start, config, radix=None):
     t, n = shape
     days = t - start
     period = min(days, int(config.rebalance_every))
@@ -146,9 +181,13 @@ def _portfolio(program, factor, returns, mask, shape, start, config):
     ranks = program.array(rows * n, np.int32)
     counts = program.array(rows, np.int32)
     indices = ranks if mask is not None else program.array(rows * n, np.int32)
-    program.add(_targets, (_Rows(rows), 1), factor, mask or returns, indices, ranks, counts,
-                t, n, start, period, rows, BLOCK=block, MASKED=mask is not None,
-                TOP=config.mode == "top_k", warps=warps)
+    args = (factor, mask or returns, indices, ranks, counts, t, n, start, period, rows)
+    if radix:
+        program.add(_targets_radix, (radix.slots, 1), *args, BATCH, *radix.sort_buffers, BLOCK=block,
+                    MASKED=mask is not None, TOP=config.mode == "top_k", warps=16)
+    else:
+        program.add(_targets, (_Rows(rows), 1), *args, BLOCK=block, MASKED=mask is not None,
+                    TOP=config.mode == "top_k", warps=warps)
     gross, traded = program.array(days, np.float64), program.array(days, np.float64)
     labels = replace(returns, offset=start * n * returns.dtype.itemsize)
     params = (*_rank_parameters(config, n), int(config.return_mode == "rebalance"), n, 1)
@@ -227,6 +266,7 @@ def build_program(worker, plan, prepared, split, config, data, metrics, start, p
             # output a separate slice when it shares a scoring batch.
             batched = set(batched) | {root}
         fixed_ranks = {}
+        radix = _rank_workspace(program, days, n) if optimize_scores else None
         for stage in stages:
             inputs = [env[gid] for gid in stage.input_gids]
             outputs = [program.array(t * n, fixed=gid not in batched) for gid in stage.output_gids]
@@ -236,9 +276,10 @@ def build_program(worker, plan, prepared, split, config, data, metrics, start, p
             if isinstance(stage, FusedStage):
                 _fused(program, stage, inputs, outputs, bindings, config, shape, device)
             else:
-                _standalone(program, stage, inputs, outputs, shape, config)
+                _standalone(program, stage, inputs, outputs, shape, config, radix)
             rank = getattr(stage, "op", None) == "cs_rank"
-            program.mark_fixed(first, inputs, outputs, rank=rank)
+            scratch = radix.sort_buffers if radix and rank else ()
+            program.mark_fixed(first, inputs, outputs, rank=rank, scratch=scratch)
             if optimize_scores and rank and first in program._stages:
                 fixed_ranks.update((b.id, b) for b in outputs)
             env.update(zip(stage.output_gids, outputs, strict=True))
@@ -255,16 +296,30 @@ def build_program(worker, plan, prepared, split, config, data, metrics, start, p
             block, warps = _rank_width(n)
             order = program.array(days * n, np.int32, fixed=True)
             bounds = program.array(days * n, np.int32, fixed=True)
-            program.return_order = ReturnOrder(len(program._launches), order.size + bounds.size,
-                                               skip * n * returns.dtype.itemsize)
-            program.add(_return_order, (days, 1), scored(returns), order, bounds, n, BLOCK=block, warps=warps)
-            program.mark_fixed(program.return_order.stage, [returns], [order, bounds])
+            extra = order.size + bounds.size
+            saved = skip * n * returns.dtype.itemsize
+            first = len(program._launches)
+            if radix:
+                # The fused reduction needs neither full-sized rank panel.
+                extra += sum(b.size for b in radix.buffers)
+                saved = 2 * t * n * np.dtype(np.float32).itemsize
+                program.add(_return_order_radix, (min(days, radix.slots), 1), scored(returns), order, bounds,
+                            days, n, *radix.sort_buffers, BLOCK=block, warps=16)
+            else:
+                program.add(_return_order, (days, 1), scored(returns), order, bounds, n, BLOCK=block, warps=warps)
+            program.return_order = ReturnOrder(first, extra, saved)
+            program.mark_fixed(first, [returns], [order, bounds], scratch=radix.sort_buffers if radix else ())
         score_start = len(program._launches)
         if "ic" in metrics:
             results["ic"] = program.array(days)
             program.add(evaluation._pearson_kernel, (days, _batch), scored(factor), scored(returns), results["ic"],
                         days, n, t * n, 0, warps=8)
-        if "rank_ic" in metrics:
+        if radix:
+            results["rank_ic"] = program.array(days)
+            program.add(_ordered_spearman_radix, (min(days, radix.slots), 1), scored(factor), scored(returns),
+                        bounds, order, results["rank_ic"], days, n, BATCH, t * n, *radix.buffers,
+                        BLOCK=block, BOUNDS=True, warps=16)
+        elif "rank_ic" in metrics:
             block, warps = _rank_width(n)
             x = program.array(t * n)
             program.add(_rank, (days, _batch), factor, returns, x, t, n, *IDENTITY_EPILOGUE,
@@ -282,7 +337,7 @@ def build_program(worker, plan, prepared, split, config, data, metrics, start, p
                         results["rank_ic"], days, n, t * n, (days if optimize_scores else t) * n, warps=8)
         if portfolio is not None:
             mask = None if data.tradable_mask is None else program.panel(data.tradable_mask)
-            results.update(_portfolio(program, factor, returns, mask, shape, start, portfolio))
+            results.update(_portfolio(program, factor, returns, mask, shape, start, portfolio, radix))
         if optimize_scores and root not in panels:
             program.score_factor = factor
             program.score_count = len(program._launches) - score_start

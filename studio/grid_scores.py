@@ -105,8 +105,7 @@ class WindowScores:
                 self.wide = prepare_wide_return_order(self.labels)
                 if rt.cross_triton._use_rank_radix(scores.device, n, days, spearman=True):
                     self.wide = cache_tie_bounds(self.wide)
-            for j in range(size):
-                daily_wide_factor_spearman(scores[j:j + 1], self.labels, ric[j:j + 1], self.wide)
+            daily_wide_factor_spearman(scores, self.labels, ric, self.wide)
         else:
             if self.order is None:
                 self.order = rt._prepare_return_order(self.labels)

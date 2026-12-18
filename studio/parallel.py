@@ -37,11 +37,14 @@ class Guided:
         self.periods = periods
         self.left = [width] * periods if pending is None else list(pending)
         self.remaining = sum(self.left)
-        self.probe = min(8, width, max(1, self.remaining // (4 * size)))
-        # Avoid splitting short, contiguous vectors between different GPUs.
-        # Sparse checkpoints and very small probes still need individual IDs.
-        self.group = group if 1 < group <= self.probe and self.remaining == width * periods else 1
-        self.probe -= self.probe % self.group
+        share = max(1, self.remaining // (4 * size))
+        self.probe = min(8, width, share)
+        # Keep short probes even when the vector is wider. After the
+        # probes, end claims at vector boundaries on fresh grids.
+        full = self.remaining == width * periods
+        self.group = group if full and 1 < group <= min(32, share) and width % group == 0 else 1
+        if self.group <= self.probe:
+            self.probe -= self.probe % self.group
         self.probes = [self.probe] * size
         self.reserved = min(size, self.remaining) * self.probe
         # Streaming validates each returning batch immediately and keeps no assignment history.
@@ -104,13 +107,20 @@ class Guided:
             target = native_target(rate, target)
         return min(target, math.ceil(min(self.left[window], available) * share / 2))
 
+    def _aligned_count(self, window, target):
+        # A late probe may split a vector at any time. Include its
+        # remainder in the next regular or prefetched claim.
+        offset = self.width - self.left[window]
+        first = self.group - offset % self.group
+        return max(first, target - (offset + target) % self.group)
+
     def reserve_next(self, rank, window):
         """Reserve a native packet without timing the unfinished one."""
         if (self.window[rank] != window or self.samples[rank] < 2
                 or not self.inflight[rank] or self.assigned is not None):
             return 0
         target = native_target(self.rates[rank], self.probes[rank])
-        target -= target % self.group
+        target = self._aligned_count(window, target)
         # Leave two seconds for the whole pool to rebalance the tail. In
         # particular do not take another worker's initial reservation.
         fastest = max(self.rates)
@@ -152,7 +162,8 @@ class Guided:
             share = self.rates[rank] / sum(rate or fastest for rate in self.rates)
             target = native_target(self.rates[rank]) if bulk else 32
             count = min(target, math.ceil(available * share / 2))
-        count = max(self.group, count - count % self.group)
+        if not first:
+            count = self._aligned_count(window, count)
         count = min(count, self.width - offset, available)
         batch = list(range(offset, offset + count))
         self.skipped[rank] = False
