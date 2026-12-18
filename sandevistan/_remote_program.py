@@ -15,6 +15,7 @@ from triton.compiler import ASTSource
 
 from ._device_model import memory_reserve
 from ._remote_cuda import Buffer
+from ._remote_factors import FactorCache
 
 # Launch dimensions and explicit kernel arguments can depend on the final
 # (possibly partial) batch. All other dimensions are fixed for the sweep.
@@ -90,6 +91,16 @@ class _Launch:
         args = tuple(count if arg is BATCH else arg for arg in self.args)
         worker.launch(self.kernel, grid, args)
 
+    def slice(self, count, offsets):
+        """Bind one factor group inside a larger scoring batch."""
+        def place(arg):
+            if isinstance(arg, Buffer) and arg.id in offsets:
+                return replace(arg, offset=arg.offset + offsets[arg.id])
+            return count if arg is BATCH else arg
+
+        grid = tuple(dim(count) if callable(dim) else dim for dim in self.grid)
+        return _Launch(self.kernel, grid, tuple(map(place, self.args)))
+
 
 @dataclass
 class _FixedState:
@@ -97,6 +108,13 @@ class _FixedState:
     panels: dict
     stages: dict
     complete: bool = False
+
+
+@dataclass(frozen=True)
+class ReturnOrder:
+    stage: int
+    fixed_bytes: int
+    saved_per_combo: int
 
 
 class ResidentPrograms:
@@ -123,6 +141,7 @@ class ResidentPrograms:
 
     def close(self):
         self.state = None
+        self.factors = None
         if self.layout is not None:
             self.worker.reset()
             self.layout = None
@@ -164,11 +183,19 @@ class ResidentPrograms:
         return slot
 
     def _layout(self, program):
-        return self.pending, tuple((b, panel is None, b.id in program._fixed) for b, panel in program._buffers)
+        buffers = tuple((b, panel is None, b.id in program._fixed) for b, panel in program._buffers)
+        return self.pending, buffers, frozenset(program.cache_inputs)
 
-    def fits(self, program):
-        """Test one combination without uploading the candidate modules."""
-        required = sum(buf.size for buf, _ in program._buffers)
+    def fits(self, program, count=1):
+        """Check the proposed group before uploading any candidate modules."""
+        fixed, per_combo = program.buffer_sizes()
+        required = fixed + count * per_combo
+        if (order := program.return_order) is not None:
+            # Using a different row count changes floating-point reductions.
+            # Both layouts must fit the original group, even if omitting the
+            # warmup makes the new per-row return ranks smaller.
+            legacy = fixed - order.fixed_bytes + count * (per_combo + order.saved_per_combo)
+            required = max(required, legacy)
         if required <= self.worker.free - memory_reserve(self.worker.total):
             return True
         self.pending.clear()
@@ -208,33 +235,8 @@ class ResidentPrograms:
                 # version hit. A new upload (also into an old slot) replaces it.
                 tokens[buf.id] = self.panels[buf][slot]
                 if slot != buf:
-                    bindings[buf.id] = slot.id
-        state = _FixedState(tokens, program._stages)
-        # A preceding producer in the same ordered queue is safe to use.
-        # Across submissions only successfully downloaded results count.
-        if reuse and prior is not None and (prior.complete or prior is queued) and program._stages:
-            valid = {i for i, token in tokens.items() if prior.panels.get(i) is token}
-            skip = set()
-            for i, stage in program._stages.items():
-                _, inputs, outputs, rank = stage
-                if inputs <= valid and prior.stages.get(i) == stage:
-                    valid.update(outputs)
-                    skip.add(i)
-                    self.stats["fixedStagesReused"] = self.stats.get("fixedStagesReused", 0) + 1
-                    if rank:
-                        self.stats["fixedRanksReused"] = self.stats.get("fixedRanksReused", 0) + 1
-            program._launches = [op for i, op in enumerate(program._launches) if i not in skip]
+                    bindings[buf.id] = (slot.id, 0)
         if reuse:
-            if bindings:
-                def remap(arg):
-                    if isinstance(arg, Buffer) and arg.id in bindings:
-                        return replace(arg, id=bindings[arg.id])
-                    return arg
-
-                program._launches = [
-                    _Launch(op.kernel, op.grid, tuple(map(remap, op.args)))
-                    for op in program._launches
-                ]
             if worker.cache:
                 worker.cache.flush()
             program.capacity = self.capacity
@@ -243,8 +245,50 @@ class ResidentPrograms:
             self.spares = min(24, 4096 - len(program._buffers))
             program.prepare(limit, None)
             room = worker.free - worker.allocated - memory_reserve(worker.total)
+            self.factors = FactorCache(worker, program, room if self.spares else 0, self.stats)
+            if self.factors.arena is not None:
+                room -= self.factors.arena.size
+                self.spares -= 1
             self.budget = min(256 << 20, room // 4)
             self.capacity, self.limit, self.layout = program.capacity, limit, layout
+        state = _FixedState(tokens, program._stages)
+        skip = set()
+        # A preceding producer in the same ordered queue is safe to use.
+        # Across submissions only successfully downloaded results count.
+        same_panels = False
+        if reuse and prior is not None and (prior.complete or prior is queued) and program._stages:
+            valid = {i for i, token in tokens.items() if prior.panels.get(i) is token}
+            same_panels = len(valid) == len(tokens)
+            for i, stage in program._stages.items():
+                _, inputs, outputs, _rank = stage
+                if inputs <= valid and prior.stages.get(i) == stage:
+                    valid.update(outputs)
+                    skip.add(i)
+        unused = self.factors.bind(program, same_panels, bindings, skip)
+        if unused:
+            # No fresh contents were written for these ancestors. A later
+            # program must not treat them as valid adjacent-stage hits.
+            state.stages = {i: stage for i, stage in program._stages.items() if i not in unused}
+            self.stats["factorStagesPruned"] = self.stats.get("factorStagesPruned", 0) + len(unused)
+        if skip:
+            self.stats["fixedStagesReused"] = self.stats.get("fixedStagesReused", 0) + len(skip)
+            ranks = sum(program._stages[i][3] for i in skip)
+            self.stats["fixedRanksReused"] = self.stats.get("fixedRanksReused", 0) + ranks
+            program._launches = [op for i, op in enumerate(program._launches) if i not in skip and i not in unused]
+        if program.return_order is not None:
+            key = "returnOrderHits" if program.return_order.stage in skip else "returnOrderBuilds"
+            self.stats[key] = self.stats.get(key, 0) + 1
+        if bindings:
+            def remap(arg):
+                if isinstance(arg, Buffer) and arg.id in bindings:
+                    slot, offset = bindings[arg.id]
+                    return replace(arg, id=slot, offset=arg.offset + offset)
+                return arg
+
+            program._launches = [
+                _Launch(op.kernel, op.grid, tuple(map(remap, op.args)))
+                for op in program._launches
+            ]
         self.state = state
         program._resident = self, state
 
@@ -261,6 +305,10 @@ class Program:
         self._launches = []
         self._modules = {}
         self._stages = {}
+        self.cache_inputs = {}
+        self.return_order = None
+        self.score_factor = None
+        self.score_count = 0
         self._resident = None
 
     def _reserve(self, elements, dtype, panel=None):
@@ -306,10 +354,35 @@ class Program:
             return
         self._stages[first] = op, src, dst, rank
 
+    def same_scores(self, other):
+        if (self.score_factor != other.score_factor or self._panels != other._panels
+                or not self.score_count or self.score_count != other.score_count):
+            return False
+        return self._launches[-self.score_count:] == other._launches[-self.score_count:]
+
+    def combine_scores(self, programs, width, parameters):
+        # Each factor keeps its own scalar arguments, grid and temporary
+        # storage. Only the final factors and parameter vectors need offsets.
+        # The last program owns the resident state for the whole sequence.
+        prefix = []
+        for index, program in enumerate(programs):
+            offsets = {b.id: index * width * b.size for b in (*parameters, program.score_factor)}
+            for op in program._launches[:-program.score_count]:
+                prefix.append(op.slice(width, offsets))
+        self._launches = prefix + self._launches[-self.score_count:]
+
+    def buffer_sizes(self):
+        fixed = per_combo = 0
+        for buf, panel in self._buffers:
+            if panel is not None or buf.id in self._fixed:
+                fixed += buf.size
+            else:
+                per_combo += buf.size
+        return fixed, per_combo
+
     def prepare(self, limit, margin):
         worker = self.worker
-        fixed = sum(b.size for b, panel in self._buffers if panel is not None or b.id in self._fixed)
-        per_combo = sum(b.size for b, panel in self._buffers if panel is None and b.id not in self._fixed)
+        fixed, per_combo = self.buffer_sizes()
         room = worker.free - memory_reserve(worker.total, margin) - fixed
         self.capacity = min(limit, 65535, room // per_combo)
         if self.capacity < 1:

@@ -99,7 +99,7 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, fixed_r
     """Stream ordered replies while preparing at most one further assignment."""
     import numpy as np
 
-    from sandevistan._remote_batch import BatchQueue
+    from sandevistan._remote_batch import BatchQueue, ScoreGroups
     from sandevistan._remote_grid import _summaries
 
     queue = BatchQueue(resident, pipeline=True)
@@ -112,19 +112,18 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, fixed_r
         metrics = ("signals",)
 
     def enqueue(assignment):
+        scores = ScoreGroups(queue)
         for expr, indices, vectors in assignment:
             for built, group, params in _programs(
                 resident, expr, indices, vectors, data, metrics, start, portfolio, aligned, fixed_ranks,
             ):
                 program, bindings, outputs = built
                 rules = bindings.pop("rules", None)
-                yield from queue.prepare(program, len(group))
-                for first in range(0, len(group), program.capacity):
-                    part = group[first : first + program.capacity]
-                    values = {buf: params[slot.name][first : first + len(part)] for slot, buf in bindings.items()}
-                    if rules is not None:
-                        values[rules] = signals.rules(part)
-                    yield from queue.submit(program, part, values, outputs)
+                values = {buf: params[slot.name] for slot, buf in bindings.items()}
+                if rules is not None:
+                    values[rules] = signals.rules(group)
+                yield from scores.add(program, group, values, outputs)
+        yield from scores.finish()
 
     def responses():
         assignment = tasks
@@ -152,7 +151,8 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, fixed_r
                 full = np.full((len(part), len(fwd)), np.nan, dtype=result[key].dtype)
                 full[:, start:] = result[key]
                 result[key] = full
-        yield part, _summaries(result, fwd.device, portfolio, start, aligned)
+        yield part, _summaries(result, fwd.device, portfolio, start, aligned,
+                               reduction_rows=getattr(part, "reduction_rows", None))
 
 
 def _programs(resident, expr, indices, vectors, data, metrics, start, portfolio, aligned, fixed_ranks):
@@ -169,10 +169,10 @@ def _programs(resident, expr, indices, vectors, data, metrics, start, portfolio,
     signals = metrics == ("signals",)
     single = len(indices) == 1 or (signals and not plan.param_slots)
 
-    def build(split):
+    def build(split, *, optimize_scores=False):
         return build_program(
             resident, plan, prepared, split, config, data, metrics, start, portfolio,
-            False, aligned, daily=True, score_suffix=not signals,
+            False, aligned, daily=True, score_suffix=not signals, optimize_scores=optimize_scores,
         )
 
     # Keep the authorized raw inputs stable across changing fixed periods.
@@ -183,8 +183,14 @@ def _programs(resident, expr, indices, vectors, data, metrics, start, portfolio,
         except UnsupportedRemoteStage:
             remote = None
         if remote is not None:
-            built = build(remote)
-            if resident.fits(built[0]):
+            optimize_scores = not signals and worker.supports_pipeline
+            built = build(remote, optimize_scores=optimize_scores)
+            fits = resident.fits(built[0], len(indices) if optimize_scores else 1)
+            if not fits and optimize_scores:
+                # A missing optional cache must not force the factor back onto the controller.
+                built = build(remote)
+                fits = resident.fits(built[0])
+            if fits:
                 if daily is not None:
                     daily.stats["remoteFactors"] += len(indices)
                 yield built, indices, vectors

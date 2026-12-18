@@ -182,10 +182,17 @@ def _rows(result, start, indices, formula, dates, *, binary=False):
         names = result.field_names
         values = [field_tensor(result, key, "all").double() for key in names]
     # Match the engine's limited-liability equity convention even on total loss.
-    daily_growth = (1 + series["daily"]).clamp_min(0)
-    # Preserve each period's reduction order, but transfer a whole batch at once.
     windows = _windows(dates)
-    changes = torch.stack([daily_growth[:, a:b].prod(-1) - 1 for a, b in windows.values()], dim=1)
+
+    def period_returns(daily):
+        growth = (1 + daily).clamp_min(0)
+        return torch.stack([growth[:, a:b].prod(-1) - 1 for a, b in windows.values()], dim=1)
+
+    # CUDA can choose a different reduction tree for a taller matrix.
+    # Keep pre-merge row counts, then transfer all periods together.
+    width = getattr(indices, "reduction_rows", None)
+    changes = (period_returns(series["daily"]) if width is None else
+               torch.cat([period_returns(block) for block in series["daily"].split(width)]))
     metrics = torch.stack(values, dim=1).tolist()
     periods = changes.tolist()
     if binary:

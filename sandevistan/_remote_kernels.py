@@ -23,12 +23,50 @@ def _ordered(values, valid, col, DESCENDING: tl.constexpr):
 
 
 @triton.jit
-def _average(keys, col, BLOCK: tl.constexpr):
+def _tie_bounds(keys, col, BLOCK: tl.constexpr):
     prev = tl.gather(keys, tl.maximum(col - 1, 0), axis=0)
     following = tl.gather(keys, tl.minimum(col + 1, BLOCK - 1), axis=0)
     left = tl.associative_scan(tl.where(keys != prev, col, 0), 0, _scan_max)
     right = tl.associative_scan(tl.where(keys != following, col, BLOCK - 1), 0, _scan_min, reverse=True)
+    return left, right
+
+
+@triton.jit
+def _average(keys, col, BLOCK: tl.constexpr):
+    left, right = _tie_bounds(keys, col, BLOCK)
     return (left + right).to(tl.float32) * 0.5 + 1.0
+
+
+@triton.jit
+def _return_order(returns, indices, bounds, N: tl.int64, BLOCK: tl.constexpr):
+    """Sort each scored day once. Two 16-bit tie endpoints fit the 8192-column limit."""
+    col = tl.arange(0, BLOCK)
+    pos = tl.program_id(0).to(tl.int64) * N + col
+    y = tl.load(returns + pos, col < N, other=float("nan"))
+    keys, original = _ordered(y, tl.abs(y) < float("inf"), col, False)
+    left, right = _tie_bounds(keys, col, BLOCK)
+    tl.store(indices + pos, original, col < N)
+    tl.store(bounds + pos, left | (right << 16), col < N)
+
+
+@triton.jit
+def _paired_returns(x_rank, indices, bounds, out, N: tl.int64, stride: tl.int64, BLOCK: tl.constexpr):
+    """The factor rank is finite exactly for stocks valid on BOTH sides."""
+    day = tl.program_id(0).to(tl.int64)
+    combo = tl.program_id(1).to(tl.int64)
+    col = tl.arange(0, BLOCK)
+    pos = day * N + col
+    original = tl.load(indices + pos, col < N, other=0)
+    edges = tl.load(bounds + pos, col < N, other=0)
+    x = tl.load(x_rank + combo * stride + day * N + original, col < N, other=float("nan"))
+    valid = tl.abs(x) < float("inf")
+    count = valid.to(tl.int32)
+    inclusive = tl.cumsum(count, 0)
+    before = tl.gather(inclusive - count, edges & 0xffff, axis=0)
+    through = tl.gather(inclusive, edges >> 16, axis=0)
+    rank = (before + through + 1).to(tl.float32) * 0.5
+    row = combo * tl.num_programs(0) + day
+    tl.store(out + row * N + original, tl.where(valid, rank, float("nan")), col < N)
 
 
 @triton.jit

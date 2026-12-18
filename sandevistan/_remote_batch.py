@@ -13,6 +13,66 @@ _MAX_BATCHES = 256
 _SLOT_BYTES = 2 << 20
 _MAX_REPLIES = 8 << 20
 _LENGTHS = struct.Struct("<II")
+# Match Studio's local scoring bound even if the preceding parameter
+# vector already reserved space for more combinations.
+_SCORE_LIMIT = 16
+
+
+class ScoreRows(list):
+    """A combined reply with the original floating-point reduction width."""
+
+    def __init__(self, ids, reduction_rows):
+        super().__init__(ids)
+        self.reduction_rows = reduction_rows
+
+
+class ScoreGroups:
+    """Coalesce small factor vectors within one native assignment."""
+
+    def __init__(self, queue):
+        self.queue = queue
+        self.parts = []
+
+    def add(self, program, ids, values, outputs):
+        queue = self.queue
+        width = len(ids)
+        merge = program.score_factor is not None and 2 * width <= _SCORE_LIMIT
+        limit = _SCORE_LIMIT if merge else width
+        if self.parts:
+            prev, group, inputs, results = self.parts[-1]
+            if (not merge or width != len(group) or (len(self.parts) + 1) * width > min(prev.capacity, limit)
+                    or values.keys() != inputs.keys() or outputs != results
+                    or not program.same_scores(prev) or not queue.resident.can_chain(program, limit)):
+                yield from self.finish()
+        if self.parts:
+            # The preceding group has not been issued yet. It is guaranteed
+            # to run first in the combined program, in the same CUDA stream.
+            queue.resident.prepare(program, limit, queued=queue.resident.state)
+        else:
+            yield from queue.prepare(program, limit)
+        if merge and program.capacity >= 2 * width:
+            self.parts.append((program, ids, values, outputs))
+            return
+        for first in range(0, width, program.capacity):
+            part = ids[first:first + program.capacity]
+            params = {buf: v[first:first + len(part)] for buf, v in values.items()}
+            yield from queue.submit(program, part, params, outputs)
+
+    def finish(self):
+        if not self.parts:
+            return
+        parts, self.parts = self.parts, []
+        program, ids, values, outputs = parts[-1]
+        if len(parts) > 1:
+            width = len(ids)
+            ids = ScoreRows((i for _, group, _, _ in parts for i in group), width)
+            values = {b: [v for _, _, params, _ in parts for v in params[b]] for b in values}
+            program.combine_scores((p for p, _, _, _ in parts), width, values)
+            stats = self.queue.stats
+            stats["scoreBatches"] = stats.get("scoreBatches", 0) + 1
+            stats["scoreGroups"] = stats.get("scoreGroups", 0) + len(parts)
+            stats["scoreMaxCombinations"] = max(stats.get("scoreMaxCombinations", 0), len(ids))
+        yield from self.queue.submit(program, ids, values, outputs)
 
 
 class _Recording(_Commands):

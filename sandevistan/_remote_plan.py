@@ -1,6 +1,6 @@
 """Lower a parameterized Sandevistan plan to a native CUDA worker program."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import numpy as np
 import torch
@@ -10,8 +10,15 @@ from . import _backtest_triton as bt
 from . import eval as evaluation
 from . import ops_triton
 from ._launch import launch_warps, online_width
-from ._remote_kernels import _ic_summary, _rank, _shift, _targets
-from ._remote_program import BATCH, Program
+from ._remote_kernels import (
+    _ic_summary,
+    _paired_returns,
+    _rank,
+    _return_order,
+    _shift,
+    _targets,
+)
+from ._remote_program import BATCH, Program, ReturnOrder
 from .backtest import _TRITON_MASK_MAX_WIDTH, _rank_parameters
 from .codegen import _get_kernel
 from .epilogue import IDENTITY_EPILOGUE
@@ -27,8 +34,12 @@ def _batch(count):
     return count
 
 
-def _rows(days):
-    return lambda count: count * days
+@dataclass(frozen=True)
+class _Rows:
+    days: int
+
+    def __call__(self, count):
+        return count * self.days
 
 
 def _rank_width(n):
@@ -105,7 +116,7 @@ def _standalone(program, stage, inputs, outputs, shape, config):
     epilogues = stage.epilogues or (IDENTITY_EPILOGUE,) * len(outputs)
     both = isinstance(stage, RollingMeanStdStage)
     batches = _batch if stage.is_batched else 1
-    rows = _rows(t) if stage.is_batched else t
+    rows = _Rows(t) if stage.is_batched else t
     if both or stage.op in ("rolling_mean", "rolling_std"):
         width = config.block_n
         program.add(ops_triton._rolling_kernel, (triton.cdiv(n, width), batches),
@@ -135,7 +146,7 @@ def _portfolio(program, factor, returns, mask, shape, start, config):
     ranks = program.array(rows * n, np.int32)
     counts = program.array(rows, np.int32)
     indices = ranks if mask is not None else program.array(rows * n, np.int32)
-    program.add(_targets, (_rows(rows), 1), factor, mask or returns, indices, ranks, counts,
+    program.add(_targets, (_Rows(rows), 1), factor, mask or returns, indices, ranks, counts,
                 t, n, start, period, rows, BLOCK=block, MASKED=mask is not None,
                 TOP=config.mode == "top_k", warps=warps)
     gross, traded = program.array(days, np.float64), program.array(days, np.float64)
@@ -171,18 +182,20 @@ def _signals(program, factor, batched, data, start, shape, bindings):
     program.add(_execute_signals, (tiles, _batch), factor, program.panel(data.close),
                 program.panel(data.terminal), mask, rules, partials, mask, t, n, start,
                 data.lag, tiles, t * n if batched else 0, BLOCK=_BLOCK, CAPTURE=False)
-    program.add(_signal_totals, (_rows(size), 1), partials, totals, tiles,
+    program.add(_signal_totals, (_Rows(size), 1), partials, totals, tiles,
                 WIDTH=triton.next_power_of_2(tiles), warps=1)
     return {"totals": totals}
 
 
 def build_program(worker, plan, prepared, split, config, data, metrics, start, portfolio, online, aligned,
-                  *, daily=False, score_suffix=False):
+                  *, daily=False, score_suffix=False, optimize_scores=False):
     program = Program(worker)
     shape, device, _, _ = prepared
     t, n = shape
     if score_suffix and (online or not daily or not 0 <= start < t):
         raise ValueError("Scoring a suffix requires daily offline metrics and a valid warmup")
+    if optimize_scores and (not score_suffix or "rank_ic" not in metrics):
+        raise ValueError("Combined scoring requires daily offline Rank IC")
     skip = start if score_suffix else 0
     days = t - skip
 
@@ -207,37 +220,72 @@ def build_program(worker, plan, prepared, split, config, data, metrics, start, p
         program.add(evaluation._online_ic_finish_kernel, (t, _batch),
                     partials, results["ic"], t, t, 0, blocks, warps=1)
     else:
+        root = plan.root_gids[0]
+        batched = plan.batched_gids
+        if optimize_scores:
+            # A fixed-only expression produces one row. Give its final
+            # output a separate slice when it shares a scoring batch.
+            batched = set(batched) | {root}
+        fixed_ranks = {}
         for stage in stages:
             inputs = [env[gid] for gid in stage.input_gids]
-            outputs = [program.array(t * n, fixed=gid not in plan.batched_gids) for gid in stage.output_gids]
+            outputs = [program.array(t * n, fixed=gid not in batched) for gid in stage.output_gids]
+            if optimize_scores and any(b.id not in program._fixed for b in outputs):
+                program.cache_inputs.update((b.id, b) for b in inputs if b.id in program._fixed)
             first = len(program._launches)
             if isinstance(stage, FusedStage):
                 _fused(program, stage, inputs, outputs, bindings, config, shape, device)
             else:
                 _standalone(program, stage, inputs, outputs, shape, config)
-            program.mark_fixed(first, inputs, outputs, rank=getattr(stage, "op", None) == "cs_rank")
+            rank = getattr(stage, "op", None) == "cs_rank"
+            program.mark_fixed(first, inputs, outputs, rank=rank)
+            if optimize_scores and rank and first in program._stages:
+                fixed_ranks.update((b.id, b) for b in outputs)
             env.update(zip(stage.output_gids, outputs, strict=True))
-        factor = env[plan.root_gids[0]]
+        # With fixed scalar parameters, the last intermediate can already
+        # mix several axes. Cache the independent ranks before that mix.
+        if root not in plan.batched_gids and fixed_ranks:
+            program.cache_inputs = fixed_ranks
+        factor = env[root]
         if metrics == ("signals",):
             results = _signals(program, factor, plan.root_gids[0] in plan.batched_gids,
                                data, start, shape, bindings)
             return program, bindings, results
+        if optimize_scores:
+            block, warps = _rank_width(n)
+            order = program.array(days * n, np.int32, fixed=True)
+            bounds = program.array(days * n, np.int32, fixed=True)
+            program.return_order = ReturnOrder(len(program._launches), order.size + bounds.size,
+                                               skip * n * returns.dtype.itemsize)
+            program.add(_return_order, (days, 1), scored(returns), order, bounds, n, BLOCK=block, warps=warps)
+            program.mark_fixed(program.return_order.stage, [returns], [order, bounds])
+        score_start = len(program._launches)
         if "ic" in metrics:
             results["ic"] = program.array(days)
             program.add(evaluation._pearson_kernel, (days, _batch), scored(factor), scored(returns), results["ic"],
                         days, n, t * n, 0, warps=8)
         if "rank_ic" in metrics:
             block, warps = _rank_width(n)
-            x, y = program.array(t * n), program.array(t * n)
-            for target, src, paired, is_return in ((x, factor, returns, False), (y, returns, factor, True)):
-                program.add(_rank, (days, _batch), src, paired, target, t, n, *IDENTITY_EPILOGUE,
-                            BLOCK=block, AVERAGE=True, PAIR=True, RETURNS=is_return, warps=warps)
+            x = program.array(t * n)
+            program.add(_rank, (days, _batch), factor, returns, x, t, n, *IDENTITY_EPILOGUE,
+                        BLOCK=block, AVERAGE=True, PAIR=True, RETURNS=False, warps=warps)
+            if optimize_scores:
+                y = program.array(days * n)
+                program.add(_paired_returns, (days, _batch), scored(x), order, bounds, y, n, t * n,
+                            BLOCK=block, warps=warps)
+            else:
+                y = program.array(t * n)
+                program.add(_rank, (days, _batch), returns, factor, y, t, n, *IDENTITY_EPILOGUE,
+                            BLOCK=block, AVERAGE=True, PAIR=True, RETURNS=True, warps=warps)
             results["rank_ic"] = program.array(days)
-            program.add(evaluation._pearson_kernel, (days, _batch), scored(x), scored(y), results["rank_ic"],
-                        days, n, t * n, t * n, warps=8)
+            program.add(evaluation._pearson_kernel, (days, _batch), scored(x), y if optimize_scores else scored(y),
+                        results["rank_ic"], days, n, t * n, (days if optimize_scores else t) * n, warps=8)
         if portfolio is not None:
             mask = None if data.tradable_mask is None else program.panel(data.tradable_mask)
             results.update(_portfolio(program, factor, returns, mask, shape, start, portfolio))
+        if optimize_scores and root not in panels:
+            program.score_factor = factor
+            program.score_count = len(program._launches) - score_start
     # Send per-window statistics whenever this is smaller than daily IC.
     if not daily and 10 * len(aligned) < t and ("ic" in results or "rank_ic" in results):
         bounds = program.panel(torch.tensor(list(aligned.values()), dtype=torch.int64, device="cpu"))
