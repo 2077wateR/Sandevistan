@@ -63,6 +63,15 @@ class Guided:
             self.reserved -= self.probes[rank] - limit
             self.probes[rank] = limit
 
+    def warm_probe(self, rank, cached):
+        # No compile or panel transfer on hits. Increase only this lane's
+        # first reservation, without taking rows promised to other devices.
+        probe = self.probes[rank]
+        extra = min(32, cached, self.width // (2 * len(self.rates))) - probe
+        if extra > 0 and self.remaining - self.reserved >= extra:
+            self.probes[rank] += extra
+            self.reserved += extra
+
     def measure(self, rank, now):
         if self.inflight[rank] is None:
             return
@@ -105,7 +114,12 @@ class Guided:
         target = max(self.probes[rank], math.ceil(32 * rate / fastest))
         if bulk:
             target = native_target(rate, target)
-        return min(target, math.ceil(min(self.left[window], available) * share / 2))
+        count = math.ceil(min(self.left[window], available) * share / 2)
+        if self.probes[rank] >= 16:
+            # A warm native score group holds 16 rows. Avoid halving the tail
+            # into many tiny device launches and durable transactions.
+            count = max(16, count)
+        return min(target, count)
 
     def _aligned_count(self, window, target):
         # A late probe may split a vector at any time. Include its

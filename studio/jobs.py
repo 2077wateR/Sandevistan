@@ -23,6 +23,7 @@ from .devices import (
     auto_prepare,
     check_platform,
     check_profile,
+    cuda_runtime,
     local_devices,
     profile,
     ssh_options,
@@ -154,7 +155,7 @@ def local_target(ordinal, identity, cards):
     return {"ordinal": ordinal, "uuid": card["uuid"]}
 
 
-def _target(cfg, payload, cards, controller, *, mining=False):
+def _target(cfg, payload, cards, controller, *, mining=False, connected=()):
     if "confirmReplica" in payload and (
         mining or payload.get("confirmPackage") != cfg["dataset"]
         or payload.get("node") is None
@@ -171,10 +172,14 @@ def _target(cfg, payload, cards, controller, *, mining=False):
     node = None
     package = None
     if payload.get("node") is not None:
-        node = profile(payload["node"])
+        # Defer opening the vault for an already authenticated node. If the
+        # group changed or the health check fails, ssh_options requires fresh
+        # credentials before it can launch a replacement.
+        live = payload["node"] in connected and "confirmReplica" in payload
+        node = profile(payload["node"], connected=True) if live else profile(payload["node"])
         if payload.get("confirmHost") != node["host"] or payload.get("confirmPort") != node["port"]:
             raise ValueError("请确认要使用的远程主机和端口")
-        if node["auth"] == "password" and not node["hasPassword"]:
+        if not live and node["auth"] == "password" and not node["hasPassword"]:
             raise ValueError(MISSING_PASSWORD)
         if mining and (payload.get("confirmMining") != cfg["dataset"]
                        or payload.get("confirmPackage") != cfg["dataset"] or "confirmCache" in payload):
@@ -216,7 +221,7 @@ def _target(cfg, payload, cards, controller, *, mining=False):
     return node, request
 
 
-def _targets(payload, cfg, width, periods, *, mining=False):
+def _targets(payload, cfg, width, periods, connected=(), *, mining=False):
     # Legacy clients send a single top-level target. Never mix both contracts.
     choices = payload.get("devices", [payload])
     if "devices" in payload and set(payload) - {"devices", "config", "scheduling"}:
@@ -228,14 +233,17 @@ def _targets(payload, cfg, width, periods, *, mining=False):
     local = [c for c in choices if c.get("node") is None]
     cards = []
     if local or any("confirmPackage" in c for c in choices):
-        cards = [c for c in local_devices()["cards"] if c["available"]]
+        # A live group needs just the CUDA-visible UUIDs. Its processes
+        # re-resolve those on each request. Skip the extra nvidia-smi poll.
+        inventory = cuda_runtime()[0] if connected else local_devices()["cards"]
+        cards = [c for c in inventory if c["available"]]
     controller = next(
         (card for card in cards if local and card["index"] == local[0].get("ordinal")),
         cards[0] if cards else None,
     )
     targets, slots, identities = [], set(), set()
     for choice in choices:
-        node, request = _target(cfg, choice, cards, controller, mining=mining)
+        node, request = _target(cfg, choice, cards, controller, mining=mining, connected=connected)
         gpu = request.get("package", request)
         slot = (node["id"] if node else None, gpu["ordinal"])
         identity = (gpu["uuid"] or "").lower()
@@ -289,6 +297,29 @@ def _retire_worker(proc):
         _terminate(proc)
 
 
+def _resident_key(targets, streaming):
+    """Only our own local launchers and confirmed replica clients speak this protocol."""
+    if os.environ.get("SDV_STUDIO_REUSE_WORKER") == "0" or (not streaming and len(targets) != 1):
+        return None
+    identity = []
+    for node, request in targets:
+        package = request.get("package")
+        if not request.get("uuid") or bool(node) != bool(package):
+            return None
+        if node and not (streaming and package.get("marketVersion")):
+            return None
+        # Includes both UUIDs, host, port, authentication mode, platform,
+        # replica slot/version and cache permission. No passwords in this key.
+        key = encode([request["ordinal"], request["uuid"], request.get("demoUuid"),
+                      package, request["config"]["dataset"] if package else None])
+        identity.append((node.get("id") if node else None, key))
+    return tuple(identity)
+
+
+def _workers(value):
+    return value if isinstance(value, tuple) else (value,)
+
+
 class Scheduler:
     def __init__(self):
         self.lock = Lock()
@@ -297,6 +328,7 @@ class Scheduler:
         self.active = None
         self._processes = {}
         self._idle = None
+        self._resident_key = None
         self._closed = False
         self.replaying = None
 
@@ -307,10 +339,18 @@ class Scheduler:
         identity, proc, timer = self._idle
         self._idle = None
         timer.cancel()
-        if key == identity and proc.poll() is None:
-            return proc
-        _retire_worker(proc)
+        children = _workers(proc)
+        if key == identity and all(child.poll() is None for child in children):
+            return children
+        for child in children:
+            _retire_worker(child)
         return None
+
+    def invalidate_workers(self):
+        """Do not keep a session across profile edits or replica maintenance."""
+        with self.lock:
+            self._take_idle()
+            self._resident_key = None
 
     def _park(self, key, proc):
         def expire():
@@ -377,7 +417,9 @@ class Scheduler:
             if checkpoint["state"] != "paused" or checkpoint["config"] != cfg:
                 raise ValueError("断点与当前策略不一致，请恢复原配置")
             restored = checkpoint["done"]
-        targets = _targets(payload, cfg, width, periods)
+        with self.lock:
+            connected = tuple(n for n, _ in self._idle[0] if n) if self._idle else ()
+        targets = _targets(payload, cfg, width, periods, connected)
         policy = payload.get("scheduling", "auto" if len(targets) > 1 else "manual")
         targets, decision = routing.schedule(STATE, cfg, formula, targets, policy)
         identifier = resume or uuid.uuid4().hex
@@ -426,7 +468,7 @@ class Scheduler:
                 raise ValueError("正在生成成交明细，请稍后再运行回测")
             if self.active:
                 raise ValueError("已有任务运行中，请等待完成或取消")
-            if job.get("kind") == "mining" or ("devices" in job and len(job["devices"]) != 1):
+            if job.get("kind") == "mining":
                 self._take_idle()
             self.jobs[identifier] = job
             self.jobs.move_to_end(identifier)
@@ -507,33 +549,54 @@ class Scheduler:
 
     def _worker(self, job, rank, node, request, guided=None):
         expected_selection = custom_selection(request["config"])
-        with ssh_options(node) as options:
-            target = None if "package" in request else node
-            stream = request.get("stream")
+        target = None if "package" in request else node
+        stream = request.get("stream")
+        with self.lock:
+            if job["state"] != "running":
+                return None, None
+            keep = self._resident_key is not None
+            proc = self._processes.get(rank)
+            # Invalidation during a run forbids parking but must not change
+            # the framing of processes already taken from the idle pool.
+            keep = keep or proc is not None
+        if proc is not None and "package" in request:
+            # Check the existing SSH connection before any claim. A dead
+            # connection can be replaced without replaying a single row.
+            try:
+                proc.stdin.write(b"{}\n")
+                proc.stdin.flush()
+                alive = proc.stdout.readline() == b'{"alive":true}\n'
+            except BrokenPipeError:
+                alive = False
+            if not alive:
+                with self.lock:
+                    self._processes.pop(rank, None)
+                    _retire_worker(proc)
+                proc = None
+        auth = ssh_options(node) if proc is None else nullcontext({})
+        with auth as options:
             # A local persistent worker may handle both streaming and regular requests.
             # Do not change the SSH wire protocol or the shape of requests to older workers.
-            if target is None:
+            if proc is None and target is None:
                 env = dict(options.get("env", os.environ))
                 env[stream_wire.FORMAT_ENV] = stream_wire.FORMAT
                 options = dict(options, env=env)
-            keep = (node is None and ((not guided and "shard" not in request) or (stream and guided.size == 1))
-                    and "package" not in request and bool(request.get("uuid"))
-                    and os.environ.get("SDV_STUDIO_REUSE_WORKER") != "0")
-            command = worker_command(target, guided=True) if guided and not keep else worker_command(target)
-            key = (request["ordinal"], request["uuid"]) if keep else None
-            with self.lock:
-                if job["state"] != "running":
-                    return None, None
-                proc = self._take_idle(key) or subprocess.Popen(
-                    [*command, "--persistent"] if keep else command,
-                    cwd=ROOT,
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL if node and node["auth"] == "password" else None,
-                    start_new_session=os.name == "posix",
-                    **options,
-                )
-                self._processes[rank] = proc
+            if proc is None:
+                duplex = guided and (not keep or guided.size > 1 or node)
+                command = worker_command(target, guided=True) if duplex else worker_command(target)
+                with self.lock:
+                    if job["state"] != "running":
+                        return None, None
+                    proc = subprocess.Popen(
+                        [*command, "--persistent"] if keep else command,
+                        cwd=ROOT,
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL if node and node["auth"] == "password" else None,
+                        start_new_session=os.name == "posix",
+                        **options,
+                    )
+                    self._processes[rank] = proc
             result = encoded = None
             try:
                 with nullcontext() if keep else proc:
@@ -658,6 +721,11 @@ class Scheduler:
         label = ""
         node, request = targets[0]
         try:
+            with self.lock:
+                self._resident_key = _resident_key(targets, job.get("stream"))
+                ready = self._take_idle(self._resident_key)
+                if ready:
+                    self._processes.update(enumerate(ready))
             if job.get("stream"):
                 pipeline = Pipeline(run_path(identifier).with_suffix(".sqlite"), self, job, targets, combos)
             else:
@@ -728,14 +796,17 @@ class Scheduler:
                     # Always release the GPU slot, even if report cleanup fails.
                     logger.exception("Cannot close or remove report %s", identifier)
             with self.lock:
-                # One-shot workers already closed their pipes in _worker.
-                proc = self._processes.pop(0, None)
-                if proc is not None:
-                    if not self._closed and job["state"] == "done" and proc.poll() is None:
-                        self._park((request["ordinal"], request["uuid"]), proc)
-                    else:
-                        _retire_worker(proc)
-                self._stop()
+                # The whole group becomes eligible only after successful
+                # publication. A cancelled, retired or failed lane poisons it.
+                key, self._resident_key = self._resident_key, None
+                children = tuple(self._processes[i] for i in sorted(self._processes))
+                if (key and not self._closed and job["state"] == "done"
+                        and len(children) == len(targets) and all(p.poll() is None for p in children)
+                        and not (pipeline and pipeline.retired)):
+                    self._park(key, children[0] if len(children) == 1 else children)
+                else:
+                    for child in children:
+                        _retire_worker(child)
                 self.active = None
                 self._processes.clear()
                 self._finished.notify_all()

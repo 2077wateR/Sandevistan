@@ -180,17 +180,20 @@ def _standalone(program, stage, inputs, outputs, shape, config, radix=None):
     return ()
 
 
-def _portfolio(program, factor, returns, mask, shape, start, config, radix=None):
+def _portfolio(program, factor, returns, mask, shape, start, config, radix=None, *, cache=None):
     t, n = shape
     days = t - start
     period = min(days, int(config.rebalance_every))
-    rows = triton.cdiv(days, period)
+    # A later job may rebalance on any day. Rank every day on a miss,
+    # then gather only the selected dates into the usual portfolio layout.
+    stride = 1 if cache else period
+    rows = triton.cdiv(days, stride)
     combined = config.mode == "long_short"
     block, warps = _rank_width(n)
     ranks = program.array(rows * n, np.int32)
     counts = program.array(rows, np.int32)
     indices = ranks if mask is not None else program.array(rows * n, np.int32)
-    args = (factor, mask or returns, indices, ranks, counts, t, n, start, period, rows)
+    args = (factor, mask or returns, indices, ranks, counts, t, n, start, stride, rows)
     kernel = None
     if radix and factor.dtype == np.float32 and (mask is None or mask.dtype in (np.bool_, np.uint8)):
         kernel = shared_rank(program.worker.sm, n, "portfolio_order")
@@ -202,6 +205,18 @@ def _portfolio(program, factor, returns, mask, shape, start, config, radix=None)
     else:
         program.add(_targets, (_Rows(rows), 1), *args, BLOCK=block, MASKED=mask is not None,
                     TOP=config.mode == "top_k", warps=warps)
+    if cache:
+        from ._order_cache import load_orders, save_orders
+
+        slots, ic, ric = cache
+        saved = program.array(slots * days * n, np.uint16, fixed=True)
+        stats = program.array(slots * days * 3, np.float32, fixed=True)
+        program.order_keys = program.array(1, np.int32)
+        io = (program.order_keys, saved, stats, ranks, counts, ic, ric, days, n)
+        program.add(save_orders, (days, _batch), *io, BLOCK=512)
+        replay_at = len(program._launches)
+        rows = triton.cdiv(days, period)
+        program.add(load_orders, (days, _batch), *io, period, rows, BLOCK=512)
     gross, traded = program.array(days, np.float64), program.array(days, np.float64)
     labels = replace(returns, offset=start * n * returns.dtype.itemsize)
     params = (*_rank_parameters(config, n), int(config.return_mode == "rebalance"), n, 1)
@@ -218,6 +233,8 @@ def _portfolio(program, factor, returns, mask, shape, start, config, radix=None)
         else:
             program.add(bt._wide_masked_portfolio, (1, _batch), *args, groups, *params, n, 1,
                         COMBINED=combined, BLOCK=512, warps=8)
+    if cache:
+        program.replay_count = len(program._launches) - replay_at
     return {"gross": gross, "turnover": traded}
 
 
@@ -241,7 +258,7 @@ def _signals(program, factor, batched, data, start, shape, bindings):
 
 
 def build_program(worker, plan, prepared, split, config, data, metrics, start, portfolio, online, aligned,
-                  *, daily=False, score_suffix=False, optimize_scores=False):
+                  *, daily=False, score_suffix=False, optimize_scores=False, order_slots=0):
     program = Program(worker)
     shape, device, _, _ = prepared
     t, n = shape
@@ -356,7 +373,14 @@ def build_program(worker, plan, prepared, split, config, data, metrics, start, p
                         results["rank_ic"], days, n, t * n, (days if optimize_scores else t) * n, warps=8)
         if portfolio is not None:
             mask = None if data.tradable_mask is None else program.panel(data.tradable_mask)
-            results.update(_portfolio(program, factor, returns, mask, shape, start, portfolio, radix))
+            cache = None
+            if order_slots:
+                if not optimize_scores or mask is None or plan.param_slots or "ic" not in results:
+                    raise ValueError("Cached orders require a masked static factor and both daily IC series")
+                cache = order_slots, results["ic"], results["rank_ic"]
+                # The full downstream order supersedes the smaller partial-stage cache.
+                program.cache_inputs.clear()
+            results.update(_portfolio(program, factor, returns, mask, shape, start, portfolio, radix, cache=cache))
         if optimize_scores and root not in panels:
             program.score_factor = factor
             program.score_count = len(program._launches) - score_start

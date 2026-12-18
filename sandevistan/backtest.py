@@ -219,11 +219,25 @@ def _wide_masked_tile(
 
 
 @torch.no_grad()
-def _portfolio_series(factor, fwd_ret, config, tradable_mask=None, *, tile_scale=1):
+def _portfolio_series(factor, fwd_ret, config, tradable_mask=None, *, tile_scale=1, orders=None):
     """Return float64 CUDA net returns and turnover with the public result shape."""
-    unbatched = factor.ndim == 2
-    factor = factor.unsqueeze(0) if unbatched else factor
-    batch, time, width = factor.shape
+    if orders is not None:
+        # Studio supplies a complete, already masked order for each rebalance.
+        # Portfolio state and both output series are always freshly allocated.
+        indices = None
+        counts, ranks = orders
+        time, width = fwd_ret.shape
+        batch = len(counts)
+        if (tradable_mask is None or config.mode not in ("long_short", "top_k")
+                or counts.shape != (batch, triton.cdiv(time, config.rebalance_every))
+                or ranks.shape != (*counts.shape, width) or not ranks.is_contiguous()
+                or not counts.is_contiguous() or ranks.device != fwd_ret.device or counts.device != fwd_ret.device):
+            raise ValueError("Invalid cached portfolio order")
+        unbatched = False
+    else:
+        unbatched = factor.ndim == 2
+        factor = factor.unsqueeze(0) if unbatched else factor
+        batch, time, width = factor.shape
     period = min(int(config.rebalance_every), time)
     rebalances = triton.cdiv(time, period)
     legs, groups = _leg_counts(config)
@@ -241,7 +255,7 @@ def _portfolio_series(factor, fwd_ret, config, tradable_mask=None, *, tile_scale
     halo = 0 if masked or rebalances == 1 else 1
     rank_elements = _RANK_TILE_ELEMENTS * tile_scale
     shared = None
-    if masked and tile_scale > 1 and 4096 < width <= 8192:
+    if orders is None and masked and tile_scale > 1 and 4096 < width <= 8192:
         from ._shared_rank import masked_kernel, masked_ranks
 
         shared = masked_kernel(factor, tradable_mask)
@@ -250,7 +264,9 @@ def _portfolio_series(factor, fwd_ret, config, tradable_mask=None, *, tile_scale
             # still fit inside the ordinary 64 bytes/cell workspace budget.
             rank_elements *= 8
     locked_elements = _LOCKED_TILE_ELEMENTS * tile_scale
-    if masked and batch > 1:
+    if orders is not None:
+        rows, batch_tile = rebalances, batch
+    elif masked and batch > 1:
         min_rows = min(rebalances, 8)
         batch_tile = max(1, min(
             batch,
@@ -263,24 +279,27 @@ def _portfolio_series(factor, fwd_ret, config, tradable_mask=None, *, tile_scale
         batch_tile = max(1, min(batch, rank_elements // ((rows + halo) * width)))
         if masked:
             batch_tile = max(1, min(batch_tile, locked_elements // (state_groups * width)))
-    gross = torch.empty((batch, groups, time), dtype=torch.float64, device=factor.device)
+    gross = torch.empty((batch, groups, time), dtype=torch.float64, device=fwd_ret.device)
     turnover = torch.empty_like(gross)
     rank_parameters = _rank_parameters(config, width)
     sparse_returns = int(config.return_mode == "rebalance")
-    with torch.cuda.device(factor.device):
+    with torch.cuda.device(fwd_ret.device):
         for start in range(0, batch, batch_tile):
             stop = min(batch, start + batch_tile)
             gross_block, turnover_block = gross[start:stop], turnover[start:stop]
             if masked:
                 state = torch.zeros(
-                    (stop - start, state_groups, width), dtype=torch.float64, device=factor.device,
+                    (stop - start, state_groups, width), dtype=torch.float64, device=fwd_ret.device,
                 )
             for first in range(0, rebalances, rows):
                 last = min(first + rows, rebalances)
                 first_day, end_day = first * period, min(last * period, time)
                 previous = int(halo and first > 0)
                 rank_start = (first - previous) * period
-                if shared:
+                if orders is not None:
+                    indices = None
+                    counts, ranks = orders
+                elif shared:
                     indices = None
                     counts, ranks = masked_ranks(shared, factor[start:stop], tradable_mask, first_day,
                                                  period, last - first, config.mode == "top_k")
@@ -371,13 +390,27 @@ def _portfolio_result(daily_returns, daily_turnover, annual_periods, slices, *, 
     for name, (start, end) in windows.items():
         tile_rows = max(1, _SUMMARY_TILE_ELEMENTS // (end - start))
         if reduction_rows is not None:
-            tile_rows = min(tile_rows, reduction_rows)
+            # Keep the same boundary even when a tile spans multiple groups.
+            tile_rows -= tile_rows % min(reduction_rows, tile_rows)
         blocks = []
         for first in range(0, returns.shape[0], tile_rows):
             sl = slice(first, first + tile_rows)
             sample = returns[sl, start:end]
-            window_equity = equity[sl] if (start, end) == (0, time) else _equity(sample)
-            blocks.append(_metrics(sample, turnover[sl, start:end], window_equity, annual_periods))
+            traded = turnover[sl, start:end]
+            full = (start, end) == (0, time)
+            moments = None
+            if reduction_rows is not None and len(sample) > reduction_rows:
+                # Welford, mean and cumulative product depend on the CUDA
+                # reduction tree. Preserve their original launch shapes. The
+                # remaining metrics are pointwise, extrema or integer counts.
+                parts = sample.split(reduction_rows)
+                pairs = [torch.std_mean(x, dim=-1, correction=int(end - start > 1)) for x in parts]
+                avg = torch.cat([x.mean(-1) for x in traded.split(reduction_rows)])
+                moments = (*[torch.cat(field) for field in zip(*pairs, strict=True)], avg)
+                window_equity = equity[sl] if full else torch.cat([_equity(x) for x in parts])
+            else:
+                window_equity = equity[sl] if full else _equity(sample)
+            blocks.append(_metrics(sample, traded, window_equity, annual_periods, moments=moments))
         summary[name] = BacktestMetrics(*(torch.cat(field).reshape(shape) for field in zip(*blocks, strict=True)))
     return BacktestResult(
         equity.reshape(daily_returns.shape), cumulative.reshape(daily_returns.shape),

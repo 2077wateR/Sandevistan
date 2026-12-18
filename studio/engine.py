@@ -222,7 +222,8 @@ def _rows(result, start, indices, formula, dates, *, binary=False):
 
 
 def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None, demo_ordinal=None,
-             allocation=None, pull=None, mining_session=None, emit=None, binary_curves=False, prefetch=None):
+             allocation=None, pull=None, mining_session=None, emit=None, binary_curves=False, prefetch=None,
+             session=None):
     started = time.monotonic()
     if emit is not None and (pull is None or mining_session is not None):
         raise ValueError("流式回测需要双向任务队列")
@@ -318,12 +319,31 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
         # Generate the same seeded demo panels on one controller architecture.
         # _panels transfers them to the selected execution device if necessary.
         origin = torch.device("cuda", demo_ordinal) if cfg["dataset"] == "demo" and demo_ordinal is not None else device
-        for i, market in enumerate(load_market(cfg, formula, origin)):
+        cached = key = None
+        if session is not None:
+            from .resident import Window, window_key
+
+            key = window_key(cfg, formula, origin, device)
+            cached = session.begin(key)
+        markets = (cached.market,) if cached else load_market(cfg, formula, origin)
+        for i, market in enumerate(markets):
             panels = None
             if emit is not None:
-                panels = _panels(torch, market, formula, device)
-                emit(window=i, fingerprint=parallel.fingerprint(market), source=market["dataset"],
-                     dates=market["dates"], baseDate=market["baseDate"], benchmark=_benchmark(panels[3]))
+                if cached:
+                    if cfg["mode"] == "top_k" and cfg["topK"] > market["dataset"]["count"]:
+                        raise ValueError(f"持仓数超过数据集的 {market['dataset']['count']} 个标的")
+                    panels, fingerprint = cached.panels, cached.fingerprint
+                else:
+                    panels = _panels(torch, market, formula, device)
+                    fingerprint = parallel.fingerprint(market)
+                    if key is not None and sum(v.nbytes for v in panels[0].values()) <= 192 << 20:
+                        if key != window_key(cfg, formula, origin, device):
+                            raise ValueError("本机行情已变化，请重新提交回测")
+                        session.window = cached = Window(key, market, panels, fingerprint)
+                available = cached.available() if cached and shard and shard[1] > 1 else []
+                emit(window=i, fingerprint=fingerprint, source=market["dataset"],
+                     dates=market["dates"], baseDate=market["baseDate"], benchmark=_benchmark(panels[3]),
+                     **({"cached": available} if available else {}))
             elif shard is not None:
                 inputs.append(parallel.fingerprint(market))
             assigned = claim(i) if plan is None else plan[i]
@@ -343,8 +363,11 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
                 if market["dataset"]["count"] > 8192:
                     raise ValueError("轻量运行包最多支持 8192 个标的，请改用已有项目")
                 report(0, "正在校验或创建远端运行包")
-                worker = mining_session[1] if mining_session else stack.enter_context(remote_package.session(package))
-                if "marketVersion" in package:
+                if session is not None:
+                    worker = session.native(package, cfg["dataset"])
+                else:
+                    worker = mining_session[1] if mining_session else stack.enter_context(remote_package.session(package))
+                if session is None and "marketVersion" in package:
                     from .market_sync import attach
 
                     attach(worker, package, cfg["dataset"])
@@ -357,6 +380,7 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
                 cfg, formula, market, device, portfolio, report, worker, groups(i, assigned), sample,
                 len(assigned), panels=panels, emit=emit, reuse_stats=reuse_stats, binary_curves=binary_curves,
                 prefetch=(lambda w=i: claim(w, ahead=True)) if worker and emit is not None and prefetch else None,
+                cached=cached, stats=session.stats if session is not None else None,
             )
             del panels
             if emit is None:
@@ -366,10 +390,16 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
                 completed += part
                 if stopped:
                     break
+        if cached is not None and key != window_key(cfg, formula, origin, device):
+            raise ValueError("本机行情已变化，请重新提交回测")
         # The first batch may pay for CUDA initialization or a new compilation,
         # even in a reused process. Only use subsequent batches for routing.
-        if worker and getattr(worker, "packet_sequence", 0):
-            reuse_stats.update(worker.pipeline_stats())
+        if worker and session is not None:
+            reuse_stats.update(session.counters())
+        elif worker:
+            if getattr(worker, "packet_sequence", 0):
+                reuse_stats.update(worker.pipeline_stats())
+            reuse_stats = worker.transfer_stats() | reuse_stats
         result = {
             "config": cfg,
             "source": market["dataset"],
@@ -378,7 +408,8 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
             "workCells": steady_cells,
             "device": worker.name if worker else ("—" if package else torch.cuda.get_device_name(device)),
             "ordinal": package["ordinal"] if package else ordinal,
-            **({"packageReused": worker.reused, "transfer": worker.transfer_stats() | reuse_stats} if worker else {}),
+            **({"packageReused": worker.reused, "transfer": reuse_stats} if worker else {}),
+            **({"reuse": session.stats} if session is not None else {}),
         }
         if emit is not None:
             return dict(result, shard=shard, completed=completed)
@@ -438,7 +469,8 @@ def _signal_batches(expr, vectors, indices, data, start, *, capture=False):
 
 
 def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, groups, sample, assigned_count,
-                     *, panels=None, emit=None, reuse_stats=None, capture=None, binary_curves=False, prefetch=None):
+                     *, panels=None, emit=None, reuse_stats=None, capture=None, binary_curves=False, prefetch=None,
+                     cached=None, stats=None):
     """Keep GPU tensors scoped to one fresh portfolio, including its own warmup."""
     import torch
 
@@ -468,7 +500,14 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
     if worker:
         from sandevistan._remote_program import ResidentPrograms
 
-        resident = ResidentPrograms(worker, reuse_stats)
+        resident = cached.remote(worker, reuse_stats) if cached else ResidentPrograms(worker, reuse_stats)
+        if cached and worker.supports_pipeline:
+            from sandevistan._device_model import memory_reserve
+            from sandevistan._order_cache import fits, order_bytes
+
+            shape = (len(formula.combos), len(fwd) - start, fwd.shape[1])
+            if fits(*shape, worker.free - memory_reserve(worker.total)):
+                resident.order_slots = shape[0]
     rows = []
     finished = 0
 
@@ -487,7 +526,8 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
     if emit is not None and worker is None and signals is None:
         from .grid_scores import WindowScores
 
-        scores = WindowScores(fwd, mask, start, portfolio, fixed_ranks)
+        scores = WindowScores(fwd, mask, start, portfolio, fixed_ranks, window=cached,
+                              count=len(formula.combos), stats=stats)
 
     def build(fixed, indices, vectors):
         args = fixed | {key: sdv.param(key) for key in vectors}
@@ -516,13 +556,18 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
         begin = time.monotonic()
         before = finished
         previous_sync = worker.transfer_stats()["syncSeconds"] if worker else 0.
-        tasks = [build(*group) for group in bundle]
+        # A validated static axis can use its cached ordinal directly. On a
+        # memory fallback still build and validate the original expressions.
+        hot = scores is not None and scores.has_orders(bundle)
+        tasks = bundle if hot else [build(*group) for group in bundle]
         combined = scores.run(tasks, metrics) if scores is not None else None
+        if hot and combined is None:
+            tasks = [build(*group) for group in bundle]
         sync = 0.
         if worker:
             for part, result in remote_package.run_batches(
                 worker, tasks, fwd, mask, start, portfolio,
-                resident=resident, fixed_ranks=fixed_ranks, signals=signals,
+                resident=resident, fixed_ranks=fixed_ranks, signals=signals, stats=stats,
                 prefetch=next_tasks if prefetch else None,
             ):
                 collect(result, part, "正在汇总远端组合表现")
@@ -550,7 +595,9 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
                 del result
         cells = math.prod(fwd.shape) * (finished - before)
         sample(cells, max(0., time.monotonic() - begin - sync))
-    if resident is not None:
+    if resident is not None and resident.order_ids:
+        stats["factorBytes"] = order_bytes(*shape)
+    if resident is not None and cached is None:
         # On errors the enclosing SSH context closes the entire worker.
         resident.close()
     if getattr(worker, "daily", None) is not None:

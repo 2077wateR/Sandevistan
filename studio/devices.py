@@ -256,10 +256,13 @@ def profiles():
         return _public(_read_profiles())
 
 
-def profile(identifier):
-    for row in profiles():
-        if row["id"] == identifier:
-            return row
+def profile(identifier, *, connected=False):
+    with PROFILE_LOCK:
+        for row in _read_profiles():
+            if row["id"] == identifier:
+                # A connected launcher needs only the current endpoint. Never
+                # unlock other profiles or retain a credential between jobs.
+                return row if connected else _public([row])[0]
     raise ValueError("未找到该远程节点")
 
 

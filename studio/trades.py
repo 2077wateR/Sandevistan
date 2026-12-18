@@ -125,6 +125,7 @@ def generate(scheduler, identifier, window, index):
     with scheduler.lock:
         if scheduler.active or scheduler.replaying or scheduler._closed:
             raise ValueError("请等当前任务结束后再生成成交明细")
+        scheduler._take_idle()
         scheduler.replaying = identifier
     try:
         proc = subprocess.run(

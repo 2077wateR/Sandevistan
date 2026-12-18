@@ -27,6 +27,8 @@ class Pipeline:
         self.ready = [False] * size
         self.inflight = [set() for _ in targets]
         self.ahead = [None] * size
+        self.preferred = [iter(()) for _ in targets]
+        self.unclaimed = None
         self.last_claim = [None] * size
         self.last_rate = [0.] * size
         # 0 before the first reply, None while reading/validating its body.
@@ -109,6 +111,9 @@ class Pipeline:
                     for i, (_, request) in enumerate(self.targets):
                         if "package" in request and not request["package"].get("marketVersion"):
                             self.guided.limit_probe(i, self.store.combos.group_size)
+            if self.guided and event.get("cached") and not self.job["resuming"] and self.periods == 1:
+                with self.lock:
+                    self._prefer(rank, event["cached"])
             self.ready[rank] = True
             return
         rows = event["batch"]
@@ -277,6 +282,31 @@ class Pipeline:
         previous, started = self.last_claim[rank]
         self.last_rate[rank] = previous / max(1e-6, now - started)
 
+    def _prefer(self, rank, ids):
+        # Only the scheduler owns row IDs. A hint changes priority, never
+        # ownership, the number of rows to compute, or validation on return.
+        queue = self.guided
+        if (queue.width > 4096 or not isinstance(ids, list) or len(ids) > queue.width
+                or any(type(i) is not int or not 0 <= i < queue.width for i in ids)
+                or len(ids) != len(set(ids))):
+            raise ValueError("显卡返回的缓存索引无效")
+        if self.unclaimed is None:
+            self.unclaimed = dict.fromkeys(self.queue[0][0])
+        self.preferred[rank] = iter(ids)
+        queue.warm_probe(rank, len(ids))
+
+    def _take(self, rank, cursor, count):
+        if self.unclaimed is None:
+            return sorted(islice(cursor, count))
+        pending = self.unclaimed
+        ids = list(islice((i for i in self.preferred[rank] if i in pending), count))
+        for i in ids:
+            del pending[i]
+        rest = list(islice(pending, count - len(ids)))
+        for i in rest:
+            del pending[i]
+        return sorted(ids + rest)
+
     def prefetch(self, rank, window):
         """Offer one same-window successor. An empty offer never advances a window."""
         with self.lock, self.scheduler.lock:
@@ -297,7 +327,7 @@ class Pipeline:
                     return []
                 count = parallel.native_target(self.last_rate[rank])
                 cursor = self.queue[rank][window]
-            ids = sorted(islice(cursor, count))
+            ids = self._take(rank, cursor, count)
             if self.guided and len(ids) != count:
                 raise ValueError("断点记录不完整")
             if ids:
@@ -326,7 +356,7 @@ class Pipeline:
             elif self.guided:
                 count = len(self.guided.claim(rank, window, now, bulk=native))
                 cursor = self.queue[0][window]
-                ids = sorted(islice(cursor, count))
+                ids = self._take(rank, cursor, count)
                 if len(ids) != count:
                     raise ValueError("断点记录不完整")
             else:
@@ -380,7 +410,7 @@ class Pipeline:
                 ) if k in lane})
             stats.update(total=lane["done"], device=result["device"], seconds=result["seconds"])
             if not node or "package" in request:
-                stats.update({k: result[k] for k in ("workSeconds", "workCells", "transfer", "packageReused") if k in result})
+                stats.update({k: result[k] for k in ("workSeconds", "workCells", "transfer", "packageReused", "reuse") if k in result})
             lanes.append(stats)
         active = [lane for lane in lanes if lane["done"]]
         if self.guided:

@@ -102,6 +102,7 @@ def _lock_dataset(key, check):
         if (active and active.get("dataset") == key) or (sync and sync["running"] and sync["dataset"] == key):
             raise ValueError("任务正在使用这份行情，请在任务结束后修改")
         check()
+        SCHEDULER._take_idle()
         yield
 
 
@@ -120,6 +121,8 @@ def post(path, obj):
         return check
     if path == "/api/devices":
         return devices.local_devices(refresh=True)
+    if path in ("/api/market-sync", "/api/nodes", "/api/nodes/remove"):
+        SCHEDULER.invalidate_workers()
     if path == "/api/market-sync":
         return MARKET_TASKS.start(obj)
     if path == "/api/market-sync/cancel":
@@ -188,6 +191,7 @@ def post(path, obj):
                 raise ValueError("任务正在使用这份行情，请在任务结束后删除")
             if "revision" in obj:
                 stocks.check_revision(obj["id"], obj["revision"])
+            SCHEDULER._take_idle()
             MARKET_TASKS.remove_dataset(obj["id"])
         return market.datasets(include_drafts=True)
     raise FileNotFoundError

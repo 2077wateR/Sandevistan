@@ -95,11 +95,11 @@ def session(package):
 
 
 def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, fixed_ranks=None, signals=None,
-                prefetch=None):
+                prefetch=None, stats=None):
     """Stream ordered replies while preparing at most one further assignment."""
     import numpy as np
 
-    from sandevistan._remote_batch import BatchQueue, ScoreGroups
+    from sandevistan._remote_batch import BatchQueue, ScoreGroups, ScoreRows
     from sandevistan._remote_grid import _summaries
 
     queue = BatchQueue(resident, pipeline=True)
@@ -112,6 +112,24 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, fixed_r
         metrics = ("signals",)
 
     def enqueue(assignment):
+        if resident.order_ids:
+            hits, misses = [], []
+            for task in assignment:
+                (hits if len(task[1]) == 1 and task[1][0] in resident.order_ids else misses).append(task)
+            if hits:
+                # Lower only one representative. It supplies this request's
+                # period, sizes, cutoffs and fee-independent portfolio kernel.
+                programs = _programs(resident, *hits[0], data, metrics, start, portfolio, aligned,
+                                     fixed_ranks, replay=True)
+                built = next(programs, None)
+                if built is not None:
+                    (program, _, outputs), _, _ = built
+                    keys = [ids[0] for _, ids, _ in hits]
+                    stats["factorHits"] += len(keys)
+                    for first in range(0, len(keys), program.capacity):
+                        part = ScoreRows(keys[first:first + program.capacity], 1)
+                        yield from queue.submit(program, part, {program.order_keys: part}, outputs)
+                    assignment = misses
         scores = ScoreGroups(queue)
         for expr, indices, vectors in assignment:
             for built, group, params in _programs(
@@ -122,7 +140,14 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, fixed_r
                 values = {buf: params[slot.name] for slot, buf in bindings.items()}
                 if rules is not None:
                     values[rules] = signals.rules(group)
+                if program.order_keys is not None:
+                    values[program.order_keys] = group
                 yield from scores.add(program, group, values, outputs)
+                if program.order_keys is not None:
+                    # IDs are unique within a window. Only a fully committed
+                    # job can hand its session to the next request.
+                    resident.order_ids.update(group)
+                    stats["factorStores"] += len(group)
         yield from scores.finish()
 
     def responses():
@@ -155,7 +180,8 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, fixed_r
                                reduction_rows=getattr(part, "reduction_rows", None))
 
 
-def _programs(resident, expr, indices, vectors, data, metrics, start, portfolio, aligned, fixed_ranks):
+def _programs(resident, expr, indices, vectors, data, metrics, start, portfolio, aligned, fixed_ranks,
+              *, replay=False):
     from sandevistan._remote_plan import (
         UnsupportedRemoteStage,
         build_program,
@@ -169,10 +195,11 @@ def _programs(resident, expr, indices, vectors, data, metrics, start, portfolio,
     signals = metrics == ("signals",)
     single = len(indices) == 1 or (signals and not plan.param_slots)
 
-    def build(split, *, optimize_scores=False):
+    def build(split, *, optimize_scores=False, slots=0):
         return build_program(
             resident, plan, prepared, split, config, data, metrics, start, portfolio,
             False, aligned, daily=True, score_suffix=not signals, optimize_scores=optimize_scores,
+            order_slots=slots,
         )
 
     # Keep the authorized raw inputs stable across changing fixed periods.
@@ -184,7 +211,15 @@ def _programs(resident, expr, indices, vectors, data, metrics, start, portfolio,
             remote = None
         if remote is not None:
             optimize_scores = not signals and worker.supports_pipeline
-            built = build(remote, optimize_scores=optimize_scores)
+            slots = resident.order_slots if optimize_scores and not plan.param_slots and single else 0
+            built = build(remote, optimize_scores=optimize_scores, slots=slots)
+            if replay:
+                if resident.replay_orders(built[0]):
+                    yield built, indices, vectors
+                return
+            if slots and not resident.fits(built[0], 16):
+                resident.order_slots = 0
+                built = build(remote, optimize_scores=optimize_scores)
             fits = resident.fits(built[0], len(indices) if optimize_scores else 1)
             if not fits and optimize_scores:
                 # A missing optional cache must not force the factor back onto the controller.
@@ -195,6 +230,8 @@ def _programs(resident, expr, indices, vectors, data, metrics, start, portfolio,
                     daily.stats["remoteFactors"] += len(indices)
                 yield built, indices, vectors
                 return
+        if replay:
+            return
         if daily is not None:
             daily.stats["localFactors"] += len(indices)
 

@@ -1,8 +1,9 @@
-"""GPU jobs. Only the local single-device scheduler opts into repeated requests."""
+"""GPU jobs. Repeated requests are private to Studio-controlled local launchers."""
 
 import json
 import os
 import sys
+from contextlib import nullcontext
 
 from .engine import custom_selection, evaluate
 
@@ -37,12 +38,20 @@ def resolve_devices(request):
     return ordinal, demo_ordinal
 
 
-def main(*, pull=None, line=None):
+def main(*, pull=None, line=None, session=None):
     try:
         if line is not None:
             request = json.loads(line)
             keys = {"config", "ordinal", "uuid"}
-            if request.get("stream") is True and request.get("shard") == [0, 1]:
+            if pull and session is not None:
+                if request.get("stream") is not True:
+                    raise ValueError("常驻多卡进程仅接受流式回测")
+                keys.update(("stream", "shard"))
+                if "demoUuid" in request:
+                    keys.add("demoUuid")
+                if "package" in request:
+                    keys.update(("package", "prefetch"))
+            elif request.get("stream") is True and request.get("shard") == [0, 1]:
                 keys.update(("stream", "shard"))
             if set(request) != keys or not request["uuid"]:
                 raise ValueError("本机回测请求无效")
@@ -75,19 +84,23 @@ def main(*, pull=None, line=None):
         if streaming and request.get("package") and request.get("prefetch") is True:
             from .guided_worker import prefetch
 
-        result = evaluate(
-            request["config"],
-            ordinal,
-            progress,
-            package=request.get("package"),
-            shard=request.get("shard"),
-            allocation=request.get("allocation"),
-            pull=pull,
-            demo_ordinal=demo_ordinal,
-            emit=emit if streaming else None,
-            binary_curves=binary,
-            prefetch=prefetch,
-        )
+        if session is not None and not streaming:
+            session.invalidate()
+        with session.request() if session is not None else nullcontext():
+            result = evaluate(
+                request["config"],
+                ordinal,
+                progress,
+                package=request.get("package"),
+                shard=request.get("shard"),
+                allocation=request.get("allocation"),
+                pull=pull,
+                demo_ordinal=demo_ordinal,
+                emit=emit if streaming else None,
+                binary_curves=binary,
+                prefetch=prefetch,
+                session=session if streaming else None,
+            )
         send(result=result)
         return True
     except (ValueError, FileNotFoundError, ModuleNotFoundError, KeyError) as exc:
@@ -100,13 +113,24 @@ def main(*, pull=None, line=None):
         raise
 
 
+def serve(pull=None):
+    from .resident import Session
+
+    with Session() as session:
+        for line in sys.stdin.buffer:
+            if pull and line == b"{}\n":
+                if not session.alive():
+                    send(alive=False)
+                    return
+                send(alive=True)
+                continue
+            if not main(line=line, pull=pull, session=session):
+                return
+            del line
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["--persistent"]:
-        # Return from main between requests so no result, input panel or
-        # exception traceback is retained while waiting for the next job.
-        for line in sys.stdin.buffer:
-            if not main(line=line):
-                break
-            del line
+        serve()
     else:
         main()

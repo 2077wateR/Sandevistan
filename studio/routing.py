@@ -266,10 +266,12 @@ def observe(directory, targets, result):
     cfg = result["config"]
     if cfg["dataset"] not in ("daily", "demo") or any(n and "package" not in r for n, r in targets):
         return
-    records = _load(directory)
     lanes = result.get("devices", [result])
-    if len(lanes) != len(targets):
+    # The historical model estimates a cold launch. Live scheduling already
+    # measured this group, including hits, without extrapolating to other jobs.
+    if len(lanes) != len(targets) or any(lane.get("reuse", {}).get("workerReused") for lane in lanes):
         return
+    records = _load(directory)
     for lane, target in zip(lanes, targets):
         if lane.get("reclaimed"):
             continue

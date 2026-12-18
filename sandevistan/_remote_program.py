@@ -135,6 +135,8 @@ class ResidentPrograms:
         self.compile_kernel = lru_cache(maxsize=32)(_compile_kernel)
         self.pending = []
         self.layout = None
+        self.order_slots = 0
+        self.order_ids = set()
         self.panels = {}
         self.state = None
 
@@ -143,6 +145,7 @@ class ResidentPrograms:
         return len(self.pending) - 1
 
     def close(self):
+        self.order_ids.clear()
         self.state = None
         self.factors = None
         if self.layout is not None:
@@ -216,6 +219,23 @@ class ResidentPrograms:
                 return False
         return True
 
+    def replay_orders(self, program):
+        """Bind only the order lookup and fresh portfolio to a verified native layout."""
+        if (not program.replay_count or self.state is None or not self.state.complete
+                or not self.can_chain(program, 1)
+                or any(list(slots) != [buf] for buf, slots in self.panels.items())):
+            self.pending.clear()
+            return False
+        # These launches overwrite only batch scratch, fresh state and outputs.
+        # They don't produce or invalidate the fixed stages of the last plan.
+        self.pending.clear()
+        program._buffers.clear()
+        program._launches = program._launches[-program.replay_count:]
+        program.worker = self.worker
+        program.capacity = self.capacity
+        program._resident = self, self.state
+        return True
+
     def prepare(self, program, limit, *, queued=None):
         prior, self.state = self.state, None
         worker = program.worker = self.worker
@@ -267,6 +287,8 @@ class ResidentPrograms:
                 if inputs <= valid and prior.stages.get(i) == stage:
                     valid.update(outputs)
                     skip.add(i)
+        if not same_panels:
+            self.order_ids.clear()
         unused = self.factors.bind(program, same_panels, bindings, skip)
         if unused:
             # No fresh contents were written for these ancestors. A later
@@ -312,6 +334,8 @@ class Program:
         self.return_order = None
         self.score_factor = None
         self.score_count = 0
+        self.order_keys = None
+        self.replay_count = 0
         self._resident = None
 
     def _reserve(self, elements, dtype, panel=None):

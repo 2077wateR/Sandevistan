@@ -154,15 +154,16 @@ class Store:
             page_size = db.execute("PRAGMA page_size").fetchone()[0]
             db.execute(f"PRAGMA wal_autocheckpoint={(16 << 20) // page_size}")
             if not resume:
-                db.executescript(SCHEMA)
+                # Publish the schema, indexes and initial checkpoint in one
+                # durable transaction. Each data batch still commits separately.
+                db.executescript("BEGIN;\n" + SCHEMA)
                 info = {
                     "id": identifier, "stream": True, "state": "paused", "config": cfg,
                     "time": datetime.now(timezone.utc).isoformat(), "count": len(combos),
                     "node": None, "device": "CUDA", "ordinal": -1, "seconds": 0,
                     "source": {"id": cfg["dataset"], "name": cfg["dataset"]},
                 }
-                with db:
-                    db.execute("INSERT INTO report VALUES(1,?)", (_json(info),))
+                db.execute("INSERT INTO report VALUES(1,?)", (_json(info),))
             self.info = _info(db)
             if (
                 self.info["config"] != cfg or self.info["id"] != identifier
@@ -177,8 +178,11 @@ class Store:
                             raise ValueError("断点记录不完整")
             # Existing reports remain readable. Only upgrade a checkpoint when
             # explicitly resumed, never when it is opened for viewing.
-            for key in _EXTRA_SORTS:
-                db.execute(f"CREATE INDEX IF NOT EXISTS by_{key} ON ranking(w,{_SORT_COLUMNS[key]} DESC,i)")
+            if resume:
+                db.execute("BEGIN")
+            with db:
+                for key in _EXTRA_SORTS:
+                    db.execute(f"CREATE INDEX IF NOT EXISTS by_{key} ON ranking(w,{_SORT_COLUMNS[key]} DESC,i)")
         except Exception:
             if db is not None:
                 db.close()
