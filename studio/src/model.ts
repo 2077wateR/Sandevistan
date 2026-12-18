@@ -75,6 +75,7 @@ export type GPU = {
   utilization?: number
   driver?: string
   capability: string
+  monitorId?: string
   probeWarning?: string
   projectIssue?: string
   usePackage?: boolean

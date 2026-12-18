@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from . import ai_settings, assistant, devices, market, stocks, stream_store, trades
 from .engine import validate
 from .formula import FIELDS, FUNCTIONS, MAX_AXIS, MAX_GRID, STREAM_LIMIT
+from .gpu_metrics import GpuMetrics
 from .jobs import Scheduler, encode, history, remove_runs, run_path
 from .market_tasks import MarketTasks
 from .plugins.rdagent import research, runtime
@@ -34,6 +35,7 @@ _WEB_TYPES = {
 }
 SCHEDULER = Scheduler()
 MARKET_TASKS = MarketTasks()
+GPU_METRICS = GpuMetrics()
 logger = logging.getLogger(__name__)
 
 
@@ -121,23 +123,25 @@ def post(path, obj):
         return check
     if path == "/api/devices":
         return devices.local_devices(refresh=True)
+    if path == "/api/devices/metrics":
+        return GPU_METRICS.read(obj)
     if path in ("/api/market-sync", "/api/nodes", "/api/nodes/remove"):
         SCHEDULER.invalidate_workers()
     if path == "/api/market-sync":
         return MARKET_TASKS.start(obj)
     if path == "/api/market-sync/cancel":
         return MARKET_TASKS.cancel(obj.get("id"))
-    if path == "/api/nodes":
-        return MARKET_TASKS.update_profile(obj)
-    if path == "/api/nodes/remove":
-        return MARKET_TASKS.update_profile(obj, remove=True)
+    if path in ("/api/nodes", "/api/nodes/remove"):
+        nodes = MARKET_TASKS.update_profile(obj, remove=path == "/api/nodes/remove")
+        GPU_METRICS.forget(obj.get("id"))
+        return nodes
     if path == "/api/nodes/probe":
         node = devices.profile(obj.get("id"))
         if obj.get("confirmHost") != node["host"] or obj.get("confirmPort") != node["port"]:
             raise ValueError("请确认要检测的远程节点")
         if devices.auto_prepare(node):
             devices.check_platform(node, obj)
-        return devices.probe(node)
+        return GPU_METRICS.register(node, devices.probe(node))
     if path == "/api/jobs":
         return SCHEDULER.submit(obj)
     if path == "/api/jobs/pause":
@@ -380,8 +384,14 @@ class Handler(BaseHTTPRequestHandler):
             super().log_message(fmt, *args)
 
 
+class StudioServer(ThreadingHTTPServer):
+    def service_actions(self):
+        # Called on every serve_forever tick, including when all tabs close.
+        GPU_METRICS.reap()
+
+
 def serve(port, dev=False):
-    with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
+    with StudioServer(("127.0.0.1", port), Handler) as server:
         server.dev = dev
         print(f"Sandevistan Studio   http://127.0.0.1:{server.server_port}", flush=True)
         try:
@@ -389,5 +399,6 @@ def serve(port, dev=False):
         except KeyboardInterrupt:
             pass
         finally:
+            GPU_METRICS.reap(close=True)
             MARKET_TASKS.close()
             SCHEDULER.close()

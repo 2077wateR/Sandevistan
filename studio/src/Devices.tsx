@@ -1,5 +1,5 @@
 import { serviceText } from './serviceText.ts'
-import { tr } from './i18n.ts'
+import { locale, tr } from './i18n.ts'
 import { lazy, Suspense, useState } from 'react'
 import {
   Activity,
@@ -34,29 +34,107 @@ import {
   cardName,
 } from './model.ts'
 import { GpuCheck, GpuMode, type Picker } from './GpuPicker.tsx'
+import { useGpuMetrics } from './useGpuMetrics.ts'
 import { MarketSync } from './MarketSync.tsx'
 import type { SyncControl } from './useMarketSync.ts'
 import { Card, CardAction, CardContent, CardHeader } from './prism/shared/dashboardcn/primitives/card'
+import { Badge } from './prism/shared/arc/free/badge/badge'
 import { Modal, IconButton, Actions, Empty } from './ui.tsx'
 
 const ProbeNotice = lazy(() => import('./ProbeNotice.tsx'))
 
-function DeviceCard({ item, picker }: { item: Choice; picker: Picker }) {
+function DeviceCards({ cards, node, picker }: { cards: GPU[]; node?: NodeConfig; picker: Picker }) {
+  const sample = useGpuMetrics(cards, node)
+  return (
+    <div className="cards">
+      {cards.map((gpu) => (
+        <DeviceCard key={gpu.uuid || gpu.index} item={{ gpu, node }} picker={picker} sample={sample} />
+      ))}
+    </div>
+  )
+}
+
+function SampleStatus({
+  state,
+  time,
+}: {
+  state: 'starting' | 'live' | 'retry' | 'recheck' | 'missing'
+  time?: Date
+}) {
+  const labels = {
+    starting: tr('正在采样'),
+    live: tr('实时'),
+    retry: tr('监控重试中'),
+    recheck: tr('请重新检测'),
+    missing: tr('监控不可用'),
+  }
+  return (
+    <div className="gpu-sample">
+      <Badge
+        role="status"
+        className="arc-ui"
+        size="sm"
+        dot
+        tone={state === 'live' ? 'success' : state === 'starting' ? 'neutral' : 'warning'}
+      >
+        {labels[state]}
+      </Badge>
+      {time && (
+        <time dateTime={time.toISOString()}>
+          {time.toLocaleTimeString(locale, {
+            hourCycle: 'h23',
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          })}
+        </time>
+      )}
+    </div>
+  )
+}
+
+function DeviceCard({
+  item,
+  picker,
+  sample,
+}: {
+  item: Choice
+  picker: Picker
+  sample: ReturnType<typeof useGpuMetrics>
+}) {
   const selected = picker.selected.some((c) => keyOf(c) === keyOf(item))
   const g = item.gpu
-  const usage = g.used != null && g.total ? g.used / g.total : null
+  const reading = sample?.readings?.[g.uuid?.toLowerCase()]
+  const total = reading?.total ?? g.total
+  const usage = reading?.used != null && total ? reading.used / total : null
+  const missing =
+    !g.uuid ||
+    (item.node && !g.monitorId) ||
+    (sample?.state === 'live' &&
+      reading?.used == null &&
+      reading?.utilization == null &&
+      reading?.temperature == null)
+  const state = missing ? 'missing' : (sample?.state ?? 'starting')
   return (
     <article className={'gpu-card' + (selected ? ' selected' : '')}>
       <div className="gpu-head">
         <div className="device-icon">
           <Gpu size={24} />
         </div>
-        <div>
+        <div className="gpu-info">
           <h3>{g.name}</h3>
-          <p>
-            GPU {g.index}　·　SM {g.capability}
-            {g.driver ? tr('　·　驱动 {0}', g.driver) : ''}
-          </p>
+          <div className="gpu-details">
+            <p>
+              GPU {g.index}　·　SM {g.capability}
+              {g.driver ? tr('　·　驱动 {0}', g.driver) : ''}
+            </p>
+            {!g.probeWarning && (
+              <SampleStatus
+                state={state}
+                time={reading && !missing ? new Date(reading.sampledAt) : undefined}
+              />
+            )}
+          </div>
         </div>
         <span className={'status end ' + (g.available ? 'completed' : 'stale')}>
           <i className="dot" />
@@ -67,8 +145,8 @@ function DeviceCard({ item, picker }: { item: Choice; picker: Picker }) {
         <HardDrive size={16} />
         {usage == null ? tr('显存总量') : tr('显存占用')}
         <b className="end">
-          {g.used != null && g.total ? (g.used / 1024).toFixed(2) + ' / ' : ''}
-          {g.total ? (g.total / 1024).toFixed(2) + ' GiB' : '—'}
+          {reading?.used != null && total ? (reading.used / 1024).toFixed(2) + ' / ' : ''}
+          {total ? (total / 1024).toFixed(2) + ' GiB' : '—'}
         </b>
       </div>
       {usage != null && <meter value={usage} min={0} max={1} aria-label={tr('显存使用比例')} />}
@@ -81,11 +159,11 @@ function DeviceCard({ item, picker }: { item: Choice; picker: Picker }) {
           <>
             <span>
               <Activity size={16} />
-              {tr('负载')} <b>{g.utilization != null ? g.utilization + '%' : '—'}</b>
+              {tr('负载')} <b>{reading?.utilization != null ? reading.utilization + '%' : '—'}</b>
             </span>
             <span>
               <Thermometer size={16} />
-              {tr('温度')} <b>{g.temperature != null ? g.temperature + '°C' : '—'}</b>
+              {tr('温度')} <b>{reading?.temperature != null ? reading.temperature + '°C' : '—'}</b>
             </span>
           </>
         )}
@@ -200,11 +278,7 @@ export function DevicePage({
             {serviceText(local.error)}
           </p>
         )}
-        <div className="cards">
-          {local?.cards.map((g) => (
-            <DeviceCard key={g.uuid || g.index} item={{ gpu: g }} picker={picker} />
-          ))}
-        </div>
+        {local && <DeviceCards cards={local.cards} picker={picker} />}
       </section>
       <section className="panel page-section">
         <div className="panel-head">
@@ -235,7 +309,10 @@ export function DevicePage({
                   {needsPassword(node)
                     ? tr('需填写密码')
                     : probes[node.id]?.length
-                      ? tr('SSH 已连接 · {0} 张显卡', probes[node.id].length)
+                      ? tr(
+                          probes[node.id][0].monitorId ? '已检测到 {0} 张显卡' : 'SSH 已连接 · {0} 张显卡',
+                          probes[node.id].length,
+                        )
                       : tr('未验证')}
                 </span>
                 {needsPassword(node) ? (
@@ -265,11 +342,7 @@ export function DevicePage({
                     <ProbeNotice gpu={probes[node.id][0]} />
                   </Suspense>
                 )}
-                <div className="cards">
-                  {probes[node.id].map((g) => (
-                    <DeviceCard key={g.uuid} item={{ gpu: g, node }} picker={picker} />
-                  ))}
-                </div>
+                <DeviceCards cards={probes[node.id]} node={node} picker={picker} />
               </CardContent>
             )}
           </Card>
@@ -327,6 +400,9 @@ export function DevicePage({
                       )
                     : tr('将通过 SSH 连接以下节点并运行 nvidia-smi，读取 GPU 型号、显存和负载。')}
             </p>
+            {!confirm.remove && (
+              <p>{tr('检测成功后，计算资源页可见时会通过 SSH 每秒读取一次显存、负载和温度。')}</p>
+            )}
             {confirm.remove && autoPrepare(confirm.node) && (
               <p>{tr('移除节点会保留远端行情。如需删除副本，请先在行情预同步中清除。')}</p>
             )}

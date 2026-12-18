@@ -379,7 +379,8 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     void getCards()
   }, [getCards])
   useEffect(() => {
-    if (page !== 'devices' && modal !== 'devices') return
+    // The inventory page samples sensors separately, without changing GPU selection.
+    if (page === 'devices' || modal !== 'devices') return
     void getCards()
     const tid = setInterval(() => {
       if (document.visibilityState === 'visible') void getCards()

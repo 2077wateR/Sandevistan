@@ -2216,7 +2216,8 @@ meter::-moz-meter-bar {
   margin-top: 8px;
 }
 .memory + .gpu-stats {
-  margin-top: 14px;
+  /* Reserve the meter and both margins while the reading is unavailable. */
+  margin-top: 27px;
 }
 @media (pointer: coarse) {
   .remote-node :is(.button, .studio-control.icon-btn) {
@@ -3394,9 +3395,6 @@ meter::-moz-meter-bar {
   .gpu-head {
     gap: 9px;
     flex-wrap: wrap;
-  }
-  .gpu-head > div:nth-child(2) {
-    flex: 1;
   }
   .gpu-head p {
     font-size: 0.76rem;

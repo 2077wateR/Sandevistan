@@ -1,3 +1,42 @@
+/* Keep the card stable when a timestamp appears or a sample is lost. */
+.gpu-info {
+  flex: 1;
+  min-inline-size: 0;
+}
+.gpu-details,
+.gpu-sample {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.gpu-details {
+  margin-block-start: 4px;
+}
+.gpu-details p {
+  margin: 0;
+}
+.gpu-sample {
+  gap: 6px;
+  min-inline-size: min(100%, 10.25em);
+  font-size: 0.83rem;
+  color: var(--muted);
+}
+.gpu-sample .arc-ui {
+  --font-body: inherit;
+  --success: var(--up);
+  --warning: var(--alert);
+  --text-secondary: var(--muted);
+  --surface: inherit;
+  --foreground: var(--text);
+}
+.gpu-sample time,
+.gpu-card b {
+  font-variant-numeric: tabular-nums;
+}
+.gpu-stats span b {
+  min-inline-size: 4ch;
+}
 /* Shared selection controls on the inventory and the workbench picker. */
 .gpu-mode-panel {
   margin-block-end: var(--gap);
