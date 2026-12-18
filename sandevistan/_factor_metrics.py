@@ -198,7 +198,11 @@ def daily_wide_factor_spearman(factor, returns, out, order):
             _ultrawide_pairwise(factor[i:i + 1], returns, out[i:i + 1], order)
         return
     if _use_rank_radix(factor.device, n, t, spearman=True):
+        from ._shared_rank import try_spearman
+
         cached = order.bounds is not None
+        if cached and try_spearman(factor, returns, order.bounds, order.indices, out):
+            return
         _launch_rank_radix(_ordered_spearman_radix, factor, t, triton.next_power_of_2(n),
                            returns, order.bounds if cached else order.values, order.indices, out, t, n,
                            batch, factor.stride(0),

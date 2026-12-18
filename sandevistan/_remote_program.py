@@ -344,6 +344,17 @@ class Program:
             )
         self._launches.append(_Launch(self._modules[binary.hash], (*grid, 1)[:3], args))
 
+    def add_shared(self, kernel, grid, *args):
+        # Device pointers followed by nonnegative int64 dimensions/flags.
+        # No implicit Triton scratch arguments in these CUDA entry points.
+        pointers, scalars = {"ordered_spearman": (5, 3), "portfolio_order": (5, 7), "factor_rank": (2, 4)}[kernel.name]
+        if (len(args) != pointers + scalars or any(not isinstance(arg, Buffer) for arg in args[:pointers])
+                or any(not isinstance(arg, int) or not 0 <= arg < 2**63 for arg in args[pointers:])):
+            raise ValueError(f"Unexpected arguments for {kernel.name}")
+        if kernel not in self._modules:
+            self._modules[kernel] = self.worker.module(*kernel)
+        self._launches.append(_Launch(self._modules[kernel], (*grid, 1), args))
+
     def mark_fixed(self, first, inputs, outputs, *, rank=False, scratch=()):
         """Track only single, pure launches with fully known dependencies."""
         if (not isinstance(self.worker, ResidentPrograms) or not inputs or not outputs

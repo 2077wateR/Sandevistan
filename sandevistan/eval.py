@@ -61,10 +61,10 @@ class GridSearchResult(SingleDeviceGridReport):
 
 @triton.jit
 def _load_pair(factor, returns, col, n):
-    x = tl.load(factor + col, mask=col < n, other=float("nan")).to(tl.float64)
-    y = tl.load(returns + col, mask=col < n, other=float("nan")).to(tl.float64)
+    x = tl.load(factor + col, mask=col < n, other=float("nan"))
+    y = tl.load(returns + col, mask=col < n, other=float("nan"))
     valid = (tl.abs(x) < float("inf")) & (tl.abs(y) < float("inf"))
-    return tl.where(valid, x, 0.0), tl.where(valid, y, 0.0), valid
+    return tl.where(valid, x, 0.0).to(tl.float64), tl.where(valid, y, 0.0).to(tl.float64), valid
 
 
 @triton.jit
@@ -95,12 +95,14 @@ def _cached_row(factor, returns, n, BLOCK: tl.constexpr):
 
 
 @triton.jit
-def _tiled_row(factor, returns, n, BLOCK: tl.constexpr):
+def _tiled_row(factor, returns, n, BLOCK: tl.constexpr, TILES: tl.constexpr = 0):
     lanes = tl.arange(0, BLOCK).to(tl.int64)
+    end = TILES * BLOCK if TILES else n
+    unroll: tl.constexpr = TILES if TILES else 1
     sum_x = tl.zeros((BLOCK,), tl.float64)
     sum_y = tl.zeros((BLOCK,), tl.float64)
     counts = tl.zeros((BLOCK,), tl.int32)
-    for start in range(0, n, BLOCK):
+    for start in tl.range(0, end, BLOCK, loop_unroll_factor=unroll):
         x, y, valid = _load_pair(factor, returns, start + lanes, n)
         sum_x += x
         sum_y += y
@@ -112,7 +114,7 @@ def _tiled_row(factor, returns, n, BLOCK: tl.constexpr):
     cov = tl.zeros((BLOCK,), tl.float64)
     vx = tl.zeros((BLOCK,), tl.float64)
     vy = tl.zeros((BLOCK,), tl.float64)
-    for start in range(0, n, BLOCK):
+    for start in tl.range(0, end, BLOCK, loop_unroll_factor=unroll):
         x, y, valid = _load_pair(factor, returns, start + lanes, n)
         a, b = _center(x, y, valid, mean_x, mean_y)
         cov += a * b
@@ -140,13 +142,35 @@ def _pearson_kernel(factor, returns, out, T: tl.int64, N: tl.int64,
     tl.store(out + combo * T + day, value)
 
 
+@triton.jit(
+    do_not_specialize=("T", "N", "factor_stride", "return_stride"),
+    do_not_specialize_on_alignment=("factor", "returns", "out"),
+)
+def _wide_pearson_kernel(factor, returns, out, T: tl.int64, N: tl.int64,
+                         factor_stride: tl.int64, return_stride: tl.int64, TILES: tl.constexpr):
+    day = tl.program_id(0).to(tl.int64)
+    combo = tl.program_id(1).to(tl.int64)
+    x = factor + combo * factor_stride + day * N
+    y = returns + combo * return_stride + day * N
+    tl.store(out + combo * T + day, _tiled_row(x, y, N, 1024, TILES))
+
+
+def _pearson_plan(n):
+    # Bound unrolling to eight tiles. Keep the same FP64 reduction order
+    # and avoid specializing kernels for each exact stock count.
+    if 4096 < n <= 8192:
+        return _wide_pearson_kernel, {"TILES": triton.cdiv(n, 1024)}
+    return _pearson_kernel, {}
+
+
 def _daily_pearson(factors: torch.Tensor, returns: torch.Tensor, out: torch.Tensor) -> None:
     batch, t, n = factors.shape
     return_stride = returns.stride(0) if returns.ndim == 3 else 0
     with _IC_LOCK, torch.cuda.device(factors.device):
-        _pearson_kernel[(t, batch)](
+        kernel, options = _pearson_plan(n)
+        kernel[(t, batch)](
             factors, returns, out, t, n, factors.stride(0), return_stride,
-            num_warps=8, enable_fp_fusion=False,
+            num_warps=8, enable_fp_fusion=False, **options,
         )
 
 

@@ -5,6 +5,7 @@ import math
 import re
 import sqlite3
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 
@@ -113,7 +114,7 @@ def _pack(row):
     values = np.asarray([row["curves"][name] for name in CURVES], dtype="<f8")
     if np.isinf(values).any():
         raise ValueError("显卡返回的逐日结果无效")
-    return zlib.compress(values.tobytes(), level=1)
+    return zlib.compress(values, level=1)
 
 
 def _unpack(blob, days):
@@ -134,6 +135,7 @@ class Store:
 
     def __init__(self, path, identifier, cfg, combos, *, resume):
         self.path = path
+        self._compressors = None
         self.cfg = cfg
         self.combos = combos
         self.windows = requested_ranges(cfg)
@@ -146,6 +148,11 @@ class Store:
             self.db = db = _open(path, create=not resume)
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA synchronous=FULL")
+            # A large sweep repeatedly touches the same ranking index pages.
+            # Checkpoint at ~16 MiB so SQLite can coalesce more page writes.
+            # Every batch still commits and syncs its own WAL transaction.
+            page_size = db.execute("PRAGMA page_size").fetchone()[0]
+            db.execute(f"PRAGMA wal_autocheckpoint={(16 << 20) // page_size}")
             if not resume:
                 db.executescript(SCHEMA)
                 info = {
@@ -180,6 +187,8 @@ class Store:
             raise
 
     def close(self):
+        if self._compressors is not None:
+            self._compressors.shutdown(wait=True)
         self.db.close()
 
     def _save_info(self):
@@ -244,7 +253,16 @@ class Store:
             raise ValueError("显卡返回的批次无效")
         ids = [row["id"] for row in rows]
         parallel.check_part(dict(self.parts[w], rows=rows), ids, self.combos, self.windows[w])
-        records, details = [], []
+        # At most one validated batch (32 rows) is in flight. zlib releases
+        # the GIL while the single writer serializes metadata. Only that
+        # writer ever touches SQLite, after all compression has succeeded.
+        if len(rows) >= 4 and len(rows) * len(self.parts[w]["dates"]) >= 2048:
+            if self._compressors is None:
+                self._compressors = ThreadPoolExecutor(max_workers=4, thread_name_prefix="studio-compress")
+            packed = self._compressors.map(_pack, rows)
+        else:
+            packed = map(_pack, rows)
+        records, periods = [], []
         for row in rows:
             metrics, i = row["metrics"], row["id"]
             if self.cfg["mode"] == "signals" and not metrics.keys() >= set(TRADE_FIELDS):
@@ -256,7 +274,8 @@ class Store:
                 raise ValueError("显卡返回的组合指标无效")
             records.append((w, i, _json(row["params"]), _json(metrics), metrics["sharpe"],
                             metrics["ic_mean"], metrics["total"], _json(_preview(row))))
-            details.append((w, i, _json(row["periods"]), _pack(row)))
+            periods.append(_json(row["periods"]))
+        details = [(w, i, period, blob) for i, period, blob in zip(ids, periods, packed, strict=True)]
         # Publish full curves, ranking and the checkpoint atomically, even on disk-full or process death.
         with self.db:
             self.db.executemany("INSERT INTO ranking VALUES(?,?,?,?,?,?,?,?)", records)

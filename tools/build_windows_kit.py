@@ -133,7 +133,7 @@ def build(args):
             "pyproject.toml", "LICENSE", "README.md", "README_ZH.md", "install-windows.cmd",
             "assets/*.svg", "assets/studio/*.png", "docs/assets/*.svg", "docs/windows.md", "docs/api.md",
             "docs/architecture.md", "docs/benchmarks.md", "docs/remote-grid.md", "docs/compatibility.md",
-            "sandevistan/*.py", "sandevistan/_cuda_worker.c", "sandevistan/_cuda_cache.h",
+            "sandevistan/*.py", "sandevistan/_shared_rank.cu", "sandevistan/_cuda_worker.c", "sandevistan/_cuda_cache.h",
             "sandevistan/_cuda_cache_windows.h", "sandevistan/_cuda_market.h", "sandevistan/_cuda_pipeline.h",
             "tools/validate_studio.py", "tools/validate_nodes.py",
         ):

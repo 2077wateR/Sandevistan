@@ -240,6 +240,15 @@ def _portfolio_series(factor, fwd_ret, config, tradable_mask=None, *, tile_scale
     # The extra sorted row carries the last target across stateless tile boundaries.
     halo = 0 if masked or rebalances == 1 else 1
     rank_elements = _RANK_TILE_ELEMENTS * tile_scale
+    shared = None
+    if masked and tile_scale > 1 and 4096 < width <= 8192:
+        from ._shared_rank import masked_kernel, masked_ranks
+
+        shared = masked_kernel(factor, tradable_mask)
+        if shared:
+            # This path only needs one int32 rank per cell. Larger tiles
+            # still fit inside the ordinary 64 bytes/cell workspace budget.
+            rank_elements *= 8
     locked_elements = _LOCKED_TILE_ELEMENTS * tile_scale
     if masked and batch > 1:
         min_rows = min(rebalances, 8)
@@ -271,11 +280,16 @@ def _portfolio_series(factor, fwd_ret, config, tradable_mask=None, *, tile_scale
                 first_day, end_day = first * period, min(last * period, time)
                 previous = int(halo and first > 0)
                 rank_start = (first - previous) * period
-                signal = factor[start:stop, rank_start:end_day:period]
-                mask = tradable_mask[rank_start:end_day:period] if masked else None
-                indices, counts, ranks = _rank_tile(
-                    signal, mask, descending=config.mode == "top_k", inverse=masked or rebalances > 1,
-                )
+                if shared:
+                    indices = None
+                    counts, ranks = masked_ranks(shared, factor[start:stop], tradable_mask, first_day,
+                                                 period, last - first, config.mode == "top_k")
+                else:
+                    signal = factor[start:stop, rank_start:end_day:period]
+                    mask = tradable_mask[rank_start:end_day:period] if masked else None
+                    indices, counts, ranks = _rank_tile(
+                        signal, mask, descending=config.mode == "top_k", inverse=masked or rebalances > 1,
+                    )
                 if not masked:
                     _cuda._steady_portfolio[(end_day - first_day, legs, stop - start)](
                         indices, counts, ranks, fwd_ret, gross_block, turnover_block,

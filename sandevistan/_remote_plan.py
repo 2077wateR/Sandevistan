@@ -26,6 +26,7 @@ from ._remote_kernels import (
     _targets_radix,
 )
 from ._remote_program import BATCH, Program, ReturnOrder
+from ._shared_rank import factor_options, shared_rank
 from .backtest import _TRITON_MASK_MAX_WIDTH, _rank_parameters
 from .codegen import _get_kernel
 from .epilogue import IDENTITY_EPILOGUE
@@ -158,10 +159,17 @@ def _standalone(program, stage, inputs, outputs, shape, config, radix=None):
     elif stage.op == "cs_rank":
         block, warps = _rank_width(n)
         average = attrs.get("ties") == "average"
-        if radix:
+        options = factor_options(average, epilogues[0])
+        kernel = None
+        if radix and options and inputs[0].dtype == outputs[0].dtype == np.float32:
+            kernel = shared_rank(program.worker.sm, n, "factor_rank")
+        if kernel:
+            program.add_shared(kernel, (t, batches), inputs[0], outputs[0], t, n, *options)
+        elif radix:
             program.add(_rank_radix, (radix.slots, 1), inputs[0], outputs[0], t, n, BATCH if stage.is_batched else 1,
                         *epilogues[0], *radix.sort_buffers, BLOCK=block, AVERAGE=average,
                         warps=8 if cross._NEW_RANK_LAYOUT else 16)
+            return radix.sort_buffers
         else:
             program.add(_rank, (rows, 1), inputs[0], inputs[0], outputs[0], t, n, *epilogues[0],
                         BLOCK=block, AVERAGE=average, PAIR=False, RETURNS=False, warps=warps)
@@ -169,6 +177,7 @@ def _standalone(program, stage, inputs, outputs, shape, config, radix=None):
         for src, dst, epilogue in zip(inputs, outputs, epilogues, strict=True):
             program.add(ops_triton._cross_section_kernel, (rows, 1), src, dst, n, *epilogue,
                         BLOCK_N=1024, BATCHED=False, ZSCORE=stage.op == "cs_zscore", warps=8)
+    return ()
 
 
 def _portfolio(program, factor, returns, mask, shape, start, config, radix=None):
@@ -182,7 +191,12 @@ def _portfolio(program, factor, returns, mask, shape, start, config, radix=None)
     counts = program.array(rows, np.int32)
     indices = ranks if mask is not None else program.array(rows * n, np.int32)
     args = (factor, mask or returns, indices, ranks, counts, t, n, start, period, rows)
-    if radix:
+    kernel = None
+    if radix and factor.dtype == np.float32 and (mask is None or mask.dtype in (np.bool_, np.uint8)):
+        kernel = shared_rank(program.worker.sm, n, "portfolio_order")
+    if kernel:
+        program.add_shared(kernel, (rows, _batch), *args, int(mask is not None), int(config.mode == "top_k"))
+    elif radix:
         program.add(_targets_radix, (radix.slots, 1), *args, BATCH, *radix.sort_buffers, BLOCK=block,
                     MASKED=mask is not None, TOP=config.mode == "top_k", warps=16)
     else:
@@ -273,12 +287,12 @@ def build_program(worker, plan, prepared, split, config, data, metrics, start, p
             if optimize_scores and any(b.id not in program._fixed for b in outputs):
                 program.cache_inputs.update((b.id, b) for b in inputs if b.id in program._fixed)
             first = len(program._launches)
+            scratch = ()
             if isinstance(stage, FusedStage):
                 _fused(program, stage, inputs, outputs, bindings, config, shape, device)
             else:
-                _standalone(program, stage, inputs, outputs, shape, config, radix)
+                scratch = _standalone(program, stage, inputs, outputs, shape, config, radix)
             rank = getattr(stage, "op", None) == "cs_rank"
-            scratch = radix.sort_buffers if radix and rank else ()
             program.mark_fixed(first, inputs, outputs, rank=rank, scratch=scratch)
             if optimize_scores and rank and first in program._stages:
                 fixed_ranks.update((b.id, b) for b in outputs)
@@ -312,13 +326,18 @@ def build_program(worker, plan, prepared, split, config, data, metrics, start, p
         score_start = len(program._launches)
         if "ic" in metrics:
             results["ic"] = program.array(days)
-            program.add(evaluation._pearson_kernel, (days, _batch), scored(factor), scored(returns), results["ic"],
-                        days, n, t * n, 0, warps=8)
+            pearson, options = evaluation._pearson_plan(n)
+            program.add(pearson, (days, _batch), scored(factor), scored(returns), results["ic"],
+                        days, n, t * n, 0, warps=8, **options)
         if radix:
             results["rank_ic"] = program.array(days)
-            program.add(_ordered_spearman_radix, (min(days, radix.slots), 1), scored(factor), scored(returns),
-                        bounds, order, results["rank_ic"], days, n, BATCH, t * n, *radix.buffers,
-                        BLOCK=block, BOUNDS=True, warps=16)
+            args = (scored(factor), scored(returns), bounds, order, results["rank_ic"], days, n)
+            kernel = shared_rank(program.worker.sm, n) if factor.dtype == returns.dtype == np.float32 else None
+            if kernel:
+                program.add_shared(kernel, (days, _batch), *args, t * n)
+            else:
+                program.add(_ordered_spearman_radix, (min(days, radix.slots), 1), *args, BATCH, t * n,
+                            *radix.buffers, BLOCK=block, BOUNDS=True, warps=16)
         elif "rank_ic" in metrics:
             block, warps = _rank_width(n)
             x = program.array(t * n)

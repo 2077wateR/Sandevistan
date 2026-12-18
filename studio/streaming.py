@@ -29,7 +29,9 @@ class Pipeline:
         self.ahead = [None] * size
         self.last_claim = [None] * size
         self.last_rate = [0.] * size
-        self.responded = [False] * size
+        # 0 before the first reply, None while reading/validating its body.
+        self.last_batch = [0.] * size
+        self.recovered = []
         self.retired = set()
         self.pending = [None] * size
         self.writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="studio-save")
@@ -81,14 +83,14 @@ class Pipeline:
             self.pending[rank] = None
 
     def begin_batch(self, rank):
-        # Pin ownership before reading the binary body. A peer cannot reclaim
-        # a probe that's partially delivered, even while the writer is busy.
+        # Pin ownership before reading the binary body. It stays pinned
+        # through validation, even if the previous write is still pending.
         with self.lock:
             if rank in self.retired:
                 return False
-            if not self.responded[rank]:
-                self.responded[rank] = True
+            if not self.last_batch[rank]:
                 self.lock.notify_all()
+            self.last_batch[rank] = None
             return True
 
     def receive(self, rank, event):
@@ -110,7 +112,7 @@ class Pipeline:
             self.ready[rank] = True
             return
         rows = event["batch"]
-        if not self.responded[rank] and not self.begin_batch(rank):
+        if self.last_batch[rank] is not None and not self.begin_batch(rank):
             return
         if not self.ready[rank] or not isinstance(rows, list) or not 1 <= len(rows) <= 32:
             raise ValueError("显卡返回的批次无效")
@@ -121,11 +123,13 @@ class Pipeline:
             self.inflight[rank].remove(i)
         self.flush(rank)
         self.pending[rank] = self.writer.submit(self._write, rank, w, rows)
-        if not self.inflight[rank] and self.ahead[rank] is not None:
+        with self.lock:
+            now = self.last_batch[rank] = time.monotonic()
+            if self.guided and not self.guided.remaining:
+                self.lock.notify_all()
             # Only A's last response transfers ownership to B. A fast
             # prefetch must not count as a completed speed sample.
-            with self.lock:
-                now = time.monotonic()
+            if not self.inflight[rank] and self.ahead[rank] is not None:
                 self.inflight[rank], self.ahead[rank] = self.ahead[rank], None
                 count = len(self.inflight[rank])
                 if self.guided:
@@ -177,8 +181,38 @@ class Pipeline:
                 self.guided.inflight[rank] = (count, now)
                 lane.update(phase="probe", readySeconds=round(now - self.started, 4))
 
-    def _reclaim_probe(self, rank, window):
-        """At the tail, transfer a whole silent package probe to a measured peer."""
+    def _deadline(self, other, rate, now):
+        """Return the earliest safe takeover time, or None for protected work."""
+        queue = self.guided
+        count, start = queue.inflight[other]
+        last = self.last_batch[other]
+        if last is None or not self.inflight[other]:
+            return None
+        lane = self.job["devices"][other]
+        if not queue.samples[other]:
+            # Never interrupt a partially delivered probe or cold startup.
+            grace = max(3., 4 * count / rate)
+            if (lane.get("phase") == "probe" and not last
+                    and count == len(self.inflight[other]) and grace <= 12.):
+                return start + grace
+            return None
+        # At the end of the last window, a stalled link can strand both
+        # the tail of a packet and its entire prefetched successor. Give
+        # steady workers four passes at the slower of the two measured rates.
+        if queue.samples[other] < 2 or lane.get("phase") != "running" or not last:
+            return None
+        pending = self.pending[other]
+        if pending is not None and not pending.done():
+            return None
+        quiet = max(start, last)
+        if not self.ahead[other] and now - quiet < 1.:
+            return None
+        remaining = len(self.inflight[other]) + len(self.ahead[other] or ())
+        grace = max(8., 4 * remaining / min(rate, queue.rates[other]))
+        return quiet + grace if grace <= 30. else None
+
+    def _reclaim(self, rank, window):
+        """Hand off only IDs that a silent native worker has not returned."""
         queue = self.guided
         if not queue or not queue.adaptive or queue.remaining or window + 1 != self.periods:
             return None
@@ -189,43 +223,53 @@ class Pipeline:
         while self.job["state"] == "running" and not self.job.get("pausing"):
             now = time.monotonic()
             delay = None
+            if self.recovered:
+                limit = parallel.REMOTE_CLAIM if "package" in self.targets[rank][1] else 32
+                ids = self.recovered[:limit]
+                del self.recovered[:limit]
+                queue.inflight[rank] = (len(ids), now)
+                return ids
             for other, (_, request) in enumerate(self.targets):
-                probe = queue.inflight[other]
-                lane = self.job["devices"][other]
-                if (other == rank or not probe or queue.samples[other] or self.responded[other]
-                        or self.window[other] != window or "package" not in request or lane.get("phase") != "probe"):
+                if (other == rank or not queue.inflight[other]
+                        or self.window[other] != window or "package" not in request):
                     continue
-                count, start = probe
-                # Allow startup jitter and at least four measured passes over
-                # these IDs. Never cancel a slow steady-state batch.
-                grace = max(3., 4 * count / rate)
-                if grace > 12. or count != len(self.inflight[other]):
+                deadline = self._deadline(other, rate, now)
+                if deadline is None:
                     continue
-                left = start + grace - now
+                left = deadline - now
                 if left > 0:
                     delay = left if delay is None else min(delay, left)
                     continue
+                self.flush(other)
+                ids = sorted(self.inflight[other]) + sorted(self.ahead[other] or ())
+                count = len(ids)
+                lane = self.job["devices"][other]
                 with self.scheduler.lock:
                     if self.job.get("pausing") or self.job["state"] != "running":
                         return None
+                    if lane["total"] - lane["done"] != count or count != len(set(ids)):
+                        raise ValueError("显卡未返回的组合与待接手的任务不一致")
                     if not self.scheduler._retire_probe(other):
                         continue
-                    ids = sorted(self.inflight[other])
+                    self.recovered = ids
                     self.inflight[other].clear()
+                    self.ahead[other] = None
                     self.retired.add(other)
                     self.window[other] = queue.window[other] = self.periods
+                    if not queue.samples[other]:
+                        lane["probeSeconds"] = round(now - queue.inflight[other][1], 6)
                     queue.inflight[other] = None
-                    queue.inflight[rank] = (count, now)
-                    lane.update(phase="retired", total=0, reclaimed=count, probeSeconds=round(now - start, 6),
-                                seconds=round(now - self.started, 3), message="首批超时，已由其他显卡接手")
+                    lane.update(phase="retired", total=lane["done"], reclaimed=count,
+                                seconds=round(now - self.started, 3), message="回传超时，剩余组合已由其他显卡接手")
                     decision = self.job["scheduling"]
                     decision["reclaimed"] = decision.get("reclaimed", 0) + count
                     self.lock.notify_all()
-                    return ids
+                    break
+            if self.recovered:
+                continue
             if delay is None:
                 return None
-            # Keep one already-warm worker available for tiny grids. Release
-            # the queue while waiting so a healthy probe returns immediately.
+            # Release the queue so a healthy worker can return immediately.
             self.lock.wait(timeout=min(.25, delay))
         return None
 
@@ -267,7 +311,7 @@ class Pipeline:
                 or self.inflight[rank] or self.ahead[rank] is not None or window >= self.periods):
             raise ValueError("显卡返回的进度与分配的任务不一致")
         with self.lock:
-            recovered = self._reclaim_probe(rank, window)
+            recovered = self._reclaim(rank, window)
             now = time.monotonic()
             if not recovered and (self.job.get("pausing") or self.job["state"] != "running"):
                 if self.guided:
@@ -312,8 +356,9 @@ class Pipeline:
             self.flush(rank)
             lane = self.job["devices"][rank]
             if rank in self.retired:
-                if result is not None or lane["done"] or lane["total"] or self.inflight[rank]:
-                    raise ValueError("已收回的探测批返回了冲突结果")
+                if (result is not None or lane["done"] != lane["total"]
+                        or self.inflight[rank] or self.ahead[rank] is not None):
+                    raise ValueError("已收回的任务返回了冲突结果")
                 lanes.append({k: lane[k] for k in (
                     "node", "ordinal", "done", "total", "phase", "probeCount", "readySeconds",
                     "probeSeconds", "seconds", "reclaimed",

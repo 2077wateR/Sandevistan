@@ -623,6 +623,11 @@ def rank(x, *, ties, epilogue=IDENTITY_EPILOGUE):
     if _HAS_GLUON_RANK and n <= _RANK_TILE_LIMIT.value and x.dtype == torch.float32:
         block = max(128, triton.next_power_of_2(n))
         if t and _use_rank_radix(x.device, n, t):
+            if n > 4096 and t >= 64:
+                from ._shared_rank import try_factor_rank
+
+                if try_factor_rank(x, out, average, epilogue):
+                    return out
             _launch_rank_radix(
                 _cs_rank_radix_kernel, x, t, block, out, t, n, *x.stride(), *epilogue, AVERAGE=average,
             )

@@ -1,0 +1,254 @@
+// One block owns a day. Keys, the stable permutation and all scans fit in
+// at most 48 KiB. NVRTC supplies CUDA builtins without toolkit headers.
+using u32 = unsigned;
+using i64 = long long;
+constexpr int WARPS = THREADS / 32;
+constexpr int SIZE = THREADS * ITEMS;
+constexpr u32 FULL = 0xffffffff;
+static_assert(SIZE <= 8192 && WARPS <= 16 && ITEMS <= 16, "invalid rank tile");
+
+__device__ __forceinline__ u32 sort_key(float value, bool keep) {
+    u32 bits = __float_as_uint(value);
+    if (bits == 0x80000000) bits = 0;  // Treat both zeros as one tie.
+    return keep ? (bits >= 0x80000000 ? ~bits : bits ^ 0x80000000) : FULL;
+}
+
+__device__ __forceinline__ int bucket_count(int digit, int lane) {
+    // Each of the first 16 lanes counts one bucket with four warp ballots.
+    u32 peers = FULL;
+    #pragma unroll
+    for (int bit = 1; bit <= 8; bit *= 2) {
+        u32 set = __ballot_sync(FULL, digit & bit);
+        peers &= (lane & bit) ? set : ~set;
+    }
+    return __popc(peers);
+}
+
+__device__ __forceinline__ void radix(u32 *keys, u32 *ids, u32 *scratch) {
+    auto indices = reinterpret_cast<unsigned short *>(scratch + SIZE);
+    int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+    // Each warp owns ITEMS consecutive 32-column stripes. Equal keys stay
+    // in column order, including the invalid entries before the padding.
+    #pragma unroll
+    for (int shift = 0; shift < 32; shift += 4) {
+        int histogram = 0, dest[ITEMS];
+        #pragma unroll
+        for (int j = 0; j < ITEMS; ++j) {
+            int digit = (keys[j] >> shift) & 15;
+            u32 peers = __match_any_sync(FULL, digit);
+            dest[j] = __shfl_sync(FULL, histogram, digit) + __popc(peers & ((1u << lane) - 1));
+            histogram += bucket_count(digit, lane);
+        }
+        if (lane < 16) scratch[warp * 16 + lane] = histogram;
+        __syncthreads();
+
+        int earlier = 0, total = 0;
+        #pragma unroll
+        for (int w = 0; w < WARPS; ++w) {
+            int c = scratch[w * 16 + (lane & 15)];
+            earlier += w < warp ? c : 0;
+            total += c;
+        }
+        int prefix = total;
+        #pragma unroll
+        for (int step = 1; step <= 8; step *= 2) {
+            int prev = __shfl_up_sync(FULL, prefix, step);
+            prefix += lane >= step ? prev : 0;
+        }
+        int base = prefix - total + earlier;
+        __syncthreads();  // Finished reading histograms. Reuse for sorted keys.
+        #pragma unroll
+        for (int j = 0; j < ITEMS; ++j) {
+            int digit = (keys[j] >> shift) & 15;
+            int pos = dest[j] + __shfl_sync(FULL, base, digit);
+            scratch[pos] = keys[j];
+            indices[pos] = ids[j];
+        }
+        __syncthreads();
+        #pragma unroll
+        for (int j = 0; j < ITEMS; ++j) {
+            int pos = (warp * ITEMS + j) * 32 + lane;
+            keys[j] = scratch[pos];
+            ids[j] = indices[pos];
+        }
+        __syncthreads();
+    }
+}
+
+__device__ __forceinline__ u32 twice_rank(const u32 *sorted, int col, u32 key) {
+    if (key == FULL) return 0;
+    // Search only tied endpoints. Binary lifting also bounds all-equal rows.
+    int lo = col, hi = col;
+    if (col > 0 && sorted[col - 1] == key) {
+        --lo;
+        #pragma unroll
+        for (int step = 4096; step; step >>= 1)
+            if (lo >= step && sorted[lo - step] == key) lo -= step;
+    }
+    if (col + 1 < SIZE && sorted[col + 1] == key) {
+        ++hi;
+        #pragma unroll
+        for (int step = 4096; step; step >>= 1)
+            if (hi + step < SIZE && sorted[hi + step] == key) hi += step;
+    }
+    return lo + hi + 2;
+}
+
+#ifdef PORTFOLIO
+extern "C" __global__ __launch_bounds__(THREADS)
+void portfolio_order(const float *factor, const unsigned char *mask, int *indices, int *ranks, int *counts,
+                     i64 time, i64 width, i64 start, i64 period, i64 rows, i64 masked, i64 top) {
+    extern __shared__ u32 shared[];
+    int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+    i64 row = blockIdx.y * rows + blockIdx.x;
+    i64 day = blockIdx.x * period + start;
+    const float *x = factor + (blockIdx.y * time + day) * width;
+    u32 keys[ITEMS], ids[ITEMS];
+    #pragma unroll
+    for (int j = 0; j < ITEMS; ++j) {
+        int col = (warp * ITEMS + j) * 32 + lane;
+        float v = col < width ? x[col] : 0.f;
+        bool keep = col < width && isfinite(v) && (!masked || mask[day * width + col]);
+        keys[j] = sort_key(top ? -v : v, keep);
+        ids[j] = col;
+    }
+    radix(keys, ids, shared);
+    #pragma unroll
+    for (int j = 0; j < ITEMS; ++j) {
+        int col = (warp * ITEMS + j) * 32 + lane;
+        if (col < width) {
+            if (!masked) indices[row * width + col] = ids[j];
+            ranks[row * width + ids[j]] = keys[j] != FULL ? col : -1;
+        }
+        // One lane owns the last valid entry, or the first invalid entry
+        // when the row is empty. No separate block reduction is needed.
+        if (col == 0 && keys[j] == FULL) counts[row] = 0;
+        if (keys[j] != FULL && (col + 1 == width || shared[col + 1] == FULL))
+            counts[row] = col + 1;
+    }
+}
+#elif defined(FACTOR)
+// Let the compiler budget registers for one resident tile. Inferring a
+// second block from the thread count alone can spill the 13/14-warp tiles.
+extern "C" __global__ __launch_bounds__(THREADS, 1)
+void factor_rank(const float *src, float *out, i64 time, i64 width, i64 average, i64 negate) {
+    extern __shared__ u32 shared[];
+    int first = (threadIdx.x / 32) * ITEMS * 32 + threadIdx.x % 32;
+    i64 row = (blockIdx.y * time + blockIdx.x) * width;
+    u32 keys[ITEMS], ids[ITEMS];
+    #pragma unroll
+    for (int j = 0; j < ITEMS; ++j) {
+        int col = first + j * 32;
+        float v = col < width ? src[row + col] : 0.f;
+        // Ordinal ranks keep infinities. Average ranks exclude them.
+        keys[j] = sort_key(v, col < width && (average ? isfinite(v) : !isnan(v)));
+        ids[j] = col;
+    }
+    radix(keys, ids, shared);
+    // The index buffer is dead after the final gather. Use its first word
+    // for the divisor, including the empty-row convention of a count of one.
+    #pragma unroll
+    for (int j = 0; j < ITEMS; ++j) {
+        int col = first + j * 32;
+        if (col == 0 && keys[j] == FULL) shared[SIZE] = 1;
+        if (keys[j] != FULL && (col + 1 == width || shared[col + 1] == FULL))
+            shared[SIZE] = col + 1;
+    }
+    __syncthreads();
+    float count = shared[SIZE];
+    #pragma unroll
+    for (int j = 0; j < ITEMS; ++j) {
+        int col = first + j * 32;
+        if (ids[j] < width) {
+            float rank = average ? 0.5f * twice_rank(shared, col, keys[j]) : float(col + 1);
+            float pct = keys[j] != FULL ? __fdiv_rn(rank, count) : __int_as_float(0x7fc00000);
+            out[row + ids[j]] = negate ? -pct : pct;
+        }
+    }
+}
+#else
+__device__ __forceinline__ i64 block_sum(int x, i64 *scratch, int lane, int warp) {
+    i64 a = x;
+    #pragma unroll
+    for (int d = 16; d; d >>= 1) a += __shfl_down_sync(FULL, a, d);
+    if (!lane) scratch[warp] = a;
+    __syncthreads();
+    a = lane < WARPS ? scratch[lane] : 0;
+    #pragma unroll
+    for (int d = 16; d; d >>= 1) a += __shfl_down_sync(FULL, a, d);
+    return a;
+}
+
+extern "C" __global__ __launch_bounds__(THREADS)
+void ordered_spearman(const float *factor, const float *returns, const int *edges, const int *order,
+                      float *out, i64 days, i64 width, i64 stride) {
+    extern __shared__ i64 storage[];
+    auto scratch = reinterpret_cast<u32 *>(storage);
+    int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+    int first = warp * ITEMS * 32 + lane;
+    i64 row = blockIdx.x * width;
+    const float *x = factor + blockIdx.y * stride + row;
+    u32 keys[ITEMS], ids[ITEMS];
+    #pragma unroll
+    for (int j = 0; j < ITEMS; ++j) {
+        int col = first + j * 32;
+        float v = col < width ? x[col] : 0.f;
+        keys[j] = sort_key(v, col < width && isfinite(v) && isfinite(returns[row + col]));
+        ids[j] = col;
+    }
+    radix(keys, ids, scratch);
+    #pragma unroll
+    for (int j = 0; j < ITEMS; ++j) keys[j] = twice_rank(scratch, first + j * 32, keys[j]);
+    __syncthreads();
+    #pragma unroll
+    for (int j = 0; j < ITEMS; ++j) scratch[ids[j]] = keys[j];
+    __syncthreads();
+
+    // Gather in return order, then count only the valid pairs through
+    // each position. The paired universe can change with the parameter.
+    int prefix = 0;
+    #pragma unroll
+    for (int j = 0; j < ITEMS; ++j) {
+        int col = first + j * 32;
+        keys[j] = col < width ? scratch[order[row + col]] : 0;
+        u32 paired = __ballot_sync(FULL, keys[j] != 0);
+        ids[j] = prefix + __popc(paired & (FULL >> (31 - lane)));
+        prefix += __popc(paired);
+    }
+    if (!lane) scratch[SIZE + warp] = prefix;
+    __syncthreads();
+    int count = 0, offset = 0;
+    #pragma unroll
+    for (int i = 0; i < WARPS; ++i) {
+        int v = scratch[SIZE + i];
+        count += v;
+        offset += i < warp ? v : 0;
+    }
+    #pragma unroll
+    for (int j = 0; j < ITEMS; ++j) scratch[first + j * 32] = offset + ids[j];
+    __syncthreads();
+
+    // Per-thread sums fit int32 since ITEMS * (SIZE - 1)^2 < 2^31.
+    int xy = 0, xx = 0, yy = 0;
+    #pragma unroll
+    for (int j = 0; j < ITEMS; ++j) {
+        if (keys[j]) {
+            int bounds = edges[row + first + j * 32];
+            int lo = bounds >> 16, hi = bounds & 65535;
+            int dx = int(keys[j]) - count - 1;
+            int dy = int((lo ? scratch[lo - 1] : 0) + scratch[hi]) - count;
+            xy += dx * dy;
+            xx += dx * dx;
+            yy += dy * dy;
+        }
+    }
+    __syncthreads();
+    double cov = block_sum(xy, storage, lane, warp);
+    double vx = block_sum(xx, storage + WARPS, lane, warp);
+    double vy = block_sum(yy, storage + 2 * WARPS, lane, warp);
+    if (!threadIdx.x) {
+        out[blockIdx.y * days + blockIdx.x] = count >= 2 && vx > 0 && vy > 0
+            ? float(fmin(1., fmax(-1., cov / sqrt(vx * vy)))) : __int_as_float(0x7fc00000);
+    }
+}
+#endif
