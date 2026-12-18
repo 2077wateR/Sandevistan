@@ -24,7 +24,7 @@ class WindowsPipes:
         self.process = process
         self.timeout = timeout
         self._condition = Condition()
-        self._deadline = None
+        self._deadlines = {}
         self._stopped = self._expired = False
         self._watchdog = Thread(target=self._watch, name="sdv-ssh-timeout", daemon=True)
 
@@ -41,10 +41,10 @@ class WindowsPipes:
     def _watch(self):
         with self._condition:
             while not self._stopped:
-                if self._deadline is None:
+                if not self._deadlines:
                     self._condition.wait()
                     continue
-                remaining = self._deadline - monotonic()
+                remaining = min(self._deadlines.values()) - monotonic()
                 if remaining <= 0:
                     self._expired = True
                     self.process.kill()
@@ -55,7 +55,8 @@ class WindowsPipes:
         operation = self.process.stdin.write if write else self.process.stdout.readinto
         try:
             with self._condition:
-                self._deadline = monotonic() + self.timeout
+                # The reader may still be waiting for A while we write B.
+                self._deadlines[write] = monotonic() + self.timeout
                 self._condition.notify()
             while view:
                 # Bound the time between progress checks and avoid the CRT's
@@ -66,12 +67,13 @@ class WindowsPipes:
                 view = view[count:]
                 if view:
                     with self._condition:
-                        self._deadline = monotonic() + self.timeout
+                        self._deadlines[write] = monotonic() + self.timeout
         except OSError as exc:
             raise EOFError(f"CUDA worker pipe failed: {exc}") from exc
         finally:
             with self._condition:
-                self._deadline = None
+                self._deadlines.pop(write, None)
+                self._condition.notify()
                 if self._expired:
                     raise TimeoutError(f"CUDA worker idle for {self.timeout}s")
 
@@ -92,7 +94,7 @@ def native_worker(source, include, directory):
     # Keep command-line arguments short and ASCII, even when the repository
     # or the user's profile contains spaces or non-ASCII characters.
     (directory / "worker.c").write_bytes(source.read_bytes())
-    for name in ("_cuda_cache.h", "_cuda_cache_windows.h", "_cuda_market.h"):
+    for name in ("_cuda_cache.h", "_cuda_cache_windows.h", "_cuda_market.h", "_cuda_pipeline.h"):
         copyfile(source.with_name(name), directory / name)
     (directory / "cuda.h").write_bytes((include / "cuda.h").read_bytes())
     try:
@@ -216,7 +218,7 @@ def _build_triton_extension(name, src, srcdir, library_dirs, include_dirs, libra
 
 def linux_source_digest(source):
     data = source.read_bytes()
-    for name in ("_cuda_cache.h", "_cuda_market.h"):
+    for name in ("_cuda_cache.h", "_cuda_market.h", "_cuda_pipeline.h"):
         if f'#include "{name}"'.encode() in data:
             data += source.with_name(name).read_bytes()
     return sha256(data).hexdigest()
@@ -261,13 +263,13 @@ def build_linux_worker(source, include, directory):
         "".join(f"void {name}(void) {{}}\n" for name in exports), encoding="ascii",
     )
     (directory / "worker.c").write_bytes(source.read_bytes())
-    for name in ("_cuda_cache.h", "_cuda_market.h"):
+    for name in ("_cuda_cache.h", "_cuda_market.h", "_cuda_pipeline.h"):
         copyfile(source.with_name(name), directory / name)
     (directory / "cuda.h").write_bytes((include / "cuda.h").read_bytes())
     try:
         for args in (
             ["-shared", "-nostdlib", "-o", "libcuda.so.1", "imports.c"],
-            ["-O2", "-s", "-I.", "worker.c", "libcuda.so.1", "-ldl", "-o", "worker"],
+            ["-O2", "-s", "-I.", "worker.c", "libcuda.so.1", "-ldl", "-pthread", "-o", "worker"],
         ):
             subprocess.run([*cc, *args], cwd=directory, check=True, capture_output=True,
                            text=True, errors="replace")

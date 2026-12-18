@@ -538,7 +538,9 @@ class Scheduler:
             try:
                 with nullcontext() if keep else proc:
                     try:
-                        proc.stdin.write(encode(request) + b"\n")
+                        # Only our local package controller speaks lookahead.
+                        ahead = stream and "package" in request and guided is not None
+                        proc.stdin.write(encode(request | {"prefetch": True} if ahead else request) + b"\n")
                         if guided or keep:
                             proc.stdin.flush()
                         else:
@@ -568,6 +570,11 @@ class Scheduler:
                                 if result is not None:
                                     raise ValueError("显卡重复返回了回测结果")
                                 guided.receive(rank, event)
+                            elif "prefetch" in event:
+                                if not ahead or result is not None or len(event) != 1:
+                                    raise ValueError("显卡预取请求无效")
+                                proc.stdin.write(encode(guided.prefetch(rank, event["prefetch"])) + b"\n")
+                                proc.stdin.flush()
                             elif "claim" in event:
                                 if not guided or result is not None or len(event) != 1:
                                     raise ValueError("显卡任务分配无效")

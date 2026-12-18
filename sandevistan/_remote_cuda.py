@@ -80,7 +80,7 @@ def _worker_image(system="linux") -> bytes:
         try:
             subprocess.run([
                 "cc", "-std=c11", "-O2", "-Wall", "-Wextra", f"-I{include}",
-                str(source), "-Wl,-l:libcuda.so.1", "-ldl",
+                str(source), "-Wl,-l:libcuda.so.1", "-ldl", "-pthread",
                 "-o", str(image),
             ], check=True, capture_output=True, text=True)
         except (OSError, subprocess.CalledProcessError) as exc:
@@ -167,6 +167,7 @@ class _Commands:
 
 class _Channel(_Commands):
     def __init__(self, process, target, image, pipes=None, *, cached=False):
+        self._process = process
         self._pipes = pipes
         self._input = process.stdout.fileno()
         self._output = process.stdin.fileno()
@@ -196,8 +197,10 @@ class _Channel(_Commands):
         self._write(struct.pack("<I", target.device))
         header = _HELLO.unpack(self._read(_HELLO.size))
         magic, self.sm, self.driver, ordinal, self.sms, self.free, self.total, name = header
-        self.supports_bulk = magic == b"SDVCUDA2"
-        if magic not in (b"SDVCUDA1", b"SDVCUDA2") or ordinal != target.device or not 0 < self.free <= self.total:
+        self.supports_pipeline = magic == b"SDVCUDA3"
+        self.supports_bulk = magic == b"SDVCUDA2" or self.supports_pipeline
+        self.packet_sequence = 0
+        if (magic != b"SDVCUDA1" and not self.supports_bulk) or ordinal != target.device or not 0 < self.free <= self.total:
             raise RuntimeError("Invalid CUDA worker handshake")
         self.name = name.split(b"\0", 1)[0].decode("utf-8", "replace")
         if self.sm < 75 or self.sm >= 200:
@@ -233,6 +236,20 @@ class _Channel(_Commands):
 
     def _write(self, data):
         self._transfer(data, write=True)
+
+    def abort(self):
+        """Unblock an outstanding reply when its owning job fails."""
+        if self._process.poll() is None:
+            self._process.kill()
+
+    def pipeline_stats(self):
+        if not self.packet_sequence:
+            return {}
+        # Called once after all outstanding replies have been consumed.
+        self._write(_FRAME.pack(ord("T"), 0, 0))
+        keys = ("asyncPackets", "prefetchHits", "asyncBatches", "gpuQueuedAhead",
+                "syncFallbackBatches", "inlinePackets")
+        return dict(zip(keys, struct.unpack("<6Q", self._read(48)), strict=True))
 
     def _read(self, length):
         data = bytearray(length)

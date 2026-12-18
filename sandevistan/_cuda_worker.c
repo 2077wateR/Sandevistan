@@ -37,9 +37,16 @@ static Buffer buffers[MAX_BUFFERS];
 static Kernel kernels[MAX_KERNELS];
 static unsigned char staging[CHUNK];
 
+static void abort_worker(void) {
+    /* The other thread can be blocked inside stdio. Never wait for its
+     * stream lock or flush a partial response on a protocol/CUDA error. */
+    fflush(stderr);
+    _Exit(1);
+}
+
 static void fail(const char *message) {
     fprintf(stderr, "CUDA grid worker: %s\n", message);
-    exit(1);
+    abort_worker();
 }
 
 static void check(CUresult rc, const char *call) {
@@ -49,7 +56,7 @@ static void check(CUresult rc, const char *call) {
     cuGetErrorString(rc, &why);
     fprintf(stderr, "CUDA grid worker: %s: %s (%s)\n", call,
             name ? name : "unknown CUDA error", why ? why : "no details");
-    exit(1);
+    abort_worker();
 }
 #define CUDA(call) check((call), #call)
 
@@ -158,19 +165,21 @@ static void clear_buffer(Frame frame) {
     CUDA(cuMemsetD8Async(b->ptr, 0, b->size, NULL));
 }
 
-static void bulk(Frame request) {
-    enum { MAX_BULK = 4 << 20, MAX_BATCHES = 256 };
-    if (!request.id || request.id > MAX_BATCHES || !request.size || request.size > MAX_BULK)
-        fail("invalid bulk request");
-    unsigned char *data = malloc(2 * request.size);
-    if (!data) fail("cannot allocate bulk request");
-    read_exact(data, request.size);
+#include "_cuda_pipeline.h"
+
+static void bulk(Packet *packet) {
+    Frame request = packet->frame;
+    unsigned char *data = packet->data;
+    uint32_t count = request.id & 0xffff, sequence = request.id & 0xffff0000u;
+    int staged = request.op == 'S' && use_io();
+    if (request.op == 'S' && !staged) pipeline_stats.synchronous += count;
     Cursor payload = {data, request.size};
     /* Right-align the commands in the second half. An identical suffix
      * (typically the scoring launches and reads) stays in place. */
     unsigned char *end = data + 2 * request.size;
-    size_t previous = 0, remaining = MAX_BULK;
-    for (uint32_t i = 0; i < request.id; ++i) {
+    size_t previous = 0, remaining = 4 << 20;
+    for (uint32_t i = 0; i < count; ++i) {
+        IOSlot *slot = staged ? &io.slots[i % 2] : NULL;
         uint32_t prefix, suffix;
         consume(&payload, &prefix, sizeof(prefix));
         consume(&payload, &suffix, sizeof(suffix));
@@ -185,25 +194,39 @@ static void bulk(Frame request) {
         while (commands.left) {
             Frame f;
             consume(&commands, &f, sizeof(f));
-            if (f.op == 'R' && launches && reads < 32) {
-                transfer(f, &commands);
+            if (f.op == 'R' && launches && reads < MAX_READS) {
+                if (slot) stage_result(slot, f, reads);
+                else transfer(f, &commands);
                 ++reads;
             } else if (f.op == 'K' && !reads) {
                 launch(f, &commands);
                 ++launches;
             } else if (f.op == 'W' && !launches) {
-                transfer(f, &commands);
+                if (slot) stage_input(slot, f, &commands);
+                else transfer(f, &commands);
             } else if (f.op == 'Z' && !launches && !f.size) {
                 clear_buffer(f);
             } else {
                 fail("invalid bulk operation");
             }
         }
-        if (!reads || (i + 1 == request.id && payload.left)) fail("invalid bulk results");
-        Frame done = {'P', i, reads};
-        write_exact(&done, sizeof(done));
-        flush();
+        if (!reads || (i + 1 == count && payload.left)) fail("invalid bulk results");
+        Frame done = {'P', sequence | i, reads};
+        if (slot) {
+            stage_download(slot, done);
+            if (i) {
+                IOSlot *prior = &io.slots[(i - 1) % 2];
+                CUresult status = cuEventQuery(prior->computed);
+                if (status == CUDA_ERROR_NOT_READY) ++pipeline_stats.queued_ahead;
+                else CUDA(status);
+                emit_slot(prior);
+            }
+        } else {
+            write_exact(&done, sizeof(done));
+            flush();
+        }
     }
+    if (staged) emit_slot(&io.slots[(count - 1) % 2]);
     free(data);
 }
 
@@ -213,7 +236,7 @@ int main(void) {
     if (_setmode(_fileno(stdin), _O_BINARY) == -1 || _setmode(_fileno(stdout), _O_BINARY) == -1)
         fail("cannot select binary SSH pipes");
 #endif
-    Hello hello = {.magic = {'S','D','V','C','U','D','A','2'}};
+    Hello hello = {.magic = {'S','D','V','C','U','D','A','3'}};
     read_exact(&hello.ordinal, sizeof(hello.ordinal));
     CUdevice device;
     CUcontext context;
@@ -237,6 +260,11 @@ int main(void) {
     for (;;) {
         Frame frame;
         read_exact(&frame, sizeof(frame));
+        if (frame.op == 'S') {
+            receive_packet(frame, context);
+            continue;
+        }
+        join_packet(0);
         switch (frame.op) {
         case 'U': {
             /* Studio checks the selected device before sending any panels. */
@@ -249,6 +277,7 @@ int main(void) {
         case 'D':
             /* One SSH session can serve several independent GPU programs. */
             CUDA(cuCtxSynchronize());
+            release_io();
             for (size_t i = 0; i < MAX_BUFFERS; ++i)
                 if (buffers[i].ptr) CUDA(cuMemFree(buffers[i].ptr));
             for (size_t i = 0; i < MAX_KERNELS; ++i)
@@ -272,9 +301,14 @@ int main(void) {
         case 'B': cache_batch(frame); break;
         case 'I': case 'Y': case 'V': case 'G': case 'L': daily_request(frame); break;
         case 'K': launch(frame, NULL); break;
-        case 'P': bulk(frame); break;
+        case 'P': receive_packet(frame, context); break;
+        case 'T':
+            write_exact(&pipeline_stats, sizeof(pipeline_stats));
+            flush();
+            break;
         case 'Q':
             CUDA(cuCtxSynchronize());
+            release_io();
             CUDA(cuDevicePrimaryCtxRelease(device));
             return 0;
         default: fail("unknown operation");

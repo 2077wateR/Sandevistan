@@ -13,5 +13,10 @@ def pull(window):
     return json.loads(sys.stdin.buffer.readline())
 
 
+def prefetch(window):
+    send(prefetch=window)
+    return json.loads(sys.stdin.buffer.readline())
+
+
 if __name__ == "__main__":
     main(pull=pull)

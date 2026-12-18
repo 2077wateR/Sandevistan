@@ -71,6 +71,10 @@ def main(*, pull=None, line=None):
         def progress(done, total, message):
             send(done=done, total=total, message=message)
 
+        prefetch = None
+        if streaming and request.get("package") and request.get("prefetch") is True:
+            from .guided_worker import prefetch
+
         result = evaluate(
             request["config"],
             ordinal,
@@ -82,6 +86,7 @@ def main(*, pull=None, line=None):
             demo_ordinal=demo_ordinal,
             emit=emit if streaming else None,
             binary_curves=binary,
+            prefetch=prefetch,
         )
         send(result=result)
         return True

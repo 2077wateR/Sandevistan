@@ -104,6 +104,23 @@ class Guided:
             target = native_target(rate, target)
         return min(target, math.ceil(min(self.left[window], available) * share / 2))
 
+    def reserve_next(self, rank, window):
+        """Reserve a native packet without timing the unfinished one."""
+        if (self.window[rank] != window or self.samples[rank] < 2
+                or not self.inflight[rank] or self.assigned is not None):
+            return 0
+        target = native_target(self.rates[rank], self.probes[rank])
+        target -= target % self.group
+        # Leave two seconds for the whole pool to rebalance the tail. In
+        # particular do not take another worker's initial reservation.
+        fastest = max(self.rates)
+        rate = sum(r or fastest for r, w in zip(self.rates, self.window) if w <= window)
+        if self.left[window] - self.reserved < target + math.ceil(2 * rate):
+            return 0
+        self.left[window] -= target
+        self.remaining -= target
+        return target
+
     def claim(self, rank, window, now, *, bulk=False):
         """Return a batch for this window, or [] to advance to the next."""
         validate_shard(self.width, self.periods, rank, len(self.rates))

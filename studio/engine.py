@@ -215,7 +215,7 @@ def _rows(result, start, indices, formula, dates, *, binary=False):
 
 
 def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None, demo_ordinal=None,
-             allocation=None, pull=None, mining_session=None, emit=None, binary_curves=False):
+             allocation=None, pull=None, mining_session=None, emit=None, binary_curves=False, prefetch=None):
     started = time.monotonic()
     if emit is not None and (pull is None or mining_session is not None):
         raise ValueError("流式回测需要双向任务队列")
@@ -278,10 +278,10 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
         reuse_stats = {}
         stopped = False
 
-        def claim(window):
+        def claim(window, *, ahead=False):
             nonlocal total, stopped
-            ids = pull(window)
-            if ids is None and emit is not None:
+            ids = prefetch(window) if ahead else pull(window)
+            if ids is None and emit is not None and not ahead:
                 stopped = True
                 return []
             if not (
@@ -295,7 +295,7 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
 
         def groups(window, ids):
             # Keep the GPU panels, native SSH session and context alive across
-            # batches. A worker only asks for more after reporting the last one.
+            # batches. Regular claims resume after the lookahead drains.
             while ids:
                 if package and emit is None:
                     # A non-streaming partition can cover the whole window.
@@ -349,6 +349,7 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
             part = _evaluate_window(
                 cfg, formula, market, device, portfolio, report, worker, groups(i, assigned), sample,
                 len(assigned), panels=panels, emit=emit, reuse_stats=reuse_stats, binary_curves=binary_curves,
+                prefetch=(lambda w=i: claim(w, ahead=True)) if worker and emit is not None and prefetch else None,
             )
             del panels
             if emit is None:
@@ -360,6 +361,8 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
                     break
         # The first batch may pay for CUDA initialization or a new compilation,
         # even in a reused process. Only use subsequent batches for routing.
+        if worker and getattr(worker, "packet_sequence", 0):
+            reuse_stats.update(worker.pipeline_stats())
         result = {
             "config": cfg,
             "source": market["dataset"],
@@ -428,7 +431,7 @@ def _signal_batches(expr, vectors, indices, data, start, *, capture=False):
 
 
 def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, groups, sample, assigned_count,
-                     *, panels=None, emit=None, reuse_stats=None, capture=None, binary_curves=False):
+                     *, panels=None, emit=None, reuse_stats=None, capture=None, binary_curves=False, prefetch=None):
     """Keep GPU tensors scoped to one fresh portfolio, including its own warmup."""
     import torch
 
@@ -488,6 +491,9 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
             raise ValueError("预热数据不足，请缩短窗口")
         return expr, indices, vectors
 
+    def next_tasks():
+        return [build(*group) for group in batches(formula, prefetch())]
+
     def bundles():
         # Preserve assignment boundaries for native packets and local scoring.
         for claim in (groups if worker or emit is not None else (groups,)):
@@ -501,6 +507,7 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
 
     for bundle in bundles():
         begin = time.monotonic()
+        before = finished
         previous_sync = worker.transfer_stats()["syncSeconds"] if worker else 0.
         tasks = [build(*group) for group in bundle]
         combined = scores.run(tasks, metrics) if scores is not None else None
@@ -509,6 +516,7 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
             for part, result in remote_package.run_batches(
                 worker, tasks, fwd, mask, start, portfolio,
                 resident=resident, fixed_ranks=fixed_ranks, signals=signals,
+                prefetch=next_tasks if prefetch else None,
             ):
                 collect(result, part, "正在汇总远端组合表现")
                 del result
@@ -533,7 +541,7 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
                 )
                 collect(result, indices, "正在汇总组合表现")
                 del result
-        cells = math.prod(fwd.shape) * sum(len(ids) for _, ids, _ in tasks)
+        cells = math.prod(fwd.shape) * (finished - before)
         sample(cells, max(0., time.monotonic() - begin - sync))
     if resident is not None:
         # On errors the enclosing SSH context closes the entire worker.

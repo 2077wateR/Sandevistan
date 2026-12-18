@@ -94,14 +94,15 @@ def session(package):
         raise ValueError(f"远端运行包启动或执行失败，请检查 SSH、{folder}的写入与执行权限和 NVIDIA 驱动") from None
 
 
-def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, fixed_ranks=None, signals=None):
-    """Drain one scheduler assignment before asking for another one."""
+def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, fixed_ranks=None, signals=None,
+                prefetch=None):
+    """Stream ordered replies while preparing at most one further assignment."""
     import numpy as np
 
     from sandevistan._remote_batch import BatchQueue
     from sandevistan._remote_grid import _summaries
 
-    queue = BatchQueue(resident)
+    queue = BatchQueue(resident, pipeline=True)
     aligned = {"all": (start, len(fwd))}
     if signals is None:
         data = SimpleNamespace(fwd_ret=fwd.contiguous(), tradable_mask=mask.contiguous())
@@ -110,8 +111,8 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, fixed_r
         data = signals
         metrics = ("signals",)
 
-    def responses():
-        for expr, indices, vectors in tasks:
+    def enqueue(assignment):
+        for expr, indices, vectors in assignment:
             for built, group, params in _programs(
                 resident, expr, indices, vectors, data, metrics, start, portfolio, aligned, fixed_ranks,
             ):
@@ -124,7 +125,19 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, fixed_r
                     if rules is not None:
                         values[rules] = signals.rules(part)
                     yield from queue.submit(program, part, values, outputs)
-        yield from queue.flush()
+
+    def responses():
+        assignment = tasks
+        try:
+            while assignment:
+                yield from enqueue(assignment)
+                yield from queue.dispatch(prefetch=prefetch is not None)
+                if queue.flight is None:
+                    break
+                assignment = prefetch()
+            yield from queue.flush()
+        finally:
+            queue.close()
 
     for part, result in responses():
         if signals is not None:

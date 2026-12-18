@@ -26,7 +26,9 @@ class Pipeline:
         self.window = [0] * size
         self.ready = [False] * size
         self.inflight = [set() for _ in targets]
+        self.ahead = [None] * size
         self.last_claim = [None] * size
+        self.last_rate = [0.] * size
         self.responded = [False] * size
         self.retired = set()
         self.pending = [None] * size
@@ -119,6 +121,21 @@ class Pipeline:
             self.inflight[rank].remove(i)
         self.flush(rank)
         self.pending[rank] = self.writer.submit(self._write, rank, w, rows)
+        if not self.inflight[rank] and self.ahead[rank] is not None:
+            # Only A's last response transfers ownership to B. A fast
+            # prefetch must not count as a completed speed sample.
+            with self.lock:
+                now = time.monotonic()
+                self.inflight[rank], self.ahead[rank] = self.ahead[rank], None
+                count = len(self.inflight[rank])
+                if self.guided:
+                    self.guided.measure(rank, now)
+                    self.guided.inflight[rank] = (count, now)
+                    with self.scheduler.lock:
+                        self._record_speed(rank, now, count)
+                else:
+                    self._measure_native(rank, now)
+                    self.last_claim[rank] = (count, now)
 
     def _write(self, rank, w, rows):
         self.store.append(w, rows)
@@ -212,9 +229,42 @@ class Pipeline:
             self.lock.wait(timeout=min(.25, delay))
         return None
 
+    def _measure_native(self, rank, now):
+        previous, started = self.last_claim[rank]
+        self.last_rate[rank] = previous / max(1e-6, now - started)
+
+    def prefetch(self, rank, window):
+        """Offer one same-window successor. An empty offer never advances a window."""
+        with self.lock, self.scheduler.lock:
+            # A probe may have been reclaimed while this request was in the pipe.
+            if rank in self.retired:
+                return []
+            if (type(window) is not int or window != self.window[rank] or window >= self.periods
+                    or not self.ready[rank] or "package" not in self.targets[rank][1]
+                    or not self.inflight[rank] or self.ahead[rank] is not None):
+                raise ValueError("显卡预取请求无效")
+            if self.job.get("pausing") or self.job["state"] != "running":
+                return []
+            if self.guided:
+                count = self.guided.reserve_next(rank, window)
+                cursor = self.queue[0][window]
+            else:
+                if not self.last_rate[rank]:
+                    return []
+                count = parallel.native_target(self.last_rate[rank])
+                cursor = self.queue[rank][window]
+            ids = sorted(islice(cursor, count))
+            if self.guided and len(ids) != count:
+                raise ValueError("断点记录不完整")
+            if ids:
+                self.ahead[rank] = set(ids)
+                if self.guided or self.job["resuming"]:
+                    self.job["devices"][rank]["total"] += len(ids)
+            return ids
+
     def claim(self, rank, window):
         if (type(window) is not int or window != self.window[rank] or not self.ready[rank]
-                or self.inflight[rank] or window >= self.periods):
+                or self.inflight[rank] or self.ahead[rank] is not None or window >= self.periods):
             raise ValueError("显卡返回的进度与分配的任务不一致")
         with self.lock:
             recovered = self._reclaim_probe(rank, window)
@@ -238,11 +288,13 @@ class Pipeline:
             else:
                 count = 32
                 if native and self.last_claim[rank]:
-                    previous, started = self.last_claim[rank]
-                    count = parallel.native_target(previous / max(1e-6, now - started))
+                    self._measure_native(rank, now)
+                    count = parallel.native_target(self.last_rate[rank])
                 ids = sorted(islice(self.queue[rank][window], count))
                 if native:
                     self.last_claim[rank] = (len(ids), now) if ids else None
+                    if not ids:
+                        self.last_rate[rank] = 0.
             if not ids:
                 self.window[rank] += 1
                 self.ready[rank] = False
@@ -268,7 +320,7 @@ class Pipeline:
                 )} | {"device": "—"})
                 continue
             if (
-                self.window[rank] != self.periods or self.inflight[rank]
+                self.window[rank] != self.periods or self.inflight[rank] or self.ahead[rank] is not None
                 or result.get("completed") != lane["done"] or result.get("shard") != [rank, self.size]
                 or result.get("config") != self.store.cfg or result.get("source", {}).get("id") != self.store.cfg["dataset"]
                 or not isinstance(result.get("device"), str) or not result["device"]
