@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, needsPassword, nodePlatform, type GPU, type NodeConfig } from './model.ts'
 
-type Reading = {
+export type GpuReading = {
   sampledAt: number
   total: number | null
   used: number | null
@@ -10,7 +10,7 @@ type Reading = {
 }
 type Snapshot = {
   state: 'starting' | 'live' | 'retry' | 'recheck'
-  readings?: Record<string, Reading>
+  readings?: Record<string, GpuReading>
 }
 
 // One request per host, independent of other nodes and of the selection state.

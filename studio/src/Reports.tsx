@@ -36,11 +36,6 @@ import {
   type Row,
   type Brief,
   type RunView as Run,
-  type TransferStats,
-  cardName,
-  byteSize,
-  deviceSpeed,
-  policyName,
   type Field,
   type Metric,
   type Tab,
@@ -92,37 +87,6 @@ const pinned: Field[] = [
   'rank_icir',
 ]
 const size = 10
-
-function TransferSummary({ stats }: { stats: TransferStats }) {
-  const saved = stats.panelBytes + stats.kernelBytes - stats.panelUploaded - stats.kernelUploaded
-  return (
-    <div className="gpu-traffic">
-      <span>{tr('上传 {0} · 下载 {1}', byteSize(stats.sent), byteSize(stats.received))}</span>
-      {stats.dailyVersion && (
-        <span>
-          {tr('读取副本 {0} · 面板上传 {1}', byteSize(stats.dailyBytes ?? 0), byteSize(stats.panelUploaded))}
-          {' · '}
-          {tr('远端计算因子 {0} 组', stats.remoteFactors ?? 0)}
-          {!!stats.localFactors && ' · ' + tr('本机辅助 {0} 组', stats.localFactors)}
-        </span>
-      )}
-      {!!stats.residentBytes && <span>{tr('显存复用少传 {0}', byteSize(stats.residentBytes))}</span>}
-      {stats.cacheEnabled ? (
-        <>
-          <span>
-            {tr('缓存命中 {0} 次 · 增量 {1} 次 · 少传 {2}', stats.hits, stats.patches, byteSize(saved))}
-          </span>
-          <span>
-            {tr('行情与因子 {0} · 内核 {1}', byteSize(stats.panelUploaded), byteSize(stats.kernelUploaded))}
-          </span>
-          {stats.unsaved > 0 && <span>{tr('{0} 个数据块未能写入缓存', stats.unsaved)}</span>}
-        </>
-      ) : stats.cacheRequested ? (
-        <span>{tr('远端缓存不可用，已直接传输')}</span>
-      ) : null}
-    </div>
-  )
-}
 
 function Daily({ run, row }: { run: Run; row: Row }) {
   const [reverse, setReverse] = useState(true)
@@ -546,7 +510,7 @@ export function Reports({
   const partial = run?.stream && run.state !== 'done'
   return (
     <Tabs asChild value={tab} onValueChange={(value) => setTab(value as Tab)}>
-      <section className="panel reports">
+      <div>
         <div className="reports-bar">
           <div className="arc-ui studio-control report-tabs">
             <TabsList className="tabs" aria-label={tr('回测报表')}>
@@ -710,50 +674,7 @@ export function Reports({
             {nodeName(run.node)} · {serviceText(run.device)}
           </div>
         )}
-        {run?.scheduling && (
-          <div className="gpu-routing" role="status">
-            {run.scheduling.live && run.scheduling.mode
-              ? policyName(run.scheduling.mode) +
-                ' · ' +
-                tr('已测速 {0}/{1} 张', run.scheduling.measured, run.scheduling.selected) +
-                ' · ' +
-                serviceText(run.scheduling.reason)
-              : tr(
-                  run.scheduling.dispatch === 'guided'
-                    ? '动态分配 · {0} · 使用 {1}/{2} 张'
-                    : '智能调度 · {0} · 使用 {1}/{2} 张',
-                  serviceText(run.scheduling.reason),
-                  run.scheduling.used,
-                  run.scheduling.selected,
-                )}
-          </div>
-        )}
-        {run?.transfer && !run.devices && <TransferSummary stats={run.transfer} />}
-        {run?.devices && (
-          <ul className="gpu-results" aria-label={tr('本次回测显卡分工')}>
-            {run.devices.map((d, i) => (
-              <li key={i}>
-                <span>
-                  {d.node || tr('本机')} · GPU {d.ordinal} · {cardName(d.device)}
-                </span>
-                <b>{tr('{0} 次 · {1} s', d.total, d.seconds.toFixed(2))}</b>
-                {d.rate !== undefined && (
-                  <div className="gpu-traffic">
-                    <span>{deviceSpeed(d)}</span>
-                    {d.readySeconds !== undefined && (
-                      <span>{tr('启动 {0} s', d.readySeconds.toFixed(2))}</span>
-                    )}
-                    {d.probeSeconds !== undefined && (
-                      <span>{tr('首批 {0} 组 · {1} s', d.probeCount ?? 0, d.probeSeconds.toFixed(2))}</span>
-                    )}
-                  </div>
-                )}
-                {d.transfer && <TransferSummary stats={d.transfer} />}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      </div>
     </Tabs>
   )
 }

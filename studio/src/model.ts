@@ -162,6 +162,7 @@ export type DeviceResult = DeviceWork & {
 }
 export type Job = {
   kind?: 'mining'
+  startedAt?: number
   revision?: number
   calls?: number
   id: string

@@ -144,6 +144,10 @@ def post(path, obj):
         return GPU_METRICS.register(node, devices.probe(node))
     if path == "/api/jobs":
         return SCHEDULER.submit(obj)
+    if path == "/api/jobs/gpu-metrics":
+        started_at = obj.get("startedAt")
+        targets = SCHEDULER.monitor_targets(obj.get("id"), started_at)
+        return GPU_METRICS.read_job(targets, started_at) if targets else {"cards": []}
     if path == "/api/jobs/pause":
         return SCHEDULER.pause(obj["id"])
     if path == "/api/jobs/cancel":

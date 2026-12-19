@@ -232,6 +232,97 @@
   font-size: 0.8rem;
   color: var(--muted);
 }
+.reports .jobprogress {
+  padding-block-start: 8px;
+}
+.backtest-gpus {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  gap: 12px;
+  padding: 8px 20px 14px;
+}
+.backtest-gpu-card {
+  min-inline-size: 0;
+  padding: 10px 12px 8px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--subtle);
+  font-variant-numeric: tabular-nums;
+}
+.backtest-gpu-card header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 8px;
+  margin-block-end: 8px;
+}
+.backtest-gpu-card h3 {
+  margin: 0;
+  color: var(--body);
+  font-size: 0.88rem;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.backtest-gpu-card header > span,
+.backtest-gpu-empty,
+.backtest-gpu-legend,
+.backtest-gpu-plot text {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.backtest-gpu-card figure {
+  margin: 0;
+}
+.backtest-gpu-plot {
+  display: block;
+  overflow: visible;
+}
+.backtest-gpu-plot line {
+  stroke: var(--rule);
+}
+.backtest-gpu-plot .backtest-gpu-cursor {
+  stroke: var(--muted);
+  stroke-dasharray: 2 2;
+}
+.backtest-gpu-plot text {
+  fill: currentColor;
+}
+.backtest-gpu-empty {
+  position: absolute;
+  inset: 5px 42px 58px 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.backtest-gpu-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+}
+.backtest-gpu-legend > span::before {
+  display: inline-block;
+  inline-size: 12px;
+  margin-inline-end: 5px;
+  border-block-start: 2px solid var(--accent);
+  vertical-align: 0.25em;
+  content: '';
+}
+.backtest-gpu-legend > [data-series='memory']::before {
+  border-color: var(--alert);
+  border-block-start-style: dashed;
+}
+.backtest-gpu-legend b {
+  color: var(--body);
+  font-weight: 550;
+}
+.backtest-gpu-legend time {
+  margin-inline-start: auto;
+}
+.backtest-gpu-legend > span {
+  white-space: nowrap;
+}
 .gpu-results {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
@@ -309,6 +400,7 @@
     flex-basis: 100%;
   }
   .gpu-progress.arc-ui.studio-control,
+  .backtest-gpus,
   .gpu-routing,
   .gpu-traffic,
   .gpu-results {

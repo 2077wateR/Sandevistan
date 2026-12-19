@@ -86,11 +86,12 @@ import { Editor, StudioEditor, WorkHeading } from './Workspace.tsx'
 import { useStrategyCheck } from './useStrategyCheck.ts'
 import { useMarketSync } from './useMarketSync.ts'
 import { useDetail } from './useStream.ts'
-import { Checkpoint } from './StreamControls.tsx'
+import { Checkpoint, JobProgress } from './StreamControls.tsx'
 import type { Turn } from './assistantChats.ts'
 import type { EditorMethods } from './Editor.tsx'
 import { getStorage, setStorage } from './storage.ts'
 
+const BacktestGpu = lazy(() => import('./BacktestGpu.tsx').then((m) => ({ default: m.BacktestGpu })))
 const GridForm = lazy(() => import('./Forms.tsx').then((m) => ({ default: m.GridForm })))
 const NameForm = lazy(() => import('./Forms.tsx').then((m) => ({ default: m.NameForm })))
 const OperatorList = lazy(() => import('./Forms.tsx').then((m) => ({ default: m.OperatorList })))
@@ -1019,28 +1020,36 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
                 revert={() => run && apply({ extraRanges: undefined, ...run.config })}
               />
             </div>
-            <Reports
-              key={run?.id}
-              report={report}
-              rangeIndex={rangeIndex}
-              changeRange={selectRange}
-              rowId={rowId}
-              row={row}
-              select={selectRow}
-              tab={tab}
-              setTab={(value) => {
-                chosen.current = true
-                setTab(value)
-              }}
-              onApply={(r) =>
-                run &&
-                create({
-                  ...run.config,
-                  name: tr('{0} · 组合 {1}', strategyName(run.config), r.id + 1).slice(0, 60),
-                  axes: Object.entries(r.params).map(([name, v]) => ({ name, values: [v] })),
-                })
-              }
-            />
+            <section className="panel reports" aria-label={tr('回测报表')}>
+              <Reports
+                key={run?.id}
+                report={report}
+                rangeIndex={rangeIndex}
+                changeRange={selectRange}
+                rowId={rowId}
+                row={row}
+                select={selectRow}
+                tab={tab}
+                setTab={(value) => {
+                  chosen.current = true
+                  setTab(value)
+                }}
+                onApply={(r) =>
+                  run &&
+                  create({
+                    ...run.config,
+                    name: tr('{0} · 组合 {1}', strategyName(run.config), r.id + 1).slice(0, 60),
+                    axes: Object.entries(r.params).map(([name, v]) => ({ name, values: [v] })),
+                  })
+                }
+              />
+              {job && job.kind !== 'mining' && <JobProgress job={job} />}
+              {(job || reportId) && (
+                <Suspense fallback={null}>
+                  <BacktestGpu job={job} run={run} reportId={reportId} />
+                </Suspense>
+              )}
+            </section>
           </>
         )}
         <Suspense fallback={<Loading label={tr('正在打开页面')} />}>

@@ -204,6 +204,40 @@ class GpuMetrics:
         if sampler:
             sampler.stop()
 
+    def read_job(self, targets, started_at):
+        groups = {}
+        for node, _, uuid in targets:
+            identifier = node.get("id") if node else None
+            if uuid and (node is None or identifier):
+                groups.setdefault(identifier, (node, set()))[1].add(uuid)
+        snapshots = {}
+        for identifier, (node, uuids) in groups.items():
+            if node is None:
+                snapshots[identifier] = self.local.snapshot(uuids)
+                continue
+            with self.lock:
+                sampler = self.remote.get(identifier)
+                # Only the matching, explicitly probed profile may be sampled.
+                approved = uuids & sampler.uuids if sampler and sampler.node == node else set()
+                snapshots[identifier] = sampler.snapshot(approved) if approved else {"state": "recheck"}
+                snapshots[identifier]["approved"] = approved
+
+        cards = []
+        for node, ordinal, uuid in targets:
+            identifier = node.get("id") if node else None
+            sample = snapshots.get(identifier, {}) if node is None or identifier else {}
+            state = sample.get("state", "missing")
+            reading = sample.get("readings", {}).get(uuid)
+            if not uuid or (node and not identifier):
+                state = "missing"
+            elif node and uuid not in sample.get("approved", ()):
+                state = "recheck"
+            if reading and reading["sampledAt"] < started_at:
+                reading, state = None, "starting"
+            cards.append(dict(node=node["name"] if node else None, ordinal=ordinal,
+                              state=state, reading=reading))
+        return {"at": time.time_ns() // 1_000_000, "cards": cards}
+
     def reap(self, *, close=False):
         with self.lock:
             samplers = [self.local, *self.remote.values()]

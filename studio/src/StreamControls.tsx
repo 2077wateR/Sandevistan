@@ -1,7 +1,10 @@
 import { Pause, Play, ArrowRight } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { tr, locale } from './i18n.ts'
-import type { Job, RunView } from './model.ts'
+import { deviceSpeed, policyName, type Job, type RunView } from './model.ts'
+import { templateName } from './display.ts'
+import { serviceText } from './serviceText.ts'
+import { Progress } from './prism/shared/arc/free/progress/progress'
 import { Button } from './prism/shared/arc/free/button/button'
 import { Input } from './prism/shared/dashboardcn/primitives/input'
 
@@ -102,5 +105,56 @@ export function JumpToRow({
         <ArrowRight size={15} aria-hidden="true" />
       </Button>
     </form>
+  )
+}
+
+export function JobProgress({ job }: { job: Job }) {
+  // Guided dispatch has no fixed per-device target. The bar shows the card's share of the job.
+  const guided = job.scheduling?.dispatch === 'guided'
+  return (
+    <>
+      <div className="jobprogress">
+        <progress
+          aria-label={job.kind === 'mining' ? tr('研究进度') : tr('回测进度')}
+          value={job.done}
+          max={job.total}
+        />
+        <span>
+          {job.scheduling?.live && job.scheduling.mode && !job.pausing
+            ? policyName(job.scheduling.mode) +
+              ' · ' +
+              tr('已测速 {0}/{1} 张', job.scheduling.measured, job.scheduling.selected)
+            : templateName(job.name) + ' · ' + serviceText(job.message)}
+        </span>
+      </div>
+      {job.devices && job.devices.length > 1 && (
+        <ul className="gpu-progress arc-ui studio-control" aria-label={tr('各显卡进度')}>
+          {job.devices.map((d, i) => (
+            <li key={i}>
+              <Progress
+                label={(d.node || tr('本机')) + ' · GPU ' + d.ordinal}
+                value={d.done}
+                max={guided ? job.total : d.total}
+                showValue={!guided}
+              />
+              <small>
+                {guided ? (
+                  <>
+                    {tr('已完成 {0} 次', d.done)}
+                    {d.phase ? (
+                      <> · {deviceSpeed(d)}</>
+                    ) : (
+                      d.message !== '已完成' && <> · {serviceText(d.message)}</>
+                    )}
+                  </>
+                ) : (
+                  tr('{0} / {1} 次 · {2}', d.done, d.total, serviceText(d.message))
+                )}
+              </small>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
   )
 }

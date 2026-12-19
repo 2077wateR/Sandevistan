@@ -326,6 +326,7 @@ class Scheduler:
         self._finished = Condition(self.lock)
         self.jobs = OrderedDict()
         self.active = None
+        self._monitor_targets = ()
         self._processes = {}
         self._idle = None
         self._resident_key = None
@@ -398,6 +399,14 @@ class Scheduler:
                 )
             return deepcopy(job) if job else None
 
+    def monitor_targets(self, identifier, started_at):
+        with self.lock:
+            job = self.jobs.get(self.active)
+            if (not job or job["id"] != identifier or job["state"] != "running"
+                    or job.get("startedAt") != started_at):
+                return ()
+            return self._monitor_targets
+
     def submit(self, payload):
         payload = dict(payload)
         streaming = payload.pop("stream", False)
@@ -431,6 +440,7 @@ class Scheduler:
             "total": width * periods,
             "message": "正在启动 GPU 进程",
             "state": "running",
+            "startedAt": time.time_ns() // 1_000_000,
         }
         if streaming:
             job.update(stream=True, resuming=resume is not None, restored=restored)
@@ -456,9 +466,14 @@ class Scheduler:
                 for i, (node, request) in enumerate(targets)
             ]
             thread = Thread(target=self._run_group, args=(identifier, targets, formula.combos), daemon=True)
-        return self.start(job, thread)
+        monitor_targets = []
+        for node, request in targets:
+            gpu = request.get("package", request)
+            profile = {k: v for k, v in node.items() if k != "hasPassword"} if node else None
+            monitor_targets.append((profile, gpu["ordinal"], (gpu.get("uuid") or "").lower()))
+        return self.start(job, thread, monitor_targets=tuple(monitor_targets))
 
-    def start(self, job, thread):
+    def start(self, job, thread, *, monitor_targets=()):
         """Reserve the shared GPU slot for a backtest or a local research plugin."""
         identifier = job["id"]
         with self.lock:
@@ -473,12 +488,14 @@ class Scheduler:
             self.jobs[identifier] = job
             self.jobs.move_to_end(identifier)
             self.active = identifier
+            self._monitor_targets = monitor_targets
             while len(self.jobs) > 32:
                 self.jobs.popitem(last=False)
             try:
                 thread.start()
             except Exception:
                 self.active = None
+                self._monitor_targets = ()
                 del self.jobs[identifier]
                 raise
             return deepcopy(job)
@@ -808,6 +825,7 @@ class Scheduler:
                     for child in children:
                         _retire_worker(child)
                 self.active = None
+                self._monitor_targets = ()
                 self._processes.clear()
                 self._finished.notify_all()
 

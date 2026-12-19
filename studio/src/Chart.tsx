@@ -1,5 +1,3 @@
-import { templateName } from './display.ts'
-import { serviceText } from './serviceText.ts'
 import { tr } from './i18n.ts'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Maximize2, ChartNoAxesCombined, ChartSpline, Clock3, LoaderCircle, CircleAlert } from 'lucide-react'
@@ -10,8 +8,6 @@ import {
   type Field,
   type Metric,
   type Mode,
-  deviceSpeed,
-  policyName,
   metric,
   metricLabels,
   colorOf,
@@ -21,9 +17,8 @@ import {
   paramsText,
 } from './model.ts'
 import { Empty, IconButton, Info, Loading, Segmented, SelectField } from './ui.tsx'
-import { JumpToRow } from './StreamControls.tsx'
+import { JobProgress, JumpToRow } from './StreamControls.tsx'
 import { PeriodSwitch } from './PeriodSwitch.tsx'
-import { Progress } from './prism/shared/arc/free/progress/progress'
 
 const mainFields: Field[] = ['total', 'annual_return', 'sharpe', 'max_drawdown', 'win_rate']
 
@@ -427,9 +422,6 @@ export function Performance({
   retry: () => void
   revert: () => void
 }) {
-  // A live queue has no fixed per-device target. Show each GPU's contribution
-  // to the entire job so its bar never resets when it receives another batch.
-  const guided = job?.scheduling?.dispatch === 'guided'
   return (
     <section className="panel performance">
       <div className="panel-head">
@@ -485,50 +477,7 @@ export function Performance({
           )}
         </div>
       </div>
-      {job && (
-        <div className="jobprogress">
-          <progress
-            aria-label={job.kind === 'mining' ? tr('研究进度') : tr('回测进度')}
-            value={job.done}
-            max={job.total}
-          />
-          <span>
-            {job.scheduling?.live && job.scheduling.mode && !job.pausing
-              ? policyName(job.scheduling.mode) +
-                ' · ' +
-                tr('已测速 {0}/{1} 张', job.scheduling.measured, job.scheduling.selected)
-              : templateName(job.name) + ' · ' + serviceText(job.message)}
-          </span>
-        </div>
-      )}
-      {job?.devices && job.devices.length > 1 && (
-        <ul className="gpu-progress arc-ui studio-control" aria-label={tr('各显卡进度')}>
-          {job.devices.map((d, i) => (
-            <li key={i}>
-              <Progress
-                label={(d.node || tr('本机')) + ' · GPU ' + d.ordinal}
-                value={d.done}
-                max={guided ? job.total : d.total}
-                showValue={!guided}
-              />
-              <small>
-                {guided ? (
-                  <>
-                    {tr('已完成 {0} 次', d.done)}
-                    {d.phase ? (
-                      <> · {deviceSpeed(d)}</>
-                    ) : (
-                      d.message !== '已完成' && <> · {serviceText(d.message)}</>
-                    )}
-                  </>
-                ) : (
-                  tr('{0} / {1} 次 · {2}', d.done, d.total, serviceText(d.message))
-                )}
-              </small>
-            </li>
-          ))}
-        </ul>
-      )}
+      {job?.kind === 'mining' && <JobProgress job={job} />}
       {run && <PeriodSwitch run={run} index={rangeIndex} change={changeRange} />}
       {error && (
         <div role="alert" className="warning">

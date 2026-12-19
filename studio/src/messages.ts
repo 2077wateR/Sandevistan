@@ -968,6 +968,13 @@ export const messages = {
   正在采样: ['Sampling', '측정 중', '測定中'],
   监控重试中: ['Reconnecting', '다시 연결 중', '再接続中'],
   监控不可用: ['No readings', '측정값 없음', '測定値なし'],
+  '回测 GPU 监控': ['Backtest GPU monitoring', '백테스트 GPU 모니터링', 'バックテスト GPU モニタリング'],
+  采样时刻: ['Sample time', '측정 시각', '測定時刻'],
+  '{0} · 按时间查看采样': [
+    '{0} · Explore samples by time',
+    '{0} · 시간별 측정값 탐색',
+    '{0} · 時刻別に測定値を確認',
+  ],
   请重新检测: ['Detect again', '다시 감지하세요', '再検出してください'],
   '检测成功后，计算资源页可见时会通过 SSH 每秒读取一次显存、负载和温度。': [
     'After detection, Studio reads VRAM usage, load and temperature over SSH every second while the Compute page is visible.',
