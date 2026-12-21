@@ -257,8 +257,13 @@ class _Channel(_Commands):
         return data
 
     def device_uuid(self):
+        # This mandatory, fixed-size exchange runs on an idle channel at
+        # connection/reuse. It also gives Studio a round trip without a ping.
+        started = perf_counter()
         self._write(_FRAME.pack(ord("U"), 0, 0))
-        return str(UUID(bytes=bytes(self._read(16))))
+        identity = self._read(16)
+        self.round_trip_seconds = perf_counter() - started
+        return str(UUID(bytes=bytes(identity)))
 
     def _start_cache(self):
         # Lazy negotiation lets Studio confirm the hardware UUID before any

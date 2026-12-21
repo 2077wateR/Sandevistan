@@ -12,10 +12,13 @@ from .market import requested_ranges
 # One native assignment can contain several device batches. Keep the
 # transaction limit and the legacy project-worker contract at 32 rows.
 REMOTE_CLAIM = 256
+_TAPER_SECONDS = 10.
+_DRAIN_SECONDS = 3.
+_BATCH_SECONDS = .5
 
 
 def native_target(rate, minimum=32):
-    """Aim for one second of work, bounded even for very fast links."""
+    """Bound native work without changing the 32-row result format."""
     return min(REMOTE_CLAIM, max(minimum, math.ceil(rate)))
 
 
@@ -52,6 +55,10 @@ class Guided:
         self.window = [0] * size
         self.inflight = [None] * size
         self.rates = [0.] * size
+        self.sample_seconds = [0.] * size
+        self.startup = [0] * size
+        self.window_start = [0] * size
+        self.refill = [None] * size
         self.adaptive = adaptive
         self.samples = [0] * size
         self.probe_seconds = [0.] * size
@@ -63,14 +70,27 @@ class Guided:
             self.reserved -= self.probes[rank] - limit
             self.probes[rank] = limit
 
-    def warm_probe(self, rank, cached):
-        # No compile or panel transfer on hits. Increase only this lane's
-        # first reservation, without taking rows promised to other devices.
+    def grow_probe(self, rank, requested):
+        # Increase only this lane's first reservation, without taking rows
+        # promised to other devices.
         probe = self.probes[rank]
-        extra = min(32, cached, self.width // (2 * len(self.rates))) - probe
+        extra = min(32, requested, self.width // (2 * len(self.rates))) - probe
         if extra > 0 and self.remaining - self.reserved >= extra:
             self.probes[rank] += extra
             self.reserved += extra
+
+    def prime(self, rank, window):
+        """Start a large stream with real work and budget one native successor."""
+        share = (self.left[window] - self.reserved) // len(self.rates)
+        if share < 256:
+            return
+        groups = 32 // self.group if share >= 1024 else math.ceil(16 / self.group)
+        first = groups * self.group
+        if not self.samples[rank]:
+            self.grow_probe(rank, first)
+        # A different window can require a new program and market slice.
+        self.window_start[rank] = self.samples[rank]
+        self.startup[rank] = 2 * first
 
     def measure(self, rank, now):
         if self.inflight[rank] is None:
@@ -81,14 +101,51 @@ class Guided:
         old = self.rates[rank]
         if not old:
             self.probe_seconds[rank] = seconds
-        # Replace first-upload and compilation timing with the first steady
-        # sample. Older non-streaming clients keep their original smoothing.
-        steady = self.samples[rank] >= (1 if self.assigned is not None else 2)
-        self.rates[rank] = .65 * old + .35 * rate if steady else rate
+        # Smooth work and time together. A buffered reply can arrive in
+        # microseconds and should not outweigh an entire second of work.
+        if self.assigned is not None:
+            if old:
+                rate = .65 * old + .35 * rate
+        elif self.samples[rank] >= 2:
+            prior = .65 * self.sample_seconds[rank]
+            seconds = prior + .35 * seconds
+            rate = (old * prior + .35 * count) / seconds
+        self.sample_seconds[rank] = seconds
+        self.rates[rank] = rate
         self.samples[rank] += 1
         self.inflight[rank] = None
 
-    def _adaptive_count(self, rank, window, available, now, bulk):
+    def _pool_rate(self, window, *, measured_only=False):
+        # Estimate unknown peers from active workers. Once a steady sample
+        # exists, don't let a short first response dominate the whole pool.
+        active = [i for i, w in enumerate(self.window) if w <= window]
+        fastest = max((self.rates[i] for i in active if self.samples[i] >= 2), default=0.)
+        if not fastest:
+            fastest = max((self.rates[i] for i in active), default=0.)
+        unknown = 0. if measured_only else fastest
+        return sum(min(self.rates[i] or unknown, fastest) for i in active)
+
+    def _packet_size(self, rank, window, minimum):
+        delay = self.refill[rank]
+        rate = self.rates[rank]
+        if delay is None:
+            return native_target(rate, minimum)
+        # Half a second of useful work, plus two refill intervals to cover
+        # link jitter. Taper once per job, not at each window boundary.
+        seconds = min(1.5, _BATCH_SECONDS + 2 * delay)
+        remaining = self.remaining / self._pool_rate(window)
+        scale = .5 + .5 * min(1., remaining / _TAPER_SECONDS)
+        return native_target(rate * seconds * scale, 1)
+
+    def _target(self, rank, window, bulk, initial):
+        if self.assigned is not None or self.samples[rank] < 2:
+            return initial
+        if bulk:
+            return self._packet_size(rank, window, initial)
+        # Avoid a spiral of ever smaller launches on overhead-bound jobs.
+        return min(32, max(self.probe, math.ceil(self.rates[rank] * _BATCH_SECONDS)))
+
+    def _adaptive_count(self, rank, window, available, now, bulk, ahead):
         rate = self.rates[rank]
         peers = [
             i for i, r in enumerate(self.rates)
@@ -99,23 +156,40 @@ class Guided:
         # queue before this device could return even one more group.
         # Account for work still in flight on those peers, including a
         # long final batch on the fastest GPU.
-        if rate < fastest:
+        last = self.remaining == self.left[window]
+        finish = (last and self.startup[rank] > 0 and self.samples[rank] >= 2
+                  and available <= _DRAIN_SECONDS * self._pool_rate(window))
+        pending = 0.
+        if finish or (rate < fastest and (self.assigned is not None or last)):
             capacity = 0.
             for i in peers:
                 count, started = self.inflight[i] or (0, now)
                 busy = max(0., count / self.rates[i] - (now - started))
+                # The live pipeline clears inflight on the last reply. An
+                # overdue packet is not evidence of spare capacity.
+                if ahead is not None and count and not busy:
+                    continue
+                if ahead and ahead[i]:
+                    busy += len(ahead[i]) / self.rates[i]
+                pending += busy * self.rates[i]
                 capacity += max(0., self.group / rate - busy) * self.rates[i]
-            if available <= capacity:
+            if rate < fastest and available <= capacity:
                 self.skipped[rank] = True
                 return 0
-        share = rate / (rate + sum(self.rates[i] for i in peers))
+        if self.assigned is None and self.samples[rank] >= 2:
+            share = rate / self._pool_rate(window, measured_only=True)
+        else:
+            share = rate / (rate + sum(self.rates[i] for i in peers))
         # Do not reduce a cold start to single-row network round trips
         # while a representative steady-state batch still fits.
-        target = max(self.probes[rank], math.ceil(32 * rate / fastest))
-        if bulk:
-            target = native_target(rate, target)
-        count = math.ceil(min(self.left[window], available) * share / 2)
-        if self.probes[rank] >= 16:
+        initial = max(self.probes[rank], math.ceil(32 * rate / fastest))
+        target = self._target(rank, window, bulk, initial)
+        left = min(self.left[window], available)
+        if finish:
+            # Aim for a common finish, charging peers for their queued work.
+            return min(target, math.ceil((left + pending) * share))
+        count = left if not peers and self.assigned is None else math.ceil(left * share / 2)
+        if self.probes[rank] >= 16 and not self.startup[rank]:
             # A warm native score group holds 16 rows. Avoid halving the tail
             # into many tiny device launches and durable transactions.
             count = max(16, count)
@@ -128,32 +202,38 @@ class Guided:
         first = self.group - offset % self.group
         return max(first, target - (offset + target) % self.group)
 
-    def reserve_next(self, rank, window):
+    def reserve_next(self, rank, window, *, outstanding=0):
         """Reserve a native packet without timing the unfinished one."""
-        if (self.window[rank] != window or self.samples[rank] < 2
-                or not self.inflight[rank] or self.assigned is not None):
+        if self.window[rank] != window or not self.inflight[rank] or self.assigned is not None:
             return 0
-        target = native_target(self.rates[rank], self.probes[rank])
+        # Until the first steady sample, size B and C independently of A's
+        # compilation/transfer time. Never wait for another rank to report.
+        starting = self.samples[rank] - self.window_start[rank] < 2
+        if starting:
+            target = self.startup[rank]
+            if not target or self.left[window] - self.reserved < 128 * len(self.rates):
+                return 0
+        else:
+            target = self._packet_size(rank, window, self.probes[rank])
         target = self._aligned_count(window, target)
-        # Leave two seconds for the whole pool to rebalance the tail. In
-        # particular do not take another worker's initial reservation.
-        fastest = max(self.rates)
-        rate = sum(r or fastest for r, w in zip(self.rates, self.window) if w <= window)
-        if self.left[window] - self.reserved < target + math.ceil(2 * rate):
+        if starting and target < 32:
+            # A short probe on another lane can leave a partial vector.
+            target += self.group
+        # Already assigned rows still contribute to the completion time.
+        # Leave at least one packet free for peers in the current window.
+        if (self.left[window] - self.reserved < 2 * target
+                or self.remaining + outstanding - self.reserved <= _DRAIN_SECONDS * self._pool_rate(window)):
             return 0
         self.left[window] -= target
         self.remaining -= target
         return target
 
-    def claim(self, rank, window, now, *, bulk=False):
+    def claim(self, rank, window, now, *, bulk=False, ahead=None):
         """Return a batch for this window, or [] to advance to the next."""
         validate_shard(self.width, self.periods, rank, len(self.rates))
         if type(window) is not int or window != self.window[rank] or window >= self.periods:
             raise ValueError("显卡任务分配无效")
         self.measure(rank, now)
-        # Do not extrapolate SSH startup or first compilation to a large claim.
-        bulk = bulk and self.samples[rank] >= 2
-
         first = not self.rates[rank]
         available = self.remaining - max(0, self.reserved - (self.probes[rank] if first else 0))
         current = next((i for i, left in enumerate(self.left) if left), self.periods)
@@ -165,7 +245,7 @@ class Guided:
             count = self.probes[rank]
             self.reserved -= count
         elif self.adaptive:
-            count = self._adaptive_count(rank, window, available, now, bulk)
+            count = self._adaptive_count(rank, window, available, now, bulk, ahead)
             if not count:
                 self.window[rank] += 1
                 return []
@@ -174,9 +254,12 @@ class Guided:
             # and shrink the tail so one slow device cannot hold a large batch.
             fastest = max(self.rates)
             share = self.rates[rank] / sum(rate or fastest for rate in self.rates)
-            target = native_target(self.rates[rank]) if bulk else 32
-            count = min(target, math.ceil(available * share / 2))
+            target = self._target(rank, window, bulk, 32)
+            left = min(available, self.left[window]) if self.assigned is None else available
+            count = min(target, math.ceil(left * share / 2))
         if not first:
+            if bulk and self.startup[rank] and self.samples[rank] == self.window_start[rank]:
+                count = min(count, self.startup[rank] // 2)
             count = self._aligned_count(window, count)
         count = min(count, self.width - offset, available)
         batch = list(range(offset, offset + count))

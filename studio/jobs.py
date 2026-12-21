@@ -644,8 +644,10 @@ class Scheduler:
                                     raise ValueError("计算节点未确认多空比例，请更新 Studio 后重试")
                                 expected_selection = None
                                 continue
-                            if stream and "package" in request and event == {"packageReady": True}:
-                                guided.package_ready(rank)
+                            if stream and "package" in request and "packageReady" in event:
+                                if event["packageReady"] is not True or event.keys() - {"packageReady", "roundTripSeconds"}:
+                                    raise ValueError("显卡返回的进度与分配的任务不一致")
+                                guided.package_ready(rank, event.get("roundTripSeconds"))
                             elif stream and ("window" in event or "batch" in event):
                                 if result is not None:
                                     raise ValueError("显卡重复返回了回测结果")

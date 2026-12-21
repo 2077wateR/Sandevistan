@@ -4,20 +4,20 @@ export const streamMessages = {
   ...syncMessages,
   智能多卡: ['Adaptive', '스마트 분배', '自動分配'],
   强制多卡: ['All GPUs', '모두 사용', '全 GPU 使用'],
-  '共 {0} 份任务，按首批实测速度动态分配': [
-    'Distribute {0} runs by speed measured from the first batches',
-    '첫 배치 속도를 측정해 작업 {0}개를 동적으로 분배합니다',
-    '初回バッチの実測速度に応じて {0} 件を動的に分配します',
+  '共 {0} 份任务，按实测速度动态分配': [
+    'Distribute {0} runs based on measured GPU speeds',
+    '측정된 속도에 따라 작업 {0}개를 동적으로 분배합니다',
+    '実測速度に応じて {0} 件を動的に分配します',
   ],
   '全部选中显卡共同完成 {0} 份任务': [
     'All selected GPUs share {0} runs',
     '선택한 모든 GPU가 작업 {0}개를 나누어 처리합니다',
     '選択した全 GPU で {0} 件を分担します',
   ],
-  '每张卡先跑最多 8 组，结果计入回测。按实测速度分配后续任务，收尾时慢卡可提前停止领取。': [
-    'Each GPU starts with up to 8 runs that count toward the results. Measured speeds guide later batches. Slower GPUs may stop taking work near the end.',
-    '각 GPU가 최대 8개 조합을 먼저 처리해 결과에 포함합니다. 이후 측정된 속도에 따라 작업을 분배하며 종료가 가까워지면 느린 GPU에는 새 작업을 보내지 않을 수 있습니다.',
-    '各 GPU が最初に最大 8 件を処理し、結果に含めます。以後は実測速度で分配し、終盤は遅い GPU への新規割り当てを停止する場合があります。',
+  '首批结果计入回测。大网格可在首批计算时预取下一批，收尾时慢卡可提前停止领取。': [
+    'The first batch counts toward the results. Large grids can prefetch the next batch while the first runs. Slower GPUs may stop taking work near the end.',
+    '첫 배치도 결과에 포함됩니다. 큰 그리드에서는 첫 배치를 처리하는 동안 다음 배치를 미리 받을 수 있습니다. 종료가 가까워지면 느린 GPU에는 새 작업을 보내지 않을 수 있습니다.',
+    '初回バッチも結果に含めます。大規模なグリッドでは初回の計算中に次のバッチを先読みできます。終盤は遅い GPU への新規割り当てを停止する場合があります。',
   ],
   '全部选中显卡按实测速度持续领取任务，直到任务分完。首批结果计入回测。': [
     'All selected GPUs keep taking batches at their measured speeds until the queue is empty. The first batch counts toward the results.',

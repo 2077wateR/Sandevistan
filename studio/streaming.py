@@ -33,6 +33,7 @@ class Pipeline:
         self.last_rate = [0.] * size
         # 0 before the first reply, None while reading/validating its body.
         self.last_batch = [0.] * size
+        self.refill_since = [None] * size
         self.recovered = []
         self.retired = set()
         self.pending = [None] * size
@@ -90,6 +91,14 @@ class Pipeline:
         with self.lock:
             if rank in self.retired:
                 return False
+            # Time the gap from the last response of A to the first header
+            # of B, before reading the body or waiting for the writer. This
+            # includes remote work and delivery, not just network latency.
+            if self.refill_since[rank] is not None:
+                gap = min(.5, time.monotonic() - self.refill_since[rank])
+                old = self.guided.refill[rank]
+                self.guided.refill[rank] = gap if old is None else .75 * old + .25 * gap
+                self.refill_since[rank] = None
             if not self.last_batch[rank]:
                 self.lock.notify_all()
             self.last_batch[rank] = None
@@ -102,18 +111,22 @@ class Pipeline:
                 raise ValueError("显卡任务分配无效")
             self.flush(rank)
             self.writer.submit(self.store.register, w, event).result()
-            # A new fixed-period pair can require another full factor panel.
-            # Above one 8 MiB upload block, time just one shared vector on
-            # each native remote. Never exclude a device or duplicate a row.
-            if (self.guided and self.guided.adaptive and self.store.combos.static
-                    and event["source"]["count"] * len(event["dates"]) * 4 > (8 << 20)):
+            if self.guided:
                 with self.lock:
-                    for i, (_, request) in enumerate(self.targets):
-                        if "package" in request and not request["package"].get("marketVersion"):
-                            self.guided.limit_probe(i, self.store.combos.group_size)
-            if self.guided and event.get("cached") and not self.job["resuming"] and self.periods == 1:
-                with self.lock:
-                    self._prefer(rank, event["cached"])
+                    # A new fixed-period pair may require another full panel
+                    # on a node without a synchronized market replica.
+                    large = (self.store.combos.static
+                             and event["source"]["count"] * len(event["dates"]) * 4 > (8 << 20))
+                    if large and self.guided.adaptive:
+                        for i, (_, request) in enumerate(self.targets):
+                            if "package" in request and not request["package"].get("marketVersion"):
+                                self.guided.limit_probe(i, self.store.combos.group_size)
+                    node, request = self.targets[rank]
+                    package = request.get("package")
+                    if node is None or (package is not None and (package.get("marketVersion") or not large)):
+                        self.guided.prime(rank, w)
+                    if event.get("cached") and not self.job["resuming"] and self.periods == 1:
+                        self._prefer(rank, event["cached"])
             self.ready[rank] = True
             return
         rows = event["batch"]
@@ -132,14 +145,17 @@ class Pipeline:
             now = self.last_batch[rank] = time.monotonic()
             if self.guided and not self.guided.remaining:
                 self.lock.notify_all()
-            # Only A's last response transfers ownership to B. A fast
-            # prefetch must not count as a completed speed sample.
+            # Stop the clock on the final response. An idle worker waiting
+            # to reclaim a tail must not appear to have slowed to a crawl.
+            if self.guided and not self.inflight[rank]:
+                self.guided.measure(rank, now)
+            # Only A's last response transfers ownership to B.
             if not self.inflight[rank] and self.ahead[rank] is not None:
                 self.inflight[rank], self.ahead[rank] = self.ahead[rank], None
                 count = len(self.inflight[rank])
                 if self.guided:
-                    self.guided.measure(rank, now)
                     self.guided.inflight[rank] = (count, now)
+                    self.refill_since[rank] = now
                     with self.scheduler.lock:
                         self._record_speed(rank, now, count)
                 else:
@@ -173,7 +189,7 @@ class Pipeline:
             )
             self.job["scheduling"]["measured"] = sum(n > 0 for n in queue.samples)
 
-    def package_ready(self, rank):
+    def package_ready(self, rank, round_trip=None):
         # The connection is opened lazily, only after a real claim. Exclude
         # SSH and device initialization, but count panel upload and download.
         if self.guided:
@@ -181,6 +197,11 @@ class Pipeline:
                 lane = self.job["devices"][rank]
                 if lane.get("phase") != "starting" or not self.guided.inflight[rank]:
                     raise ValueError("显卡返回的进度与分配的任务不一致")
+                if round_trip is not None:
+                    if type(round_trip) not in (float, int) or not 0 <= round_trip <= 86400:
+                        raise ValueError("显卡返回的连接耗时无效")
+                    self.guided.refill[rank] = min(.5, round_trip)
+                    lane["roundTripSeconds"] = round(round_trip, 6)
                 now = time.monotonic()
                 count, _ = self.guided.inflight[rank]
                 self.guided.inflight[rank] = (count, now)
@@ -194,9 +215,10 @@ class Pipeline:
         if last is None or not self.inflight[other]:
             return None
         lane = self.job["devices"][other]
+        remaining = len(self.inflight[other]) + len(self.ahead[other] or ())
         if not queue.samples[other]:
             # Never interrupt a partially delivered probe or cold startup.
-            grace = max(3., 4 * count / rate)
+            grace = max(3., 4 * remaining / rate)
             if (lane.get("phase") == "probe" and not last
                     and count == len(self.inflight[other]) and grace <= 12.):
                 return start + grace
@@ -204,7 +226,7 @@ class Pipeline:
         # At the end of the last window, a stalled link can strand both
         # the tail of a packet and its entire prefetched successor. Give
         # steady workers four passes at the slower of the two measured rates.
-        if queue.samples[other] < 2 or lane.get("phase") != "running" or not last:
+        if lane.get("phase") != "running" or not last:
             return None
         pending = self.pending[other]
         if pending is not None and not pending.done():
@@ -212,8 +234,10 @@ class Pipeline:
         quiet = max(start, last)
         if not self.ahead[other] and now - quiet < 1.:
             return None
-        remaining = len(self.inflight[other]) + len(self.ahead[other] or ())
-        grace = max(8., 4 * remaining / min(rate, queue.rates[other]))
+        # Until B returns, the only remote measurement includes compilation.
+        # Use the takeover device's measured rate for that startup packet.
+        speed = min(rate, queue.rates[other]) if queue.samples[other] >= 2 else rate
+        grace = max(8., 4 * remaining / speed)
         return quiet + grace if grace <= 30. else None
 
     def _reclaim(self, rank, window):
@@ -293,7 +317,7 @@ class Pipeline:
         if self.unclaimed is None:
             self.unclaimed = dict.fromkeys(self.queue[0][0])
         self.preferred[rank] = iter(ids)
-        queue.warm_probe(rank, len(ids))
+        queue.grow_probe(rank, len(ids))
 
     def _take(self, rank, cursor, count):
         if self.unclaimed is None:
@@ -320,7 +344,8 @@ class Pipeline:
             if self.job.get("pausing") or self.job["state"] != "running":
                 return []
             if self.guided:
-                count = self.guided.reserve_next(rank, window)
+                outstanding = sum(map(len, self.inflight)) + sum(len(ids) for ids in self.ahead if ids)
+                count = self.guided.reserve_next(rank, window, outstanding=outstanding)
                 cursor = self.queue[0][window]
             else:
                 if not self.last_rate[rank]:
@@ -332,6 +357,8 @@ class Pipeline:
                 raise ValueError("断点记录不完整")
             if ids:
                 self.ahead[rank] = set(ids)
+                if self.guided and not self.guided.samples[rank]:
+                    self.job["devices"][rank]["startupPrefetch"] = len(ids)
                 if self.guided or self.job["resuming"]:
                     self.job["devices"][rank]["total"] += len(ids)
             return ids
@@ -354,7 +381,7 @@ class Pipeline:
             if recovered:
                 ids = recovered
             elif self.guided:
-                count = len(self.guided.claim(rank, window, now, bulk=native))
+                count = len(self.guided.claim(rank, window, now, bulk=native, ahead=self.ahead))
                 cursor = self.queue[0][window]
                 ids = self._take(rank, cursor, count)
                 if len(ids) != count:
@@ -407,7 +434,10 @@ class Pipeline:
             if self.guided:
                 stats.update({k: lane[k] for k in (
                     "phase", "probeCount", "readySeconds", "probeSeconds", "rate", "samples",
+                    "roundTripSeconds", "startupPrefetch",
                 ) if k in lane})
+                if self.guided.refill[rank] is not None:
+                    stats["refillSeconds"] = round(self.guided.refill[rank], 6)
             stats.update(total=lane["done"], device=result["device"], seconds=result["seconds"])
             if not node or "package" in request:
                 stats.update({k: result[k] for k in ("workSeconds", "workCells", "transfer", "packageReused", "reuse") if k in result})

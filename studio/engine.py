@@ -372,7 +372,7 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
 
                     attach(worker, package, cfg["dataset"])
                 if emit is not None:
-                    emit(packageReady=True)
+                    emit(packageReady=True, roundTripSeconds=worker.round_trip_seconds)
                 report(0, "已复用远端运行包" if worker.reused else "已创建远端运行包")
             else:
                 report(0, "正在编译并执行因子")

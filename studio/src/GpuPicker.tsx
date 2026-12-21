@@ -56,7 +56,7 @@ export function GpuMode({ picker }: { picker: Picker }) {
                 : selected.length < 2
                   ? tr('勾选一起回测的显卡')
                   : policy === 'auto'
-                    ? tr('共 {0} 份任务，按首批实测速度动态分配', tasks)
+                    ? tr('共 {0} 份任务，按实测速度动态分配', tasks)
                     : tr('全部选中显卡共同完成 {0} 份任务', tasks)}
             </span>
           </div>
@@ -238,7 +238,7 @@ export function RunTargets({
       {cards.length > 1 && (
         <p>
           {policy === 'auto'
-            ? tr('每张卡先跑最多 8 组，结果计入回测。按实测速度分配后续任务，收尾时慢卡可提前停止领取。')
+            ? tr('首批结果计入回测。大网格可在首批计算时预取下一批，收尾时慢卡可提前停止领取。')
             : tr('全部选中显卡按实测速度持续领取任务，直到任务分完。首批结果计入回测。')}
         </p>
       )}
