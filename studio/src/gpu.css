@@ -88,21 +88,11 @@
   outline: 2px solid var(--accent);
   outline-offset: -3px;
 }
-.gpu-choice {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.gpu-choice > .button {
-  flex: none;
-  margin-inline-start: auto;
-}
 @media (pointer: coarse), (max-width: 600px) {
   .gpu-choice.arc-ui.studio-control {
     --control-height-md: 44px;
   }
-  .gpu-selection > .button,
-  .gpu-choice > .button {
+  .gpu-selection > .button {
     min-block-size: 44px;
   }
 }
@@ -119,13 +109,6 @@
 .gpu-check.gpu-option[data-selected='true'] {
   background: var(--tint);
   border-color: var(--accent-line);
-}
-.gpu-choice.gpu-option {
-  flex-wrap: wrap;
-  row-gap: 6px;
-}
-.gpu-choice.gpu-option > div {
-  flex: 1 1 148px;
 }
 .gpu-check.gpu-option > div > div {
   flex: 1;

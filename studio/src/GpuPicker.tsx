@@ -102,17 +102,6 @@ export function GpuCheck({
           )
         }
       />
-      <Button
-        type="button"
-        className="arc-ui studio-control button compact"
-        size="sm"
-        variant="secondary"
-        aria-label={tr('仅使用此卡') + ' · ' + name}
-        disabled={!item.gpu.available}
-        onClick={() => picker.replace([item])}
-      >
-        {tr('仅使用此卡')}
-      </Button>
     </div>
   )
 }

@@ -1038,7 +1038,6 @@ export const messages = {
   确认检测远端显卡: ['Confirm remote GPU check', '원격 GPU 감지 확인', 'リモート GPU の検出を確認'],
 
   // GpuPicker
-  仅使用此卡: ['Use only this GPU', '이 GPU만 사용', 'この GPU のみ使用'],
   '已选 {0} 张': ['{0} selected', '{0}개 선택됨', '{0} 基を選択中'],
   '本次只有 {0} 份任务，后选的 {1} 张待命': [
     'Only {0} task{0:s}. The last {1} selected GPU{1:s} will stay idle.',

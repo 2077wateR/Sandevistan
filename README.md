@@ -160,11 +160,11 @@ Check CUDA availability, memory usage and load, then select your GPUs. This exam
 <details>
 <summary>Select compute devices and configure a remote GPU</summary>
 
-Use the GPU picker in the top bar to combine local GPUs with GPUs on trusted remote nodes. **Use only this GPU** selects that card and clears the others. With no GPU selected, the Run button is disabled. When there are fewer tasks than GPUs, the last GPUs selected stay on standby.
+Use the GPU picker in the top bar to combine local GPUs with GPUs on trusted remote nodes. With no GPU selected, the Run button is disabled. When there are fewer tasks than GPUs, the last GPUs selected stay on standby.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-gpu-picker-dark.png">
-  <img src="./assets/studio/en-gpu-picker-light.png" alt="Device picker with GPU 0 checked and a Use only this GPU button" width="540" loading="lazy"></picture></p>
+  <img src="./assets/studio/en-gpu-picker-light.png" alt="Device picker with GPU 0 checked" width="540" loading="lazy"></picture></p>
 
 **Add remote GPU** opens the connection form. Review the [multi-GPU setup guide](./studio/README.md#本机和远程显卡一起回测) before approving a transfer. For multi-GPU runs, Studio verifies the strategy’s market data on every participating host before starting. If a copy is missing or out of date, [sync the selected dataset](./studio/README.md#提前同步日线行情) to the listed auto-setup nodes, or update existing project directories manually, then confirm again. Custom, CSV, Parquet and Twelve Data backtests require local GPUs or synced auto-setup nodes even for a single GPU.
 
