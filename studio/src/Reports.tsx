@@ -90,6 +90,7 @@ function Daily({ run, row }: { run: Run; row: Row }) {
   const [reverse, setReverse] = useState(true)
   const [page, setPage] = useState(0)
   const { curves: c } = row
+  const { benchmark } = run
   const indices = run.dates.map((_, i) => i)
   if (reverse) indices.reverse()
   return (
@@ -113,9 +114,9 @@ function Daily({ run, row }: { run: Run; row: Row }) {
               </TableHead>
               {[
                 tr('累计收益'),
-                tr('等权基准'),
+                ...(benchmark ? [tr('等权基准')] : []),
                 tr('当日收益'),
-                tr('基准当日'),
+                ...(benchmark ? [tr('基准当日')] : []),
                 tr('策略回撤'),
                 tr('双边换手'),
                 ...(run.config.mode === 'signals' ? [] : ['IC', 'Rank IC']),
@@ -131,9 +132,9 @@ function Daily({ run, row }: { run: Run; row: Row }) {
               <TableRow key={i}>
                 <TableHead scope="row">{run.dates[i]}</TableHead>
                 <TableCell className={tone(c.gain[i])}>{pct(c.gain[i], true)}</TableCell>
-                <TableCell>{pct(run.benchmark.gain[i], true)}</TableCell>
+                {benchmark && <TableCell>{pct(benchmark.gain[i], true)}</TableCell>}
                 <TableCell className={tone(c.daily[i])}>{pct(c.daily[i], true)}</TableCell>
-                <TableCell>{pct(run.benchmark.daily[i], true)}</TableCell>
+                {benchmark && <TableCell>{pct(benchmark.daily[i], true)}</TableCell>}
                 <TableCell className={tone(c.draw[i])}>{pct(c.draw[i])}</TableCell>
                 <TableCell>{pct(c.turnover[i])}</TableCell>
                 {run.config.mode !== 'signals' && (

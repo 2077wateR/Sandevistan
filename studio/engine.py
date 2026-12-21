@@ -74,6 +74,8 @@ def validate(cfg, *, stream=False):
         raise ValueError("请先选择有效的数据集")
     if cfg.get("mode") not in ("top_k", "long_short", "signals"):
         raise ValueError("请选择 Top K 多头、按比例多空或条件交易")
+    if type(cfg.get("useBenchmark", True)) is not bool:
+        raise ValueError("对照基准设置无效")
     if cfg["mode"] == "long_short" or "longPct" in cfg or "shortPct" in cfg:
         selection_percentages(cfg)
     for key, low, high, label in (
@@ -115,7 +117,7 @@ def _groups(formula, assigned):
             yield dict(key), indices, vectors
 
 
-def _panels(torch, market, formula, device):
+def _panels(torch, market, formula, device, *, use_benchmark=True):
     raw = {k: torch.as_tensor(v, device=device) for k, v in market["panels"].items()}
     close = raw["close"]
     fwd = torch.as_tensor(market["nextClose"], device=device) / close - 1
@@ -132,9 +134,12 @@ def _panels(torch, market, formula, device):
     missing = set(formula.fields) - raw.keys()
     if missing:
         raise ValueError("数据缺少字段 " + "、".join(sorted(missing)))
-    # Equal weight at the trade date, including unavailable next prices with zero return.
-    daily = torch.where(mask & fwd.isfinite(), fwd, 0).double().sum(1) / mask.sum(1).clamp_min(1)
-    return raw, fwd, mask, daily[market["offset"] :]
+    baseline = None
+    if use_benchmark:
+        # Equal weight at the trade date, including unavailable next prices with zero return.
+        daily = torch.where(mask & fwd.isfinite(), fwd, 0).double().sum(1) / mask.sum(1).clamp_min(1)
+        baseline = daily[market["offset"] :]
+    return raw, fwd, mask, baseline
 
 
 def _list(series):
@@ -334,7 +339,7 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
                         raise ValueError(f"持仓数超过数据集的 {market['dataset']['count']} 个标的")
                     panels, fingerprint = cached.panels, cached.fingerprint
                 else:
-                    panels = _panels(torch, market, formula, device)
+                    panels = _panels(torch, market, formula, device, use_benchmark=cfg.get("useBenchmark", True))
                     fingerprint = parallel.fingerprint(market)
                     if key is not None and sum(v.nbytes for v in panels[0].values()) <= 192 << 20:
                         if key != window_key(cfg, formula, origin, device):
@@ -422,6 +427,8 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
 
 
 def _benchmark(baseline):
+    if baseline is None:
+        return None
     gains, draws = _curves((1 + baseline).clamp_min(0).cumprod(dim=0))
     return {"gain": _list(gains), "draw": _list(draws), "daily": _list(baseline)}
 
@@ -479,7 +486,9 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
     from sandevistan.runtime import _grid_search, _GridRankCache
 
     start = market["offset"]
-    raw, fwd, mask, baseline = panels or _panels(torch, market, formula, device)
+    raw, fwd, mask, baseline = panels or _panels(
+        torch, market, formula, device, use_benchmark=cfg.get("useBenchmark", True)
+    )
     signals = _signal_inputs(cfg, formula, raw, mask, market) if formula.signals else None
     if getattr(worker, "daily", None) is not None:
         worker.daily.bind({**raw, "fwd": fwd, "mask": mask}, market["firstRow"])

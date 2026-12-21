@@ -1907,6 +1907,9 @@ textarea:user-invalid {
 .source-row {
   align-items: flex-end;
 }
+.benchmark-option {
+  align-self: end;
+}
 .settings details {
   margin-top: -6px;
   font-size: 0.88rem;

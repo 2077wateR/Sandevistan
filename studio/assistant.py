@@ -246,8 +246,10 @@ def _performance(action, text, run, row):
     gain = row["curves"]["gain"]
     peak = max(range(low + 1), key=gain.__getitem__)
     peak_date = run["dates"][peak] if gain[peak] > 0 else run["baseDate"]
+    benchmark = run.get("benchmark")
+    reference = f"，同期等权基准 {_pct(benchmark['gain'][-1])}" if benchmark else ""
     return {
-        "text": prefix + f"累计收益 {_pct(m['total'])}，同期等权基准 {_pct(run['benchmark']['gain'][-1])}。"
+        "text": prefix + f"累计收益 {_pct(m['total'])}{reference}。"
         f"年化收益 {_pct(m['annual_return'])}，夏普比率 {_num(m['sharpe'], 2)}。\n"
         f"最大回撤 {_pct(-m['max_drawdown'] if m['max_drawdown'] else m['max_drawdown'])}，从 {peak_date} 到 {run['dates'][low]}。"
         f"日均双边换手 {_pct(m['avg_turnover'])}。可提高费率做敏感性测试，检查收益对成本的依赖。",

@@ -2,6 +2,7 @@ import { datasetLabel, description, strategyName } from './display.ts'
 import { canDeleteDataset, DatasetDelete } from './DatasetDelete.tsx'
 import { tr, locale, listSeparator } from './i18n.ts'
 import { Button } from './prism/shared/arc/free/button/button'
+import { Checkbox } from './prism/shared/arc/free/checkbox/checkbox'
 import { NumberField } from './prism/shared/arc/free/number-field/number-field'
 import { Alert } from './prism/shared/arc/free/alert/alert'
 import { Input } from './prism/shared/dashboardcn/primitives/input'
@@ -29,7 +30,6 @@ import {
   countGrid,
   datasetSelection,
   usableDataset,
-  singleInstrument,
   defaultTailPct,
   selectionIssue,
   parseValues,
@@ -37,7 +37,6 @@ import {
   rangeValues,
   rangeIssue,
 } from './model.ts'
-import { MarketImport } from './MarketImport.tsx'
 import { PeriodEditor } from './PeriodEditor.tsx'
 import { Modal, IconButton, Actions, Segmented, Empty, SelectField } from './ui.tsx'
 import { ValidatedField, validateFields } from './ValidatedField.tsx'
@@ -380,26 +379,13 @@ export function Settings({
                     if (next) choose(next)
                   }}
                 />
-                {changeDatasets && (
-                  <>
-                    <MarketImport
-                      imported={(d) => {
-                        changeDatasets([...library.filter((a) => a.id !== d.id), d])
-                        if (usableDataset(d, state.mode)) choose(d)
-                        else if (singleInstrument(d))
-                          warn(tr('已加入个股库。单标的数据可在条件交易模式下使用。'))
-                        else warn(tr('已加入个股库。回测至少需要两个标的和三个交易日。'))
-                      }}
-                    />
-                    {source && canDeleteDataset(source) && (
-                      <IconButton
-                        icon={Trash2}
-                        label={tr('移除已导入数据集')}
-                        aria-haspopup="dialog"
-                        onClick={() => setDeleting(source)}
-                      />
-                    )}
-                  </>
+                {changeDatasets && source && canDeleteDataset(source) && (
+                  <IconButton
+                    icon={Trash2}
+                    label={tr('移除已导入数据集')}
+                    aria-haspopup="dialog"
+                    onClick={() => setDeleting(source)}
+                  />
                 )}
               </div>
               {changeDatasets && deleting && (
@@ -486,10 +472,15 @@ export function Settings({
                   ]}
                   onValueChange={(value) => update({ lag: value === '1' ? 1 : 0 })}
                 />
-                <label className="field">
-                  {tr('对照基准')}
-                  <Input value={tr('可交易标的等权')} readOnly />
-                </label>
+                <div className="arc-ui studio-control benchmark-option">
+                  <Checkbox
+                    name="useBenchmark"
+                    label={tr('对照基准')}
+                    description={tr('可交易标的等权')}
+                    checked={state.useBenchmark ?? true}
+                    onCheckedChange={(value) => update({ useBenchmark: value === true })}
+                  />
+                </div>
               </div>
               {state.mode === 'signals' && (
                 <p className="subtle">

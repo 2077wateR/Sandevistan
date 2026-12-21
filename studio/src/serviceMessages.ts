@@ -329,6 +329,16 @@ export const serviceMessages = {
     '편도 수수료는 0~500 bp여야 합니다.',
     '片道手数料は 0 〜 500 bp で指定してください。',
   ],
+  对照基准设置无效: [
+    'Invalid benchmark setting.',
+    '벤치마크 설정이 올바르지 않습니다.',
+    'ベンチマークの設定が無効です。',
+  ],
+  '返回的基准与配置不匹配，请确认工作台版本一致': [
+    'The returned benchmark does not match the configuration. Check that the Studio versions match.',
+    '반환된 벤치마크가 설정과 일치하지 않습니다. Studio 버전이 같은지 확인하세요.',
+    '返されたベンチマークが設定と一致しません。Studio のバージョンが同じか確認してください。',
+  ],
   '数据缺少字段 {0}': [
     'Missing data fields: {0}',
     '누락된 데이터 필드: {0}',
@@ -1407,6 +1417,11 @@ export const serviceMessages = {
     'Cumulative return {0} vs. {1} for the equal-weight benchmark. Annualized return {2}, Sharpe ratio {3}.',
     '누적 수익률 {0}, 동일 기간 동일 가중 벤치마크 {1}. 연환산 수익률 {2}, 샤프 지수 {3}.',
     '累積収益率は {0}、同期間の等ウェイトベンチマークは {1} です。年率リターンは {2}、シャープレシオは {3} です。',
+  ],
+  '累计收益 {0}。年化收益 {1}，夏普比率 {2}。': [
+    'Cumulative return {0}. Annualized return {1}, Sharpe ratio {2}.',
+    '누적 수익률 {0}. 연환산 수익률 {1}, 샤프 지수 {2}.',
+    '累積収益率は {0} です。年率リターンは {1}、シャープレシオは {2} です。',
   ],
   '最大回撤 {0}，从 {1} 到 {2}。日均双边换手 {3}。可提高费率做敏感性测试，检查收益对成本的依赖。': [
     'Maximum drawdown {0}, from {1} to {2}. Average daily two-way turnover {3}. Raise fees in a sensitivity test to check how much costs affect returns.',

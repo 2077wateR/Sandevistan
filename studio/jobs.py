@@ -82,6 +82,7 @@ def check_result(result, cfg, combos):
     """Reject partial reports, including responses from older single-window workers."""
     windows = requested_ranges(cfg)
     parts = [result, *result.get("extraResults", [])]
+    use_benchmark = cfg.get("useBenchmark", True)
     if result["config"] != cfg or len(parts) != len(windows):
         raise ValueError("返回的时段或配置与请求不匹配，请确认工作台版本一致")
     for i, (part, window) in enumerate(zip(parts, windows)):
@@ -90,6 +91,8 @@ def check_result(result, cfg, combos):
         if len(part["rows"]) != len(combos):
             raise ValueError("返回的参数组合与请求不匹配")
         if len(parts) == 1:
+            if not use_benchmark and part.get("benchmark", {}) is not None:
+                raise ValueError("返回的基准与配置不匹配，请确认工作台版本一致")
             continue
         if any(row["id"] != j or row["params"] != combos[j] for j, row in enumerate(part["rows"])):
             raise ValueError("返回的参数组合与请求不匹配")
@@ -97,7 +100,7 @@ def check_result(result, cfg, combos):
         if not (
             len(dates) >= 2
             and window["start"] <= part["baseDate"] < dates[0] < dates[-1] <= window["end"]
-            and all(len(series) == len(dates) for series in part["benchmark"].values())
+            and parallel.valid_benchmark(part["benchmark"], len(dates), enabled=use_benchmark)
             and all(len(series) == len(dates) for row in part["rows"] for series in row["curves"].values())
         ):
             raise ValueError(f"时段 {i + 1} 的日期或逐日结果不完整")

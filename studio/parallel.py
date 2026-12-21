@@ -310,7 +310,17 @@ def fingerprint(market):
     return h.hexdigest()
 
 
-def check_part(part, ids, combos, window):
+def valid_benchmark(benchmark, days, *, enabled):
+    if not enabled:
+        return benchmark is None
+    return (
+        isinstance(benchmark, dict)
+        and set(benchmark) == {"gain", "draw", "daily"}
+        and all(len(series) == days for series in benchmark.values())
+    )
+
+
+def check_part(part, ids, combos, window, *, use_benchmark=True):
     rows = part["rows"]
     if len(rows) != len(ids) or any(
         type(row["id"]) is not int or row["id"] != i or row["params"] != combos[i]
@@ -325,8 +335,7 @@ def check_part(part, ids, combos, window):
         and window["start"] <= part["baseDate"] < dates[0]
         and dates[-1] <= window["end"]
         and all(a < b for a, b in pairwise(dates))
-        and set(part["benchmark"]) == {"gain", "draw", "daily"}
-        and all(len(series) == len(dates) for series in part["benchmark"].values())
+        and valid_benchmark(part["benchmark"], len(dates), enabled=use_benchmark)
         and all(
             set(row["curves"]) == required
             and "sharpe" in row["metrics"]
@@ -341,6 +350,7 @@ def check_part(part, ids, combos, window):
 def merge(results, cfg, combos, targets, seconds, *, guided=None):
     """Only publish when every GPU returned its exact, non-overlapping assignment."""
     windows = requested_ranges(cfg)
+    use_benchmark = cfg.get("useBenchmark", True)
     size = len(targets)
     merged = [None] * len(windows)
     stats = []
@@ -390,14 +400,14 @@ def merge(results, cfg, combos, targets, seconds, *, guided=None):
                 continue
             if not part:
                 raise ValueError("显卡未返回分配的时段")
-            check_part(part, ids, combos, windows[j])
+            check_part(part, ids, combos, windows[j], use_benchmark=use_benchmark)
             if merged[j] is None:
                 merged[j] = {k: part[k] for k in ("baseDate", "dates", "benchmark")}
                 merged[j]["rows"] = []
             elif (
                 part["baseDate"] != merged[j]["baseDate"]
                 or part["dates"] != merged[j]["dates"]
-                or any(
+                or use_benchmark and any(
                     not math.isclose(a, b, rel_tol=1e-5, abs_tol=1e-7)
                     for key, series in part["benchmark"].items()
                     for a, b in zip(series, merged[j]["benchmark"][key])

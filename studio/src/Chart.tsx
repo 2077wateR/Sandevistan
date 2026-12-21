@@ -160,7 +160,8 @@ export function Plot({
     last = n - 1
   const dates = run.dates
   const primary = row.curves[mode],
-    secondary = mode === 'ic' ? row.curves.rankIc : run.benchmark[mode]
+    secondary = mode === 'ic' ? row.curves.rankIc : run.benchmark?.[mode]
+  const showComparison = compare && secondary !== undefined
   const names: Record<Mode, string> = {
     gain: tr('策略收益'),
     draw: tr('策略回撤'),
@@ -178,13 +179,13 @@ export function Plot({
   const chartWidth = Math.max(1, end - left),
     chartHeight = Math.max(1, bottom - top)
   const { low, high, marks, step } = useMemo(
-    () => ticks(compare ? [...primary, ...secondary] : primary, height > 265 ? 6 : 5),
-    [primary, secondary, compare, height],
+    () => ticks(showComparison ? [...primary, ...secondary] : primary, height > 265 ? 6 : 5),
+    [primary, secondary, showComparison, height],
   )
   const x = (i: number) => left + (i * chartWidth) / last
   const y = (v: number) => bottom - ((v - low) * chartHeight) / (high - low)
   const paths = useMemo(
-    () => [line(primary, x, y), line(secondary, x, y)],
+    () => [line(primary, x, y), secondary ? line(secondary, x, y) : ''],
     [primary, secondary, width, height, low, high],
   )
   const division = Math.min(Math.max(1, Math.floor(chartWidth / (compact ? 84 : 102))), last)
@@ -201,7 +202,7 @@ export function Plot({
   const focus = hover === null ? null : Math.min(hover, last)
   const position = focus ?? last
   const a = primary[position],
-    b = secondary[position]
+    b = secondary?.[position] ?? null
   const showArea = mode === 'gain' || mode === 'draw'
   const colour = mode === 'draw' ? 'var(--down)' : 'var(--chart)'
   const axisDigits = Math.min(
@@ -217,15 +218,17 @@ export function Plot({
             <i className="line-icon" style={{ color: colour }} />
             {names[mode]}
           </span>
-          <button
-            type="button"
-            title={compare ? tr('隐藏对照曲线') : tr('显示对照曲线')}
-            aria-pressed={compare}
-            onClick={() => setCompare(!compare)}
-          >
-            <i className="line-icon reference" />
-            {secondaryName}
-          </button>
+          {secondary && (
+            <button
+              type="button"
+              title={compare ? tr('隐藏对照曲线') : tr('显示对照曲线')}
+              aria-pressed={compare}
+              onClick={() => setCompare(!compare)}
+            >
+              <i className="line-icon reference" />
+              {secondaryName}
+            </button>
+          )}
         </div>
         <Segmented
           label={tr('图表指标')}
@@ -246,7 +249,7 @@ export function Plot({
         aria-valuemax={n}
         aria-valuenow={position + 1}
         aria-valuetext={
-          dates[position] + ' ' + names[mode] + fmt(a) + (compare ? ' ' + secondaryName + fmt(b) : '')
+          dates[position] + ' ' + names[mode] + fmt(a) + (showComparison ? ' ' + secondaryName + fmt(b) : '')
         }
         tabIndex={0}
         onKeyDown={(e) => {
@@ -315,7 +318,7 @@ export function Plot({
           {showArea && (
             <path d={paths[0] + ` L${end} ${areaBase} L${left} ${areaBase} Z`} fill={'url(#' + id + ')'} />
           )}
-          {compare && (
+          {showComparison && (
             <path
               className="plot-line reference"
               d={paths[1]}
@@ -348,7 +351,7 @@ export function Plot({
               />
             </g>
           )}
-          {compare && b !== null && focus !== null && (
+          {showComparison && b !== null && focus !== null && (
             <circle
               cx={x(position)}
               cy={y(b)}
@@ -375,7 +378,7 @@ export function Plot({
               <span>{names[mode]}</span>
               <b style={{ color: colour }}>{fmt(a)}</b>
             </div>
-            {compare && (
+            {showComparison && (
               <div>
                 <span>{secondaryName}</span>
                 <b>{fmt(b)}</b>

@@ -15,6 +15,7 @@ export type Config = Omit<Template, 'description' | 'mode'> &
     topK: number
     feeBps: number
     rebalance: number
+    useBenchmark?: boolean
   }
 // Strategies and reports saved before configurable cutoffs used the outer fifths.
 export const defaultTailPct = 20
@@ -306,7 +307,7 @@ export type Summary = ReportBase & { best: Metrics; params: Record<string, numbe
 export type PeriodResult<R extends Brief = Row> = {
   dates: string[]
   baseDate: string
-  benchmark: Record<'gain' | 'draw' | 'daily', number[]>
+  benchmark: Record<'gain' | 'draw' | 'daily', number[]> | null
   rows: R[]
 }
 export type Run<R extends Brief = Row> = ReportBase &
@@ -544,6 +545,7 @@ export function isStale(cfg: Config, run: RunView, source?: Dataset) {
   return (
     run.source?.revision !== source?.revision ||
     settings.some((key) => cfg[key] !== config[key]) ||
+    (cfg.useBenchmark ?? true) !== (config.useBenchmark ?? true) ||
     (cfg.mode === 'long_short' &&
       ((cfg.longPct ?? defaultTailPct) !== (config.longPct ?? defaultTailPct) ||
         (cfg.shortPct ?? defaultTailPct) !== (config.shortPct ?? defaultTailPct))) ||
@@ -692,13 +694,14 @@ export function exportCsv(run: RunView, row: Row, tab: Exclude<Tab, 'trades'>, r
   const axes = run.config.axes.map((a) => a.name)
   let values: (string | number | null)[][]
   if (tab === 'days') {
+    const { benchmark } = run
     values = [
       [
         tr('日期'),
         tr('累计收益'),
-        tr('等权基准累计收益'),
+        ...(benchmark ? [tr('等权基准累计收益')] : []),
         tr('当日收益'),
-        tr('等权基准当日收益'),
+        ...(benchmark ? [tr('等权基准当日收益')] : []),
         tr('回撤'),
         tr('换手率'),
         ...(run.config.mode === 'signals' ? [] : ['IC', 'Rank IC']),
@@ -706,9 +709,9 @@ export function exportCsv(run: RunView, row: Row, tab: Exclude<Tab, 'trades'>, r
       ...run.dates.map((d, i) => [
         d,
         row.curves.gain[i],
-        run.benchmark.gain[i],
+        ...(benchmark ? [benchmark.gain[i]] : []),
         row.curves.daily[i],
-        run.benchmark.daily[i],
+        ...(benchmark ? [benchmark.daily[i]] : []),
         row.curves.draw[i],
         row.curves.turnover[i],
         ...(run.config.mode === 'signals' ? [] : [row.curves.ic[i], row.curves.rankIc[i]]),
@@ -770,9 +773,12 @@ export function readStrategy(text: string): Config {
     feeBps,
     rebalance,
     lag,
+    useBenchmark,
   } = doc.config
   const issue = selectionIssue({ longPct, shortPct })
   if (issue) throw Error(issue)
+  if (useBenchmark !== undefined && typeof useBenchmark !== 'boolean')
+    throw Error(serviceText('对照基准设置无效'))
   if (!Array.isArray(axes) || axes.some((a) => !a || !Array.isArray(a.values)))
     throw Error(tr('参数网格格式无效'))
   if (
@@ -799,6 +805,7 @@ export function readStrategy(text: string): Config {
     feeBps,
     rebalance,
     lag,
+    ...(useBenchmark !== undefined ? { useBenchmark } : {}),
   }
 }
 export async function api<T>(

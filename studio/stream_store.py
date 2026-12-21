@@ -202,13 +202,15 @@ class Store:
         _index(w, len(self.windows))
         fingerprint, source = event["fingerprint"], event["source"]
         part = {k: event[k] for k in ("baseDate", "dates", "benchmark")}
-        parallel.check_part(dict(part, rows=[]), [], self.combos, self.windows[w])
+        parallel.check_part(dict(part, rows=[]), [], self.combos, self.windows[w],
+                            use_benchmark=self.cfg.get("useBenchmark", True))
+        benchmark = part["benchmark"]
         if not (
             source["id"] == self.cfg["dataset"] and type(source["count"]) is int
             and source["count"] >= (1 if self.cfg["mode"] == "signals" else 2)
             and isinstance(fingerprint, str) and re.fullmatch("[a-f0-9]{64}", fingerprint)
             and all(type(v) in (int, float) and math.isfinite(v)
-                    for values in part["benchmark"].values() for v in values)
+                    for values in (benchmark or {}).values() for v in values)
         ):
             raise ValueError("显卡返回的行情信息无效")
         previous = self.db.execute("SELECT fingerprint,calendar FROM windows WHERE w=?", (w,)).fetchone()
@@ -216,8 +218,9 @@ class Store:
             old = json.loads(previous[1])
             if (
                 fingerprint != previous[0] or old["dates"] != part["dates"] or old["baseDate"] != part["baseDate"]
+                or (old["benchmark"] is None) != (benchmark is None)
                 or any(not np.allclose(series, old["benchmark"][key], rtol=1e-5, atol=1e-7)
-                       for key, series in part["benchmark"].items())
+                       for key, series in (benchmark or {}).items())
             ):
                 raise ValueError("各显卡或断点使用的行情不一致，请核对数据集")
         if "count" in self.info["source"] and self.info["source"]["count"] != source["count"]:
@@ -256,7 +259,8 @@ class Store:
         if w not in self.parts or not 1 <= len(rows) <= 32:
             raise ValueError("显卡返回的批次无效")
         ids = [row["id"] for row in rows]
-        parallel.check_part(dict(self.parts[w], rows=rows), ids, self.combos, self.windows[w])
+        parallel.check_part(dict(self.parts[w], rows=rows), ids, self.combos, self.windows[w],
+                            use_benchmark=self.cfg.get("useBenchmark", True))
         # At most one validated batch (32 rows) is in flight. zlib releases
         # the GIL while the single writer serializes metadata. Only that
         # writer ever touches SQLite, after all compression has succeeded.
@@ -332,9 +336,10 @@ def report(db, *, compact=True):
         and sum(len(p["dates"]) for p in calendars.values()) * meta["count"] <= 160_000
     )
     paged = not full and (meta["total"] > 256 or meta["state"] != "done")
+    empty_benchmark = {"daily": [], "gain": [], "draw": []} if meta["config"].get("useBenchmark", True) else None
     parts = []
     for w, dates in enumerate(requested_ranges(meta["config"])):
-        part = calendars.get(w, {"dates": [], "baseDate": "", "benchmark": {"daily": [], "gain": [], "draw": []}})
+        part = calendars.get(w, {"dates": [], "baseDate": "", "benchmark": empty_benchmark})
         if full:
             rows = [_detail(r, len(part["dates"])) for r in db.execute(
                 "SELECT i,params,metrics,periods,curves FROM ranking JOIN details USING(w,i) WHERE w=? ORDER BY i", (w,)
