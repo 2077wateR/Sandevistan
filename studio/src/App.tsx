@@ -231,17 +231,21 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
   const [probes, setProbes] = useState<Record<string, GPU[]>>({})
   const [hardware, local] = useState<Devices | null>(null),
     [refreshing, refresh] = useState(false)
-  const [deviceKey, setKey] = useState(() => getStorage('sdv-local-card', ''))
-  // null keeps the legacy single-device mode. An empty list is an explicit
-  // deselection. Never restore an SSH choice from browser storage.
+  // Only an uninitialized selection may default to the first available local GPU.
+  // An empty list is deliberate. Never restore SSH targets from storage.
   const [pool, setPool] = useState<string[] | null>(() => {
     const saved = getStorage<unknown>('sdv-local-pool', null)
-    return Array.isArray(saved)
-      ? [...new Set(saved.filter((k) => typeof k === 'string' && k.startsWith('local:')))]
-      : null
+    if (Array.isArray(saved))
+      return [...new Set(saved.filter((k) => typeof k === 'string' && k.startsWith('local:')))]
+    const legacy = getStorage<unknown>('sdv-local-card', null)
+    return typeof legacy === 'string' && legacy.startsWith('local:') ? [legacy] : null
   })
   useEffect(() => {
-    setStorage('sdv-local-pool', pool?.filter((k) => k.startsWith('local:')) ?? null)
+    if (pool !== null)
+      setStorage(
+        'sdv-local-pool',
+        pool.filter((k) => k.startsWith('local:')),
+      )
   }, [pool])
   const [job, setJob] = useState<Job | null>(initial.job)
   const [starting, setStarting] = useState(false)
@@ -366,7 +370,10 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     refresh(true)
     try {
       const reply = await api<Devices>('devices', force ? {} : undefined)
-      if (index === deviceRequest.current) local(reply)
+      if (index !== deviceRequest.current) return
+      local(reply)
+      const first = reply.cards.find((gpu) => gpu.available)
+      if (first) setPool((keys) => keys ?? [keyOf({ gpu: first })])
     } catch (e) {
       if (index === deviceRequest.current) local({ cards: [], error: errorText(e), cuda: null })
     } finally {
@@ -394,11 +401,8 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     ],
     [hardware, probes, info.nodes],
   )
-  const single =
-    choices.find((d) => keyOf(d) === deviceKey) ??
-    (deviceKey && !deviceKey.startsWith('local:') ? undefined : choices.find((c) => !c.node))
   const byKey = new Map(choices.map((c) => [keyOf(c), c]))
-  const selected = pool === null ? (single ? [single] : []) : pool.flatMap((key) => byKey.get(key) ?? [])
+  const selected = (pool ?? []).flatMap((key) => byKey.get(key) ?? [])
   const tasks = countGrid(cfg.axes) * dateWindows(cfg).length
   const participating = selected.slice(0, tasks)
   const hasRemote = participating.some((c) => c.node)
@@ -420,36 +424,12 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
   const waitingForCopy = syncView && (sync.loading || !!sync.replicaIssue)
   const localData = participating.some((c) => !c.node || c.gpu.usePackage)
   const staleCards = pool !== null && pool.length !== selected.length
-  const chooseSingle = (c: Choice) => {
-    setKey(keyOf(c))
-    if (!c.node) setStorage('sdv-local-card', keyOf(c))
-  }
   const picker: Picker = {
-    parallel: pool !== null,
     choices,
     selected,
     tasks,
-    changeMode(mode) {
-      if (mode === 'auto') {
-        setPool(selected.map(keyOf))
-      } else {
-        if (selected.length) chooseSingle(selected[0])
-        else setKey('')
-        setPool(null)
-      }
-    },
     replace(cards) {
       setPool(distinctCards(cards).map(keyOf))
-    },
-    choose(c) {
-      if (pool !== null) {
-        const key = keyOf(c)
-        setPool(pool.includes(key) ? pool.filter((k) => k !== key) : [...pool, key])
-        return
-      }
-      chooseSingle(c)
-      close()
-      toast(tr('已选择 {0} · {1}', c.node?.name ?? tr('本机'), cardName(c.gpu.name)))
     },
   }
   const updateProbes = (id: string, cards: GPU[]) => {
@@ -533,7 +513,6 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     )
     setProbes(Object.fromEntries(valid.map((n) => [n.id, probes[n.id] ?? []])))
     const keep = (key: string) => key.startsWith('local:') || valid.some((n) => key.startsWith(n.id + ':'))
-    if (!keep(deviceKey)) setKey('')
     setPool((keys) => keys?.filter(keep) ?? null)
     setInfo((i) => ({ ...i, nodes }))
     close()
@@ -608,7 +587,9 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
       : staleCards
         ? tr('已选显卡不可用，请重新选择')
         : !participating.length
-          ? tr('需要可用的 CUDA 显卡')
+          ? choices.length
+            ? tr('请选择可用显卡')
+            : tr('需要可用的 CUDA 显卡')
           : inputIssue || (validation ?? tr('正在校验策略'))
   useEffect(() => {
     if (!pending || pending.job === initial.job?.id) return
@@ -860,10 +841,10 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
                   ? tr('检测显卡…')
                   : staleCards
                     ? tr('重新选择显卡')
-                    : picker.parallel
-                      ? tr('{0} 张已选', selected.length)
-                      : single
-                        ? cardName(single.gpu.name)
+                    : selected.length === 1
+                      ? cardName(selected[0].gpu.name)
+                      : choices.length
+                        ? tr('{0} 张已选', selected.length)
                         : tr('无可用 GPU')}
               </span>
               <ChevronDown size={13} />
@@ -930,7 +911,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
               stale={!!report && (isStale(cfg, report, source) || cfg.name !== report.config.name)}
               restore={() => report && apply({ extraRanges: undefined, ...report.config })}
             />
-            {picker.parallel && selected.length > 0 && !staleCards && (
+            {selected.length > 0 && !staleCards && (
               <div className="gpu-work-summary">
                 <Gpu size={16} />
                 <strong>
@@ -962,7 +943,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
                 <CircleAlert size={16} />
                 {staleCards
                   ? tr('部分已选显卡不可用。')
-                  : picker.parallel
+                  : choices.length
                     ? tr('请勾选至少一张可用显卡。')
                     : hardware.error
                       ? serviceText(hardware.error)

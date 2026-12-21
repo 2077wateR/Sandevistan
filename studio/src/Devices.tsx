@@ -3,7 +3,6 @@ import { locale, tr } from './i18n.ts'
 import { lazy, Suspense, useState } from 'react'
 import {
   Activity,
-  Check,
   CircleAlert,
   Gpu,
   HardDrive,
@@ -33,7 +32,7 @@ import {
   message,
   cardName,
 } from './model.ts'
-import { GpuCheck, GpuMode, type Picker } from './GpuPicker.tsx'
+import { GpuCheck, GpuSelection, type Picker } from './GpuPicker.tsx'
 import { useGpuMetrics } from './useGpuMetrics.ts'
 import { MarketSync } from './MarketSync.tsx'
 import type { SyncControl } from './useMarketSync.ts'
@@ -167,25 +166,7 @@ function DeviceCard({
             </span>
           </>
         )}
-        {picker.parallel ? (
-          <GpuCheck item={item} picker={picker} />
-        ) : (
-          <button
-            className={'button compact end' + (selected ? ' active' : '')}
-            type="button"
-            disabled={!g.available || selected}
-            onClick={() => picker.choose(item)}
-          >
-            {selected ? (
-              <>
-                <Check size={15} />
-                {tr('已选用')}
-              </>
-            ) : (
-              tr('选择显卡')
-            )}
-          </button>
-        )}
+        <GpuCheck item={item} picker={picker} />
       </div>
     </article>
   )
@@ -260,8 +241,8 @@ export function DevicePage({
           </button>
         </div>
       </div>
-      <div className="panel gpu-mode-panel">
-        <GpuMode picker={picker} />
+      <div className="panel gpu-selection-panel">
+        <GpuSelection picker={picker} />
       </div>
       <section className="panel page-section">
         <div className="panel-head">

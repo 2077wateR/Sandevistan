@@ -34,7 +34,6 @@ export const messages = {
     'このテーマは現在のページにのみ適用されます。',
   ],
   本机: ['Local', '로컬', 'ローカル'],
-  '已选择 {0} · {1}': ['Selected {0} · {1}', '선택한 장치 {0} · {1}', '{0} · {1} を選択しました'],
   已移除回测记录: [
     'Backtest removed from history',
     '백테스트 기록을 삭제했습니다',
@@ -968,7 +967,6 @@ export const messages = {
   ],
   'CUDA 已识别': ['CUDA detected', 'CUDA 인식됨', 'CUDA 検出済み'],
   选择显卡: ['Select GPU', 'GPU 선택', 'GPU を選択'],
-  已选用: ['Selected', '선택됨', '選択中'],
   刷新本机: ['Refresh local', '로컬 새로고침', 'ローカルを更新'],
   '添加远程 GPU': ['Add remote GPU', '원격 GPU 추가', 'リモート GPU を追加'],
   本机显卡: ['Local GPUs', '로컬 GPU', 'ローカル GPU'],
@@ -1040,30 +1038,17 @@ export const messages = {
   确认检测远端显卡: ['Confirm remote GPU check', '원격 GPU 감지 확인', 'リモート GPU の検出を確認'],
 
   // GpuPicker
-  计算模式: ['Compute mode', '연산 모드', '計算モード'],
-  单卡: ['Single GPU', '단일 GPU', '単一 GPU'],
-  多卡模式可同时使用本机和远程显卡: [
-    'Use multi-GPU mode to combine local and remote GPUs.',
-    '다중 GPU 모드에서 로컬과 원격 GPU를 함께 사용할 수 있습니다.',
-    '複数 GPU モードではローカルとリモートの GPU を併用できます。',
-  ],
+  仅使用此卡: ['Use only this GPU', '이 GPU만 사용', 'この GPU のみ使用'],
   '已选 {0} 张': ['{0} selected', '{0}개 선택됨', '{0} 基を選択中'],
-  勾选一起回测的显卡: [
-    'Select GPUs to run together',
-    '함께 사용할 GPU를 선택하세요',
-    '併用する GPU を選択してください',
-  ],
   '本次只有 {0} 份任务，后选的 {1} 张待命': [
     'Only {0} task{0:s}. The last {1} selected GPU{1:s} will stay idle.',
     '작업이 {0}개뿐이라 나중에 선택한 GPU {1}개는 대기합니다.',
     'タスクは {0} 件のみのため、最後に選択した GPU {1} 基は待機します。',
   ],
   全选可用: ['Select all available', '사용 가능 전체 선택', '利用可能なすべてを選択'],
-  加入并行: ['Add GPU', '병렬 실행에 추가', '並列実行に追加'],
   待命: ['Standby', '대기', '待機'],
   已选: ['Selected', '선택됨', '選択中'],
   同一卡已选: ['Already selected', '이미 선택한 GPU', '選択済みの GPU'],
-  显存未知: ['Unknown VRAM', 'VRAM 정보 없음', 'VRAM 不明'],
   '暂无可用设备，请检测显卡。': [
     'No devices available. Check for GPUs.',
     '사용 가능한 장치가 없습니다. GPU를 감지하세요.',

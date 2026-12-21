@@ -2085,7 +2085,7 @@ kbd {
 }
 .gpu-head,
 .gpu-stats,
-.gpu-stats span,
+.gpu-stats > span,
 .strategy-actions {
   display: flex;
   align-items: center;
@@ -2120,7 +2120,7 @@ kbd {
   flex-wrap: wrap;
   gap: 16px;
 }
-.gpu-stats span {
+.gpu-stats > span {
   gap: 6px;
 }
 meter {
@@ -2217,9 +2217,6 @@ meter::-moz-meter-bar {
   .remote-node :is(.button, .studio-control.icon-btn) {
     min-width: 44px;
     min-height: 44px;
-  }
-  .remote-node .gpu-check.arc-ui.studio-control {
-    --control-height-md: 44px;
   }
 }
 @container remote-node (max-width: 660px) {

@@ -38,12 +38,12 @@
   min-inline-size: 4ch;
 }
 /* Shared selection controls on the inventory and the workbench picker. */
-.gpu-mode-panel {
+.gpu-selection-panel {
   margin-block-end: var(--gap);
   padding: 13px 20px;
 }
-.gpu-mode,
-.gpu-mode-info,
+.gpu-selection,
+.gpu-selection-info,
 .gpu-work-summary {
   display: flex;
   align-items: center;
@@ -52,43 +52,17 @@
   font-size: 0.9rem;
   color: var(--muted);
 }
-.gpu-mode-info {
+.gpu-selection-info {
   flex: 1 1 230px;
   gap: 3px 12px;
 }
-.gpu-mode-info strong,
+.gpu-selection-info strong,
 .gpu-work-summary strong {
   color: var(--accent);
   font-weight: 620;
 }
-.gpu-mode .segmented.prism-segmented-switch {
-  inline-size: min(100%, 320px);
-  flex-shrink: 0;
-}
-.gpu-mode .segmented.prism-segmented-switch label {
-  min-block-size: 32px;
-}
-.gpu-mode .segmented.prism-segmented-switch span {
-  font-size: 0.92rem;
-  padding-inline: 4px;
-}
-.gpu-mode > .button {
+.gpu-selection > .button {
   margin-inline-start: auto;
-}
-.gpu-mode-panel .gpu-mode > span {
-  flex: 1 1 220px;
-}
-.gpu-picker .gpu-mode {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px 12px;
-}
-.gpu-picker .gpu-mode-info,
-.gpu-picker .gpu-mode > span {
-  grid-column: 1 / -1;
-}
-.gpu-picker .gpu-mode > .button {
-  grid-area: 1 / 2;
 }
 .gpu-picker .modal-body > .row {
   flex-wrap: wrap;
@@ -114,6 +88,24 @@
   outline: 2px solid var(--accent);
   outline-offset: -3px;
 }
+.gpu-choice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.gpu-choice > .button {
+  flex: none;
+  margin-inline-start: auto;
+}
+@media (pointer: coarse), (max-width: 600px) {
+  .gpu-choice.arc-ui.studio-control {
+    --control-height-md: 44px;
+  }
+  .gpu-selection > .button,
+  .gpu-choice > .button {
+    min-block-size: 44px;
+  }
+}
 .gpu-options {
   display: grid;
   gap: 8px;
@@ -127,6 +119,13 @@
 .gpu-check.gpu-option[data-selected='true'] {
   background: var(--tint);
   border-color: var(--accent-line);
+}
+.gpu-choice.gpu-option {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.gpu-choice.gpu-option > div {
+  flex: 1 1 148px;
 }
 .gpu-check.gpu-option > div > div {
   flex: 1;
@@ -357,38 +356,15 @@
   padding: 0;
 }
 @media (max-width: 600px) {
-  .gpu-mode-panel {
+  .gpu-selection-panel {
     padding: 12px;
   }
-  .gpu-mode-panel .gpu-mode {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 9px;
+  .gpu-selection {
+    gap: 8px;
   }
-  .gpu-mode-panel .gpu-mode > .button,
-  .gpu-picker .gpu-mode > .button {
-    grid-area: 2 / 2;
-  }
-  .gpu-mode .segmented.prism-segmented-switch {
-    grid-column: 1/-1;
-    inline-size: 100%;
-  }
-  .gpu-mode-panel .gpu-mode .gpu-mode-info,
-  .gpu-picker .gpu-mode .gpu-mode-info {
-    grid-column: 1;
-  }
-  .gpu-mode-panel .gpu-mode > span,
-  .gpu-picker .gpu-mode > span {
-    grid-column: 1/-1;
-  }
-  .gpu-mode .segmented.prism-segmented-switch span {
-    font-size: 0.85rem;
-    padding-inline: 4px;
-    white-space: nowrap;
-  }
-  .gpu-mode .segmented.prism-segmented-switch label,
-  .gpu-mode > .button {
-    min-block-size: 40px;
+  .gpu-selection-info {
+    flex: 1;
+    min-inline-size: 0;
   }
   .gpu-work-summary {
     gap: 4px 10px;

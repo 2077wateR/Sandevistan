@@ -1,8 +1,8 @@
 import { tr, locale } from './i18n.ts'
-import { ArrowRight, Check, Gpu, Monitor, Server } from 'lucide-react'
+import { ArrowRight, Gpu } from 'lucide-react'
 import { Button } from './prism/shared/arc/free/button/button'
 import { Checkbox } from './prism/shared/arc/free/checkbox/checkbox'
-import { Modal, Segmented } from './ui.tsx'
+import { Modal } from './ui.tsx'
 import {
   cardName,
   distinctCards,
@@ -15,12 +15,9 @@ import {
 } from './model.ts'
 
 export type Picker = {
-  parallel: boolean
   choices: Choice[]
   selected: Choice[]
   tasks: number
-  changeMode: (mode: 'single' | 'auto') => void
-  choose: (card: Choice) => void
   replace: (cards: Choice[]) => void
 }
 
@@ -28,47 +25,34 @@ function label(card: Choice) {
   return (card.node?.name || tr('本机')) + ' · GPU ' + card.gpu.index
 }
 
-export function GpuMode({ picker }: { picker: Picker }) {
-  const { parallel, choices, selected, tasks, changeMode, replace } = picker
+export function GpuSelection({ picker }: { picker: Picker }) {
+  const { choices, selected, tasks, replace } = picker
   const available = distinctCards(choices)
   const all = available.length > 0 && selected.length === available.length
+  const count = selected.length
   return (
-    <div className="gpu-mode">
-      <Segmented
-        label={tr('计算模式')}
-        items={[
-          ['single', tr('单卡')],
-          ['auto', tr('智能多卡')],
-        ]}
-        value={parallel ? 'auto' : 'single'}
-        change={changeMode}
-      />
-      {parallel ? (
-        <>
-          <div className="gpu-mode-info" role="status">
-            <strong>{tr('已选 {0} 张', selected.length)}</strong>
-            <span>
-              {selected.length > tasks
-                ? tr('本次只有 {0} 份任务，后选的 {1} 张待命', tasks, selected.length - tasks)
-                : selected.length < 2
-                  ? tr('勾选一起回测的显卡')
-                  : tr('共 {0} 份任务，按实测速度动态分配', tasks)}
-            </span>
-          </div>
-          <Button
-            type="button"
-            className="arc-ui studio-control button compact"
-            size="sm"
-            variant="secondary"
-            disabled={!available.length}
-            onClick={() => replace(all ? [] : distinctCards([...selected, ...available]))}
-          >
-            {all ? tr('清空选择') : tr('全选可用')}
-          </Button>
-        </>
-      ) : (
-        <span>{tr('多卡模式可同时使用本机和远程显卡')}</span>
-      )}
+    <div className="gpu-selection">
+      <div className="gpu-selection-info" role="status">
+        <strong>{tr('已选 {0} 张', count)}</strong>
+        <span>
+          {count === 0 ? tr('请选择可用显卡') : Math.min(count, tasks) > 1 ? tr('智能多卡') : tr('单卡执行')}
+        </span>
+        {count > tasks ? (
+          <span>{tr('本次只有 {0} 份任务，后选的 {1} 张待命', tasks, count - tasks)}</span>
+        ) : count > 1 ? (
+          <span>{tr('共 {0} 份任务，按实测速度动态分配', tasks)}</span>
+        ) : null}
+      </div>
+      <Button
+        type="button"
+        className="arc-ui studio-control button compact"
+        size="sm"
+        variant="secondary"
+        disabled={!available.length}
+        onClick={() => replace(all ? [] : [...selected, ...available])}
+      >
+        {all ? tr('清空选择') : tr('全选可用')}
+      </Button>
     </div>
   )
 }
@@ -94,10 +78,10 @@ export function GpuCheck({
         ? index >= picker.tasks
           ? tr('待命')
           : tr('已选')
-        : tr('加入并行')
+        : tr('选择显卡')
   return (
     <div
-      className={'arc-ui studio-control gpu-check' + (compact ? ' gpu-option' : '')}
+      className={'arc-ui studio-control gpu-check gpu-choice' + (compact ? ' gpu-option' : '')}
       data-selected={checked}
     >
       <Checkbox
@@ -110,8 +94,25 @@ export function GpuCheck({
         }
         aria-label={compact ? name : caption + ' · ' + name}
         disabled={!item.gpu.available || duplicate}
-        onCheckedChange={() => picker.choose(item)}
+        onCheckedChange={(value) =>
+          picker.replace(
+            value === true
+              ? [...picker.selected, item]
+              : picker.selected.filter((c) => keyOf(c) !== keyOf(item)),
+          )
+        }
       />
+      <Button
+        type="button"
+        className="arc-ui studio-control button compact"
+        size="sm"
+        variant="secondary"
+        aria-label={tr('仅使用此卡') + ' · ' + name}
+        disabled={!item.gpu.available}
+        onClick={() => picker.replace([item])}
+      >
+        {tr('仅使用此卡')}
+      </Button>
     </div>
   )
 }
@@ -130,39 +131,20 @@ export function GpuPicker({
   return (
     <Modal title={tr('选择计算设备')} icon={Gpu} close={close} style="gpu-picker">
       <div className="modal-body">
-        <GpuMode picker={picker} />
-        <div
-          className={picker.parallel ? 'gpu-options' : 'operator-list'}
-          role="group"
-          aria-label={tr('可用显卡')}
-        >
-          {picker.choices.map((c) =>
-            picker.parallel ? (
-              <GpuCheck key={keyOf(c)} item={c} picker={picker} compact />
-            ) : (
-              <button key={keyOf(c)} type="button" onClick={() => picker.choose(c)}>
-                {c.node ? <Server /> : <Monitor />}
-                <div>
-                  <b>{c.gpu.name}</b>
-                  <span>
-                    {label(c)} · {c.gpu.total ? (c.gpu.total / 1024).toFixed(2) + ' GiB' : tr('显存未知')}
-                  </span>
-                </div>
-                {picker.selected.some((s) => keyOf(s) === keyOf(c)) && <Check size={18} className="accent" />}
-              </button>
-            ),
-          )}
+        <GpuSelection picker={picker} />
+        <div className="gpu-options" role="group" aria-label={tr('可用显卡')}>
+          {picker.choices.map((c) => (
+            <GpuCheck key={keyOf(c)} item={c} picker={picker} compact />
+          ))}
           {!picker.choices.length && <p>{error || tr('暂无可用设备，请检测显卡。')}</p>}
         </div>
         <div className="row">
           <button type="button" className="plain accent" onClick={manage}>
             {tr('管理本机或远程显卡')} <ArrowRight size={16} />
           </button>
-          {picker.parallel && (
-            <Button type="button" className="arc-ui studio-control button primary end" onClick={close}>
-              {tr('完成')}
-            </Button>
-          )}
+          <Button type="button" className="arc-ui studio-control button primary end" onClick={close}>
+            {tr('完成')}
+          </Button>
         </div>
       </div>
     </Modal>

@@ -148,23 +148,23 @@
 <a id="compute"></a>
 ### 计算资源 · 选择显卡
 
-先检查 CUDA 可用状态、显存占用和负载，再选择显卡。本例使用一张本机 **RTX 4060 Laptop GPU**。选择**智能多卡**可组合使用本机显卡与可信远程节点。各卡边计算边测速，首批结果计入报告。
+先检查 CUDA 可用状态、显存占用和负载，再勾选显卡。本例只选中本机的 **RTX 4060 Laptop GPU**，按单卡执行。勾选两张及以上自动启用**智能多卡**，首批结果计入报告，后续任务按实测速度分配。
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-compute-mobile-dark.png">
   <source media="(max-width: 600px)" srcset="./assets/studio/zh-compute-mobile-light.png">
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-compute-dark.png">
-  <img src="./assets/studio/zh-compute-light.png" alt="单卡模式下选中本机 RTX 4060 Laptop GPU，未添加远程节点" width="100%" loading="lazy">
+  <img src="./assets/studio/zh-compute-light.png" alt="计算资源页勾选了本机 RTX 4060 Laptop GPU，未添加远程节点" width="100%" loading="lazy">
 </picture>
 
 <details>
 <summary>选择计算设备与添加远程 GPU</summary>
 
-点击顶栏的显卡按钮即可选择计算设备。**智能多卡**按实测速度分配任务，收尾时可提前停止给慢卡派发新任务。图中仅勾选了一张本机显卡。
+点击顶栏的显卡按钮，可以一起勾选本机和可信远程节点的显卡。点击**仅使用此卡**会选中该卡并取消其余勾选。未选显卡时无法运行回测。任务数少于已选显卡数时，后选的显卡待命。
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-gpu-picker-dark.png">
-  <img src="./assets/studio/zh-gpu-picker-light.png" alt="选择计算设备窗口，智能多卡模式下只勾选了本机 GPU 0" width="540" loading="lazy"></picture></p>
+  <img src="./assets/studio/zh-gpu-picker-light.png" alt="选择计算设备窗口，已勾选本机 GPU 0，右侧提供仅使用此卡按钮" width="540" loading="lazy"></picture></p>
 
 点击**添加远程 GPU**填写连接信息。确认传输前请阅读[多卡并行指南](./studio/README.md#本机和远程显卡一起回测)。用自建数据集、CSV、Parquet 或 Twelve Data 行情回测时，可选择本机显卡，也可先将[选定的行情同步](./studio/README.md#提前同步日线行情)到各台可信的自动准备节点。
 

@@ -148,23 +148,23 @@ Select two to four runs to compare them side by side. Each row shows the paramet
 <a id="compute"></a>
 ### Compute · Select GPUs
 
-Check CUDA availability, memory usage and load before choosing a GPU. This run used one **RTX 4060 Laptop GPU**. Choose **Adaptive** to combine local GPUs and trusted remote nodes. Studio measures speed as each GPU works, and the first batch counts toward the results.
+Check CUDA availability, memory usage and load, then select your GPUs. This example uses one **RTX 4060 Laptop GPU**. Selecting two or more GPUs turns on **Adaptive** scheduling. The first batch counts toward the results, and Studio assigns later batches by measured speed.
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-compute-mobile-dark.png">
   <source media="(max-width: 600px)" srcset="./assets/studio/en-compute-mobile-light.png">
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-compute-dark.png">
-  <img src="./assets/studio/en-compute-light.png" alt="Single-GPU mode with a local RTX 4060 Laptop GPU selected and no remote nodes" width="100%" loading="lazy">
+  <img src="./assets/studio/en-compute-light.png" alt="A local RTX 4060 Laptop GPU selected in Compute with no remote nodes" width="100%" loading="lazy">
 </picture>
 
 <details>
 <summary>Select compute devices and configure a remote GPU</summary>
 
-The GPU button in the top bar opens the device picker. **Adaptive** distributes batches by measured speed and can stop assigning new work to slower GPUs near the end. Here only one local card is selected.
+Use the GPU picker in the top bar to combine local GPUs with GPUs on trusted remote nodes. **Use only this GPU** selects that card and clears the others. With no GPU selected, the Run button is disabled. When there are fewer tasks than GPUs, the last GPUs selected stay on standby.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-gpu-picker-dark.png">
-  <img src="./assets/studio/en-gpu-picker-light.png" alt="Compute device picker in Adaptive mode with only GPU 0 selected" width="540" loading="lazy"></picture></p>
+  <img src="./assets/studio/en-gpu-picker-light.png" alt="Device picker with GPU 0 checked and a Use only this GPU button" width="540" loading="lazy"></picture></p>
 
 **Add remote GPU** opens the connection form. Review the [multi-GPU setup guide](./studio/README.md#本机和远程显卡一起回测) before approving a transfer. For custom datasets, CSV, Parquet and Twelve Data backtests, use local GPUs or [sync the selected dataset](./studio/README.md#提前同步日线行情) to each trusted auto-setup node first.
 
