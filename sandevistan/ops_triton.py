@@ -8,7 +8,7 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
-from .epilogue import EPILOGUE_ARGS, IDENTITY_EPILOGUE, _finish
+from .epilogue import EPILOGUE_ARGS, IDENTITY_EPILOGUE, _finish_as
 
 
 _ROLLING_LOCK = Lock()
@@ -69,7 +69,7 @@ def _rolling_pass(
         anchor = tl.zeros((BLOCK_N,), tl.float64)
         has_anchor = tl.zeros((BLOCK_N,), tl.int1)
         square = tl.zeros((BLOCK_N,), tl.float64)
-        previous = tl.zeros((BLOCK_N,), tl.float32)
+        previous = tl.zeros((BLOCK_N,), in_ptr.dtype.element_ty)
         last_change = tl.zeros((BLOCK_N,), tl.int64)
         if COMPENSATED:
             square_err = tl.zeros((BLOCK_N,), tl.float64)
@@ -155,7 +155,12 @@ def _rolling_pass(
             else:
                 variance = tl.fma(-total, total * inv_w, square) * inv_dof
                 uncertain |= ready & ~constant & (variance <= largest * roundoff_limit)
-            value = tl.where(constant, 0.0, _float32_sqrt(tl.maximum(variance, 0.0)))
+            variance = tl.maximum(variance, 0.0)
+            if out_ptr.dtype.element_ty == tl.float64:
+                std = libdevice.sqrt_rn(variance)
+            else:
+                std = _float32_sqrt(variance)
+            value = tl.where(constant, 0.0, std)
         else:
             if COMPENSATED:
                 value = (total + total_err) * inv_w
@@ -168,7 +173,8 @@ def _rolling_pass(
             value = tl.where((pos_inf_count > 0) & (neg_inf_count > 0), float("nan"), value)
         out = tl.where(ready, value, float("nan"))
         store_offset = offset + lag * N
-        tl.store(out_ptr + store_offset, _finish(out, epilogue[0], epilogue[1], epilogue[2]), mask=mask)
+        result = _finish_as(out, epilogue[0], epilogue[1], epilogue[2], out_ptr.dtype.element_ty)
+        tl.store(out_ptr + store_offset, result, mask=mask)
         if BOTH:
             if COMPENSATED:
                 mean = (raw_total + raw_err) * inv_w
@@ -182,7 +188,8 @@ def _rolling_pass(
                 uncertain |= ready & (scale > 0) & (mean * mean <= scale * roundoff_limit * roundoff_limit)
                 complete = ready
             mean = tl.where(complete, mean, float("nan"))
-            tl.store(mean_ptr + store_offset, _finish(mean, mean_epilogue[0], mean_epilogue[1], mean_epilogue[2]), mask=mask)
+            result = _finish_as(mean, mean_epilogue[0], mean_epilogue[1], mean_epilogue[2], mean_ptr.dtype.element_ty)
+            tl.store(mean_ptr + store_offset, result, mask=mask)
 
     if not COMPENSATED:
         return tl.sum((uncertain & mask).to(tl.int32), 0) > 0
@@ -237,7 +244,7 @@ def _reduce_cached_row(src, dst, N, scale, bias, flags, ZSCORE: tl.constexpr):
         row_valid = (count >= 2) & (std > 0.0) & (std < float("inf"))
         inv_std = 1.0 / tl.where(row_valid, std, 1.0)
         centered = tl.where(row_valid, centered * inv_std, float("nan"))
-    tl.store(dst + cols, _finish(centered, scale, bias, flags), mask=mask)
+    tl.store(dst + cols, _finish_as(centered, scale, bias, flags, dst.dtype.element_ty), mask=mask)
 
 
 @triton.jit(
@@ -246,14 +253,14 @@ def _reduce_cached_row(src, dst, N, scale, bias, flags, ZSCORE: tl.constexpr):
 )
 def _cross_section_kernel(
     in_ptr, out_ptr, N: tl.int64, epilogue_scale: tl.float64, epilogue_bias: tl.float64, epilogue_flags: tl.int32,
-    BLOCK_N: tl.constexpr, BATCHED: tl.constexpr, ZSCORE: tl.constexpr,
+    BLOCK_N: tl.constexpr, BATCHED: tl.constexpr, ZSCORE: tl.constexpr, DTYPE: tl.constexpr,
 ):
     row = tl.program_id(0).to(tl.int64)
     if BATCHED:
         batch = tl.program_id(1)
         stride = tl.num_programs(1)
-        src = tl.load(in_ptr + batch).to(tl.pointer_type(tl.float32))
-        dst = tl.load(in_ptr + stride + batch).to(tl.pointer_type(tl.float32))
+        src = tl.load(in_ptr + batch).to(tl.pointer_type(DTYPE))
+        dst = tl.load(in_ptr + stride + batch).to(tl.pointer_type(DTYPE))
         epilogue_scale = tl.load(in_ptr + 2 * stride + batch).to(tl.float64, bitcast=True)
         epilogue_bias = tl.load(in_ptr + 3 * stride + batch).to(tl.float64, bitcast=True)
         epilogue_flags = tl.load(in_ptr + 4 * stride + batch).to(tl.int32)
@@ -295,7 +302,8 @@ def _cross_section_kernel(
             centered = x.to(tl.float64) - mean
             if ZSCORE:
                 centered = tl.where(row_valid, centered * inv_std, float("nan"))
-            tl.store(dst + cols, _finish(centered, epilogue_scale, epilogue_bias, epilogue_flags), mask=mask)
+            result = _finish_as(centered, epilogue_scale, epilogue_bias, epilogue_flags, dst.dtype.element_ty)
+            tl.store(dst + cols, result, mask=mask)
 
 
 def _rolling(
@@ -372,6 +380,7 @@ def cross_sectional(inputs: tuple[torch.Tensor, ...], *, zscore: bool, epilogues
             _cross_section_kernel[grid](
                 src, dst, n, *epilogue,
                 BLOCK_N=1024, BATCHED=batched, ZSCORE=zscore,
+                DTYPE=tl.float64 if inputs[0].dtype == torch.float64 else tl.float32,
                 num_warps=8, enable_fp_fusion=False,
             )
         if batched:

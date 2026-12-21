@@ -496,7 +496,7 @@ def _generate_source(graph: LoweredFusedStage, *, online_ic: bool = False, scala
     else:
         base = "batch_offset + " if graph.is_batched else ""
         for pointer, out_id in zip(outputs, graph.out_ids):
-            body.append(f"{indent}tl.store({pointer} + {base}offset, v{out_id}.to(tl.float32), mask=mask)")
+            body.append(f"{indent}tl.store({pointer} + {base}offset, v{out_id}, mask=mask)")
     return "\n".join([*source, *body, ""])
 
 

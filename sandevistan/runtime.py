@@ -56,7 +56,7 @@ def _validate_inputs(plan: Plan):
 
 
 def _execute_stage(stage: Stage, env, shape, device, config: CompileConfig, *, batch=1, params=None,
-                   scalar_args=None, clock_args=None, batch_maps=None):
+                   scalar_args=None, clock_args=None, batch_maps=None, storage_dtype=torch.float32):
     if isinstance(stage, BatchedStandaloneStage):
         inputs = tuple(env[gid] for gid in stage.input_gids)
         if stage.is_batched:
@@ -71,13 +71,13 @@ def _execute_stage(stage: Stage, env, shape, device, config: CompileConfig, *, b
             if isinstance(value, ParamSlot):
                 tensor = params[value].float().view(batch, 1, 1).expand(batch, *shape)
             elif isinstance(value, float):
-                tensor = torch.full((), value, dtype=torch.float32, device=device).expand(shape)
+                tensor = torch.full((), value, dtype=storage_dtype, device=device).expand(shape)
             else:
                 tensor = env[value]
             operands.append(tensor)
         output_shape = (batch, *shape) if stage.is_batched else shape
         return rolling_triton.execute(stage.operations, operands, output_shape, stage.window,
-                                      stage.ddof, block_n=config.block_n, epilogues=stage.epilogues)
+                                      stage.ddof, block_n=config.block_n, epilogues=stage.epilogues, dtype=storage_dtype)
 
     if isinstance(stage, (StandaloneStage, RollingMeanStdStage)):
         if stage.scalar_input is None:
@@ -85,7 +85,7 @@ def _execute_stage(stage: Stage, env, shape, device, config: CompileConfig, *, b
         elif isinstance(stage.scalar_input, ParamSlot):
             x = params[stage.scalar_input].float().view(batch, 1, 1).expand(batch, *shape).contiguous()
         else:
-            x = torch.full((), stage.scalar_input, dtype=torch.float32, device=device).expand(shape)
+            x = torch.full((), stage.scalar_input, dtype=storage_dtype, device=device).expand(shape)
         if isinstance(stage, RollingMeanStdStage):
             return ops_triton.rolling_mean_std(x.contiguous(), **stage.attrs, block_n=config.block_n,
                                               epilogues=stage.epilogues)
@@ -117,7 +117,7 @@ def _execute_stage(stage: Stage, env, shape, device, config: CompileConfig, *, b
 
     t, n = shape
     output_shape = (batch, *shape) if stage.lowered.is_batched else shape
-    outputs = tuple(torch.empty(output_shape, dtype=torch.float32, device=device) for _ in stage.output_gids)
+    outputs = tuple(torch.empty(output_shape, dtype=storage_dtype, device=device) for _ in stage.output_gids)
     inputs = tuple(env[gid] for gid in stage.input_gids)
     entry = _get_kernel(stage.lowered, scalar_buffer=scalar_args is not None,
                         batch_maps=tuple(batch_maps) if batch_maps else ())
@@ -197,10 +197,20 @@ def _validate_plan_inputs(plan: Plan, *, validated=None):
     return shape, device, batch
 
 
-def _prepare_inputs(plan: Plan, validated=None):
+@torch.no_grad()
+def _compute_fp64(expr: Expr) -> torch.Tensor:
+    """Execute a fixed Studio factor with double input, arithmetic and stage stores."""
+    config = CompileConfig(compute_dtype="float64")
+    plan = _partition(expr, config)
+    prepared = _prepare_inputs(plan, storage_dtype=torch.float64)
+    launch = partial(_execute_stage, storage_dtype=torch.float64)
+    return _execute_plan(plan, config, launch, prepared=prepared)
+
+
+def _prepare_inputs(plan: Plan, validated=None, *, storage_dtype=torch.float32):
     shape, device, batch = _validate_plan_inputs(plan) if validated is None else validated
     inputs = {
-        gid: tensor.to(dtype=torch.float32, memory_format=torch.contiguous_format).contiguous()
+        gid: tensor.to(dtype=storage_dtype, memory_format=torch.contiguous_format).contiguous()
         for gid, tensor in plan.inputs.items()
     }
     return shape, device, inputs, batch
@@ -223,7 +233,7 @@ def _execute_plan(plan: Plan, config: CompileConfig, execute_stage, *, prepared=
                 if remaining[gid] == 0 and gid not in root_gids:
                     del env[gid]
     for gid, scalar in plan.root_literals.items():
-        env[gid] = torch.full(shape, scalar, dtype=torch.float32, device=device)
+        env[gid] = torch.full(shape, scalar, dtype=next(iter(inputs.values())).dtype, device=device)
     values = tuple(env[gid] for gid in plan.root_gids)
     if plan.output_type is Expr:
         return values[0]

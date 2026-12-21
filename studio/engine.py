@@ -450,6 +450,7 @@ def _evaluate_lots(cfg, formula, market, raw, fwd, mask, baseline, groups, repor
     import sandevistan as sdv
     from sandevistan.backtest import _portfolio_result
     from sandevistan.eval import GridSearchResult, _daily_pearson, _daily_spearman, _prepare_return_order, _summarize
+    from sandevistan.runtime import _compute_fp64
 
     start = market["offset"]
     prices = market["executionClose"]
@@ -474,7 +475,7 @@ def _evaluate_lots(cfg, formula, market, raw, fwd, mask, baseline, groups, repor
                 expr = sdv.delay(expr, cfg["lag"])
             if sdv.infer_lookback(expr, {}) > start:
                 raise ValueError("预热数据不足，请缩短窗口")
-            factor = sdv.compute(expr).unsqueeze(0)
+            factor = _compute_fp64(expr).unsqueeze(0)
             eligible = factor[0, start:].isfinite() & mask
             scores = factor[0, start:].masked_fill(~eligible, -torch.inf)
             order = scores.argsort(dim=1, descending=True, stable=True)[:, :TOP_K]

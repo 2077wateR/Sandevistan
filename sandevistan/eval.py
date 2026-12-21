@@ -369,7 +369,7 @@ def _average_ranks(x: torch.Tensor) -> torch.Tensor:
     edge = torch.ones_like(values[..., :1], dtype=torch.bool)
     starts = torch.where(torch.cat((edge, breaks), dim=-1), cols, 0).cummax(dim=-1).values
     ends = torch.where(torch.cat((breaks, edge), dim=-1), cols, n).flip((-1,)).cummin(dim=-1).values.flip((-1,))
-    rank = ((starts + ends).float() * 0.5 + 1).masked_fill_(~values.isfinite(), torch.nan)
+    rank = ((starts + ends).to(x.dtype) * 0.5 + 1).masked_fill_(~values.isfinite(), torch.nan)
     return result.scatter_(dim=-1, index=indices, src=rank)
 
 
@@ -516,7 +516,8 @@ def _compact_spearman(device):
 
 def _daily_spearman(factors: torch.Tensor, returns: torch.Tensor, out: torch.Tensor, *, return_order=None) -> None:
     batch, t, n = factors.shape
-    if _HAS_GLUON_RANK and _PAIR_RANK_TILE_LIMIT < n <= _RANK_TILE_LIMIT:
+    fast_rank = _HAS_GLUON_RANK and factors.dtype == returns.dtype == torch.float32
+    if fast_rank and _PAIR_RANK_TILE_LIMIT < n <= _RANK_TILE_LIMIT:
         if _use_rank_radix(factors.device, n, batch * t, spearman=True):
             _launch_rank_radix(
                 _wide_spearman_radix_kernel, factors, batch * t, triton.next_power_of_2(n),
@@ -531,7 +532,7 @@ def _daily_spearman(factors: torch.Tensor, returns: torch.Tensor, out: torch.Ten
             )
         return
 
-    if not _HAS_GLUON_RANK and _PAIR_RANK_TILE_LIMIT < n <= _RANK_TILE_LIMIT:
+    if not fast_rank and _PAIR_RANK_TILE_LIMIT < n <= _RANK_TILE_LIMIT:
         # A single time series may also exceed the temporary storage budget.
         rows = max(1, _FALLBACK_RANK_ELEMENTS // n)
         for index in range(batch):

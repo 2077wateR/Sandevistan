@@ -7,10 +7,11 @@ from threading import Lock
 import torch
 import triton
 import triton.language as tl
+from triton.language.extra.cuda import libdevice
 from triton.experimental import gluon
 from triton.experimental.gluon import language as gl
 
-from .epilogue import EPILOGUE_ARGS, IDENTITY_EPILOGUE, _finish
+from .epilogue import EPILOGUE_ARGS, IDENTITY_EPILOGUE, _finish, _finish_as
 
 
 # Gluon renamed its CTA barrier in Triton 3.7. Both defaults synchronize one CTA.
@@ -452,15 +453,21 @@ def _cs_rank_scatter_kernel(
     offset = row * N
     original = tl.load(indices + offset + cols, mask, other=0)
     count = tl.load(counts + row)
+    dtype: tl.constexpr = out.dtype.element_ty
     if AVERAGE:
-        rank = tl.load(ordinals + offset + cols, mask, other=float("nan"))
+        rank = tl.load(ordinals + offset + cols, mask, other=float("nan")).to(dtype)
     else:
-        rank = tl.where(cols < count, (cols + 1).to(tl.float32), float("nan"))
-    percentile = tl.div_rn(rank, tl.maximum(count, 1).to(tl.float32))
+        rank = tl.where(cols < count, (cols + 1).to(dtype), float("nan"))
+    divisor = tl.maximum(count, 1).to(dtype)
+    if dtype == tl.float64:
+        percentile = libdevice.div_rn(rank, divisor)
+    else:
+        percentile = tl.div_rn(rank, divisor)
     # Match the quiet NaN used by the Gluon store even on pre-3.6 backends.
     if CANONICAL:
         percentile = tl.where(cols < count, percentile, float("nan"))
-    tl.store(out + offset + original, _finish(percentile, epilogue_scale, epilogue_bias, epilogue_flags), mask)
+    result = _finish_as(percentile, epilogue_scale, epilogue_bias, epilogue_flags, dtype)
+    tl.store(out + offset + original, result, mask)
 
 
 @triton.jit

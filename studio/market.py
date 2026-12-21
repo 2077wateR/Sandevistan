@@ -127,7 +127,7 @@ def datasets(*, include_drafts=False):
     return result
 
 
-def demo(device):
+def demo(device, *, double=False):
     """Generate the demo price series directly on the selected CUDA device."""
     import torch
 
@@ -135,9 +135,10 @@ def demo(device):
         raise ValueError("模拟行情需要 CUDA 显卡")
     rng = torch.Generator(device=device).manual_seed(DEMO_SEED)
     shape = (len(DEMO_DATES), DEMO_COUNT)
+    dtype = torch.float64 if double else torch.float32
 
     def normal(size=shape):
-        return torch.randn(size, device=device, generator=rng, dtype=torch.float32)
+        return torch.randn(size, device=device, generator=rng, dtype=dtype)
 
     market = normal((shape[0], 1)) * 0.007 + 0.0003
     noise = normal() * 0.018
@@ -145,8 +146,8 @@ def demo(device):
     movement[1:] -= 0.055 * noise[:-1]
     close = 20 * movement.cumsum(0).exp()
     opening = close * (-movement * 0.62).exp()
-    high = torch.maximum(opening, close) * (1 + torch.rand(shape, device=device, generator=rng) * 0.015)
-    low = torch.minimum(opening, close) * (1 - torch.rand(shape, device=device, generator=rng) * 0.015)
+    high = torch.maximum(opening, close) * (1 + torch.rand(shape, device=device, generator=rng, dtype=dtype) * 0.015)
+    low = torch.minimum(opening, close) * (1 - torch.rand(shape, device=device, generator=rng, dtype=dtype) * 0.015)
     volume = (14 + normal() * 0.51).exp()
     vwap = (opening + close + low + high) / 4
     return {
@@ -436,13 +437,13 @@ def load_market(cfg, formula, device):
             if (DAILY / f"{k}.npy").is_file()
         }
     elif key == "demo":
-        dates, source = DEMO_DATES, demo(device)
+        dates, source = DEMO_DATES, demo(device, double=integer_lots)
         meta = demo_meta()
     else:
         base = csv_path(key)
         with file_lock, np.load(base.with_suffix(".npz"), allow_pickle=False) as data:
             meta = saved_dataset(base, signals=formula.signals)
-            if want_codes:
+            if formula.signals:
                 from .stocks import _index
 
                 archive = base.with_suffix(".bars")
@@ -454,7 +455,23 @@ def load_market(cfg, formula, device):
             needed.add("volume")
             if "vwap" in needed:
                 needed.add("amount")
-            source = {k: data[k] for k in BASE if k in needed and k in data.files}
+            fields = [k for k in BASE if k in needed and k in data.files]
+            if integer_lots:
+                from .stocks import _read
+
+                # Restore original precision for existing imports using their archived bars.
+                cols = [(k, BASE.index(k)) for k in fields]
+                source = {k: np.full((len(dates), meta["count"]), np.nan, dtype=np.float64) for k in fields}
+                codes = []
+                for column, item in enumerate(_read(key)):
+                    days = np.searchsorted(dates, item.dates)
+                    if column >= meta["count"] or (days >= len(dates)).any() or not np.array_equal(dates[days], item.dates):
+                        raise ValueError("行情档案与日期或标的清单不匹配")
+                    codes.append(item.info["code"])
+                    for field, index in cols:
+                        source[field][days, column] = item.values[:, index]
+            else:
+                source = {k: data[k] for k in fields}
             if integer_lots and "execution_close" in data.files:
                 source["execution_close"] = data["execution_close"]
             if "tradable_mask" in data.files:
@@ -491,7 +508,8 @@ def load_market(cfg, formula, device):
     def extract(value, mask=False):
         if key == "demo":
             return value
-        return np.array(value, dtype=bool if mask else "f", order="C", copy=True)
+        dtype = bool if mask else np.float64 if integer_lots else np.float32
+        return np.array(value, dtype=dtype, order="C", copy=True)
 
     for left, start, last in plan_ranges(cfg, formula, dates):
         execution = {}
