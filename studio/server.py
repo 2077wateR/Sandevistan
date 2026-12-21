@@ -20,6 +20,7 @@ from .market_check import MarketNotReady
 from .market_tasks import MarketTasks
 from .plugins.rdagent import research, runtime
 from .plugins.rdagent import service as mining
+from .precompile import Precompiler
 from .records import file_lock
 from .templates import ALL_TEMPLATES, TEMPLATES, default_config
 
@@ -109,7 +110,7 @@ def _lock_dataset(key, check):
         yield
 
 
-def post(path, obj):
+def post(path, obj, *, precompiler=None):
     if path == "/api/validate":
         f = validate(obj, stream=obj.get("stream") is True)
         check = {"count": len(f.combos), "warmup": f.warmup, "fields": f.fields}
@@ -142,7 +143,10 @@ def post(path, obj):
             raise ValueError("请确认要检测的远程节点")
         if devices.auto_prepare(node):
             devices.check_platform(node, obj)
-        return GPU_METRICS.register(node, devices.probe(node))
+        cards = GPU_METRICS.register(node, devices.probe(node))
+        if precompiler is not None:
+            precompiler.request(cards)
+        return cards
     if path == "/api/jobs":
         with MARKET_TASKS.checking(obj):
             return SCHEDULER.submit(obj)
@@ -311,7 +315,7 @@ class Handler(BaseHTTPRequestHandler):
                 obj = json.loads(content)
                 if not isinstance(obj, dict):
                     raise ValueError("请求格式无效")
-                return self.respond(post(path, obj))
+                return self.respond(post(path, obj, precompiler=getattr(self.server, "precompiler", None)))
             if path == "/api/bootstrap":
                 return self.respond(bootstrap())
             if path == "/api/stocks":
@@ -394,6 +398,14 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class StudioServer(ThreadingHTTPServer):
+    def __init__(self, *args, **kwargs):
+        self.precompiler = Precompiler()
+        super().__init__(*args, **kwargs)
+
+    def server_close(self):
+        super().server_close()
+        self.precompiler.close()
+
     def service_actions(self):
         # Called on every serve_forever tick, including when all tabs close.
         GPU_METRICS.reap()

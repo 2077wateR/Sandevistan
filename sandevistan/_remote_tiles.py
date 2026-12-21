@@ -1,6 +1,7 @@
 """Lower Studio FP64 date blocks into a native CUDA worker launch sequence."""
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import torch
@@ -13,12 +14,13 @@ from ._grid_tiles import DAY_BLOCK, FactorTiles, day_blocks, history_rows
 from ._order_cache import load_orders, save_orders
 from ._remote_kernels import _paired_returns, _rank, _return_order, _targets
 from ._remote_plan import _batch, _fused, _rank_width, _Rows, _standalone
-from ._remote_program import Program, ReturnOrder
+from ._remote_program import Program, ResidentPrograms, ReturnOrder
 from ._shared_rank import shared_rank
-from .backtest import _TRITON_MASK_MAX_WIDTH, _rank_parameters
+from .backtest import _TRITON_MASK_MAX_WIDTH, PortfolioConfig, _rank_parameters
 from .codegen import _tile_states
 from .epilogue import IDENTITY_EPILOGUE
-from .partition import FusedStage, RollingMeanStdStage
+from .ir import OpCategory
+from .partition import CompileConfig, FusedStage, RollingMeanStdStage, StandaloneStage
 from .runtime import _parameter_vectors
 
 
@@ -302,6 +304,37 @@ class _Scores:
                 _copy_batch(p, src, _at(self.results[name], first), length, length, self.days)
             self._settle(first, rows)
         p.replay_count = len(p._launches) - before
+
+
+def precompile_tiles(sm, widths):
+    """Populate the controller cache without connecting, binding panels or launching CUDA."""
+    # Use the same lowering and compiler flags as build_tiled_program. Only
+    # shapes and dtypes are needed. Window and lag are runtime operands.
+    worker = ResidentPrograms(SimpleNamespace(sm=sm), {})
+    program = Program(worker)
+    config = CompileConfig()
+    stages = (
+        StandaloneStage("cs_rank", OpCategory.CROSS_SECTIONAL, (0,), 1, {}),
+        StandaloneStage("shift", OpCategory.STANDALONE_TS, (0,), 1, {"periods": 1}),
+        StandaloneStage("rolling_mean", OpCategory.STANDALONE_TS, (0,), 1, {"window": 2}),
+    )
+    for n in widths:
+        if not 4096 < n <= 8192:
+            raise ValueError("Invalid precompile width")
+        shape = DAY_BLOCK, n
+        data = SimpleNamespace(
+            fwd_ret=torch.empty((), dtype=torch.float64, device="cpu").expand(shape),
+            tradable_mask=torch.empty((), dtype=torch.bool, device="cpu").expand(shape),
+        )
+        src = program.panel(data.fwd_ret)
+        factor = program.array(DAY_BLOCK * n, np.float64)
+        _copy_batch(program, src, factor, DAY_BLOCK * n, 0, DAY_BLOCK * n)
+        for stage in stages:
+            _standalone(program, stage, [src], [factor], shape, config)
+        for mode in ("long_short", "top_k"):
+            scores = _Scores(program, data, 0, PortfolioConfig(mode=mode), optimize=True, slots=0)
+            scores.block(factor, 0, DAY_BLOCK)
+    return len(worker.pending)
 
 
 def _signals(program, factors, data, start, bindings):
