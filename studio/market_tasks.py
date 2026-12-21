@@ -55,20 +55,31 @@ class MarketTasks:
     def checking(self, payload, *, research=False):
         """Reserve only the chosen replicas, without holding the lock during SSH."""
         config = payload if research else payload.get("config")
-        targets = payload.get("devices")
+        targets = payload.get("devices", [] if research else [payload])
         dataset = config.get("dataset") if isinstance(config, dict) else None
-        if (not isinstance(dataset, str) or not isinstance(targets, list)
-                or len(targets) + int(research) < 2):
+        if not isinstance(dataset, str) or not isinstance(targets, list):
             yield
             return
-        slots = {(dataset, target["node"]) for target in targets
-                 if isinstance(target, dict) and isinstance(target.get("node"), str)}
+        remote = [target for target in targets
+                  if isinstance(target, dict) and isinstance(target.get("node"), str)]
+        if not remote:
+            yield
+            return
+        slots = {(dataset, target["node"]) for target in remote}
+        managed = [t for t in remote if not research and "confirmPackage" in t]
         with self.lock:
             busy = slots & self.checks
             if self.job and self.job["running"]:
                 busy.update(slots.intersection((self.job["dataset"], key) for key in self.job["items"]))
             if busy:
                 raise market_check.MarketNotReady({key: "busy" for _, key in busy})
+            # A failed repair can leave a matching older receipt on disk.
+            items = self.job["items"] if self.job and self.job["dataset"] == dataset else {}
+            missing = {t["node"]: "sync" for t in managed
+                       if not t.get("confirmReplica")
+                       or items.get(t["node"], {}).get("state") in ("failed", "cancelled")}
+            if missing:
+                raise market_check.MarketNotReady(missing)
             self.checks.update(slots)
         try:
             yield

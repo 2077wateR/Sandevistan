@@ -25,29 +25,10 @@ import {
   type NodeConfig,
 } from './model.ts'
 import { Actions, ConfirmDelete, IconButton, Modal, SelectField } from './ui.tsx'
-import type { Replica, SyncAction, SyncControl, SyncItem } from './useMarketSync.ts'
+import type { SyncAction, SyncControl } from './useMarketSync.ts'
 import './marketSync.css'
 
 type Request = { action: SyncAction; nodes: NodeConfig[]; dataset: string; stamp?: string }
-
-function statusLabel(copy?: Replica, item?: SyncItem, action?: SyncAction) {
-  switch (item?.state) {
-    case 'failed':
-      return tr('操作失败')
-    case 'cancelled':
-      return tr('已取消')
-    case 'waiting':
-      return tr('等待处理')
-    case 'checking':
-      return tr('正在连接')
-    case 'running':
-      return action === 'clear' ? tr('正在清除') : action === 'verify' ? tr('正在校验') : tr('正在同步')
-  }
-  if (copy?.state === 'invalid') return tr('需重新同步')
-  if (copy?.state === 'stale') return tr('需更新')
-  if (copy?.state === 'ready') return tr('已同步')
-  return tr('未同步')
-}
 
 function SmallButton({
   children,
@@ -189,7 +170,7 @@ function SyncDialog({
 }
 
 export function RunMarketStatus({ control, checking }: { control: SyncControl; checking: boolean }) {
-  const { data, missing, multi, loading, syncing, replicaIssue, error, refresh } = control
+  const { data, missing, hasProjects, loading, syncing, replicaIssue, error, refresh } = control
   const [request, ask] = useState<Request | null>(null)
   const source = data?.source
   const task = data?.task
@@ -202,7 +183,7 @@ export function RunMarketStatus({ control, checking }: { control: SyncControl; c
     if (wasBusy.current && issue && !checking && !syncing) warning.current?.focus()
     wasBusy.current = checking || syncing
   }, [checking, syncing, issue])
-  if (checking && multi) return <p role="status">{tr('正在核验各主机的行情…')}</p>
+  if (checking) return <p role="status">{tr('正在提交任务')}</p>
   if (loading) return <p role="status">{tr('正在读取同步记录…')}</p>
   if (syncing && task && source) {
     const items = control.eligible.flatMap((n) => task.items[n.id] ?? [])
@@ -253,7 +234,7 @@ export function RunMarketStatus({ control, checking }: { control: SyncControl; c
       </div>
     )
   }
-  return multi ? <p role="status">{tr('确认后将只读核验各主机的行情，全部就绪后才开始计算。')}</p> : null
+  return hasProjects ? <p role="status">{tr('确认后仅对已有项目节点进行只读核验。')}</p> : null
 }
 
 export function MarketSync({ control }: { control: SyncControl }) {
@@ -393,7 +374,7 @@ export function MarketSync({ control }: { control: SyncControl }) {
             const item = task?.items[node.id]
             const active = item?.state === 'running'
             const unavailable = busy || !!error || needsPassword(node)
-            const label = statusLabel(copy, item, task?.action)
+            const label = control.statusFor(node.id)
             return (
               <TableRow key={node.id}>
                 <TableHead scope="row">
@@ -419,7 +400,7 @@ export function MarketSync({ control }: { control: SyncControl }) {
                       className="sync-state"
                       data-state={item?.state === 'failed' ? 'failed' : copy?.state}
                     >
-                      {loading ? '…' : error ? '—' : label}
+                      {label}
                     </span>
                   )}
                   {item?.error ? (

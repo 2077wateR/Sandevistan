@@ -158,7 +158,7 @@ def local_target(ordinal, identity, cards):
     return {"ordinal": ordinal, "uuid": card["uuid"]}
 
 
-def _target(cfg, payload, cards, controller, *, mining=False, connected=(), multi=False):
+def _target(cfg, payload, cards, controller, *, mining=False, connected=()):
     if "confirmReplica" in payload and (
         mining or payload.get("confirmPackage") != cfg["dataset"]
         or payload.get("node") is None
@@ -210,9 +210,7 @@ def _target(cfg, payload, cards, controller, *, mining=False, connected=(), mult
                 try:
                     saved = market_sync.confirmed(key, cfg["dataset"], payload["confirmReplica"])
                 except (ValueError, OSError):
-                    if multi:
-                        raise market_check.MarketNotReady({node["id"]: "sync"}) from None
-                    raise
+                    raise market_check.MarketNotReady({node["id"]: "sync"}) from None
                 package.update(marketSlot=key, marketVersion=saved["version"])
             if "confirmCache" in payload:
                 package["cache"] = True
@@ -251,8 +249,7 @@ def _targets(payload, cfg, width, periods, connected=(), *, mining=False):
     )
     targets, slots, identities = [], set(), set()
     for choice in choices:
-        node, request = _target(cfg, choice, cards, controller, mining=mining, connected=connected,
-                                multi=len(choices) > 1)
+        node, request = _target(cfg, choice, cards, controller, mining=mining, connected=connected)
         gpu = request.get("package", request)
         slot = (node["id"] if node else None, gpu["ordinal"])
         identity = (gpu["uuid"] or "").lower()
@@ -440,7 +437,7 @@ class Scheduler:
         targets = _targets(payload, cfg, width, periods, connected)
         policy = payload.get("scheduling", "auto" if len(targets) > 1 else "manual")
         targets, decision = routing.schedule(STATE, cfg, formula, targets, policy)
-        market_check.require_ready(cfg["dataset"], targets)
+        market_check.require_ready(cfg["dataset"], targets, use_presync=True)
         identifier = resume or uuid.uuid4().hex
         job = {
             "id": identifier,

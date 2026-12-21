@@ -166,9 +166,7 @@ export function usePlanDevices(
                           ? research
                             ? tr('已同步')
                             : tr('读取远端副本')
-                          : sync.requiresReplica
-                            ? tr('需先同步')
-                            : tr('按需上传')),
+                          : tr('需先同步')),
                     ]
                       .filter(Boolean)
                       .join(' · ')

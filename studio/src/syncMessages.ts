@@ -25,15 +25,10 @@ export const syncMessages = {
     '동기화 기록을 읽는 시간이 초과되었습니다. 다시 시도하세요.',
     '同期履歴の読み込みがタイムアウトしました。再試行してください。',
   ],
-  '正在核验各主机的行情…': [
-    'Verifying market data on each host…',
-    '각 호스트의 시세를 확인하는 중…',
-    '各ホストの相場データを確認中…',
-  ],
-  '确认后将只读核验各主机的行情，全部就绪后才开始计算。': [
-    'After confirmation, a read-only check verifies market data on every host. Computation starts once all are ready.',
-    '확인 후 각 호스트의 시세를 읽기 전용으로 검증합니다. 모두 준비되면 계산을 시작합니다.',
-    '確定後、各ホストの相場データを読み取り専用で検証します。すべての準備が整うと計算を開始します。',
+  '确认后仅对已有项目节点进行只读核验。': [
+    'Only nodes using an existing project need a read-only check after confirmation.',
+    '확인 후 기존 프로젝트를 사용하는 노드만 읽기 전용으로 검증합니다.',
+    '確定後、既存プロジェクトのノードのみ読み取り専用で検証します。',
   ],
   '请手动将「{0}」同步到已有项目节点 {1}，然后重试。': [
     'Manually sync “{0}” to the existing project on {1}, then try again.',
@@ -45,10 +40,10 @@ export const syncMessages = {
     '{0}의 시세를 확인할 수 없습니다. 연결과 읽기 권한을 확인하고 다시 시도하세요.',
     '{0} の相場データを確認できません。接続と読み取り権限を確認してから再試行してください。',
   ],
-  '多卡行情检查未通过，请检查节点连接并同步行情后重试': [
-    'Multi-GPU data check failed. Check the connection and sync data before retrying.',
-    '다중 GPU 시세 검증에 실패했습니다. 연결을 확인하고 시세를 동기화한 후 다시 시도하세요.',
-    '複数 GPU の相場データの確認に失敗しました。接続を確認し、データを同期してから再試行してください。',
+  '请检查节点连接和行情版本，同步行情后重试': [
+    'Check the node connection and data version, then sync and try again.',
+    '노드 연결과 시세 버전을 확인하고 시세를 동기화한 후 다시 시도하세요.',
+    'ノードの接続と相場データのバージョンを確認し、同期してから再試行してください。',
   ],
   '本机行情不可用，无法核对已有项目节点': [
     'Local market data is unavailable. Cannot verify existing projects.',
@@ -85,14 +80,8 @@ export const syncMessages = {
     '노드를 제거해도 원격 시세는 남습니다. 삭제하려면 먼저 시세 사전 동기화에서 지우세요.',
     'ノードを削除してもリモートの相場データは残ります。削除する場合は先に相場データの事前同期で消去してください。',
   ],
-  '未同步的自动准备节点按需接收所选时段的数据。': [
-    'Auto-setup nodes without a current copy receive data for the selected period as needed.',
-    '동기화되지 않은 자동 준비 노드는 선택한 기간의 필요한 데이터를 받습니다.',
-    '未同期の自動準備ノードには、選択した期間の必要なデータを送信します。',
-  ],
   '正在读取同步记录…': ['Reading sync history…', '동기화 기록 읽는 중…', '同期履歴を読み込み中…'],
   读取远端副本: ['Use remote copy', '원격 사본 사용', 'リモートのコピーを使用'],
-  按需上传: ['Upload as needed', '필요 시 업로드', '必要に応じて送信'],
   '已同步节点读取并校验日线副本，接收参数和编译后的程序。不支持的因子由本机计算后发送。': [
     'Synced nodes verify their daily data and receive parameters and compiled programs. This computer calculates and sends any unsupported factors.',
     '동기화된 노드에서 일봉 사본을 검증하고 파라미터와 컴파일된 프로그램을 받습니다. 지원하지 않는 팩터는 이 컴퓨터에서 계산해 전송합니다.',

@@ -419,7 +419,6 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     ? {
         ...transferOptions,
         replicas: sync.loading ? undefined : sync.replicas,
-        requiresReplica: sync.requiresReplica,
       }
     : transferOptions
   const waitingForCopy = syncView && sync.blocked
@@ -617,18 +616,18 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
       return
     }
     setStarting(true)
-    if (!sync.multi) close()
+    if (!syncView) close()
     try {
       const task = await api<Job>('jobs', {
         ...jobPayload(cfg, participating, confirmed ? runOptions : undefined),
         ...(info.streamLimit ? { stream: true, resume } : {}),
       })
-      if (sync.multi) close()
+      if (syncView) close()
       owner.current = { job: task.id, strategy: store.id }
       setStorage('sdv-job', owner.current)
       setJob(task)
     } catch (e) {
-      if (sync.multi) {
+      if (syncView) {
         if (sync.rejectMarket(e)) return
         close()
       }
@@ -1258,6 +1257,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
               ))}
             </ul>
             <RunTargets
+              statusFor={sync.statusFor}
               disabled={starting}
               cards={participating}
               tasks={tasks}

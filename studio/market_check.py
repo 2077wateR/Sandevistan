@@ -1,4 +1,4 @@
-"""Read-only, per-host checks before starting a multi-GPU job."""
+"""Check local sync records and any project nodes needed for a job."""
 
 import re
 import shlex
@@ -12,7 +12,7 @@ from . import devices, market_sync, project_market
 class MarketNotReady(ValueError):
     def __init__(self, issues):
         self.issues = issues
-        super().__init__("多卡行情检查未通过，请检查节点连接并同步行情后重试")
+        super().__init__("请检查节点连接和行情版本，同步行情后重试")
 
 
 def _project(node, dataset):
@@ -119,8 +119,8 @@ def _check(node, dataset, version, reference):
         return "unavailable"
 
 
-def require_ready(dataset, targets, *, research=False):
-    """Check all participating hosts once without holding the scheduler lock."""
+def require_ready(dataset, targets, *, research=False, use_presync=False):
+    """Use local receipts for pre-synced backtests. Projects have no receipt."""
     if len(targets) < 2:
         return
     remote = {}
@@ -163,12 +163,17 @@ def require_ready(dataset, targets, *, research=False):
             reference = project_market.identity(dataset).encode("ascii")
         except (OSError, TypeError, ValueError, EOFError, IndexError):
             raise ValueError("本机行情不可用，无法核对已有项目节点") from None
-    with ThreadPoolExecutor(max_workers=min(8, len(remote))) as pool:
-        pending = {
-            key: pool.submit(_check, node, dataset, version, reference)
-            for key, (node, version) in remote.items()
-        }
-        issues = {key: reason for key, task in pending.items() if (reason := task.result())}
+    # Sync verifies all blocks before publishing its receipt. Native workers
+    # also verify each requested slice as they load it into GPU memory.
+    probes = {key: (node, version) for key, (node, version) in remote.items()
+              if version is None or research or not use_presync}
+    if probes:
+        with ThreadPoolExecutor(max_workers=min(8, len(probes))) as pool:
+            pending = {
+                key: pool.submit(_check, node, dataset, version, reference)
+                for key, (node, version) in probes.items()
+            }
+            issues = {key: reason for key, task in pending.items() if (reason := task.result())}
     # Another tab can edit a profile or replace a dataset during a long check.
     for key, (node, version) in remote.items():
         try:

@@ -504,7 +504,7 @@ export function byteSize(bytes: number) {
   return (bytes / 1e9).toFixed(2) + ' GB'
 }
 
-export type TransferOptions = { cache: boolean; replicas?: Record<string, string>; requiresReplica?: boolean }
+export type TransferOptions = { cache: boolean; replicas?: Record<string, string> }
 export const noTransferOptions: TransferOptions = { cache: false }
 
 export function jobPayload(config: Config, cards: Choice[], options = noTransferOptions) {

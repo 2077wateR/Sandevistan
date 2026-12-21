@@ -42,6 +42,25 @@ export type SyncStatus = {
 }
 export type SyncControl = ReturnType<typeof useMarketSync>
 
+function statusLabel(copy?: Replica, item?: SyncItem, action?: SyncAction) {
+  switch (item?.state) {
+    case 'failed':
+      return tr('操作失败')
+    case 'cancelled':
+      return tr('已取消')
+    case 'waiting':
+      return tr('等待处理')
+    case 'checking':
+      return tr('正在连接')
+    case 'running':
+      return action === 'clear' ? tr('正在清除') : action === 'verify' ? tr('正在校验') : tr('正在同步')
+  }
+  if (copy?.state === 'invalid') return tr('需重新同步')
+  if (copy?.state === 'stale') return tr('需更新')
+  if (copy?.state === 'ready') return tr('已同步')
+  return tr('未同步')
+}
+
 // GET reads local receipts only. Only an explicit POST may open an SSH session.
 export function useMarketSync(
   view: 'devices' | 'run' | null,
@@ -64,7 +83,7 @@ export function useMarketSync(
       ),
     ).values(),
   ]
-  const multi = view === 'run' && cards.length > 1 && remote.length > 0
+  const hasProjects = view === 'run' && cards.length > 1 && remote.some((r) => !r.managed)
   const eligible =
     view === 'run' ? remote.filter((r) => r.managed).map((r) => r.node) : nodes.filter(autoPrepare)
   const scope =
@@ -118,7 +137,7 @@ export function useMarketSync(
     const copy = data?.copies?.[node.id]
     // A failed repair can leave its old, still current receipt on disk.
     const last = currentTask?.items[node.id]?.state
-    if (multi && (last === 'failed' || last === 'cancelled')) continue
+    if (last && last !== 'done') continue
     if (
       data?.source &&
       copy?.state === 'ready' &&
@@ -129,8 +148,7 @@ export function useMarketSync(
       replicas[node.id] = copy.version
   }
   const loading = readCopies && !ready
-  const requiresReplica = multi || strategyDataset.startsWith('csv-')
-  const required = view === 'run' && requiresReplica
+  const required = view === 'run'
   const syncing = !!(required && currentTask?.running && eligible.some((n) => currentTask.items[n.id]))
   const error = ready?.error || (data?.error && serviceText(data.error))
   const missing = required && !loading && !error && !syncing ? eligible.filter((n) => !replicas[n.id]) : []
@@ -159,6 +177,15 @@ export function useMarketSync(
           .filter(Boolean)
           .join(' ')
       : ''
+  function statusFor(id: string) {
+    if (loading) return '…'
+    if (error) return '—'
+    const copy = data?.copies[id]
+    const item = currentTask?.items[id]
+    // A newer local receipt or a failed operation can invalidate a displayed copy.
+    if ((!item || item.state === 'done') && copy?.state === 'ready' && !replicas[id]) return tr('需重新同步')
+    return statusLabel(copy, item, currentTask?.action)
+  }
   function rejectMarket(e: unknown) {
     if (!(e instanceof MarketCheckError)) return false
     if (Object.values(e.issues).includes('busy')) setGeneration((g) => g + 1)
@@ -171,12 +198,12 @@ export function useMarketSync(
     selected,
     selectDataset,
     replicas,
-    requiresReplica,
+    statusFor,
     replicaIssue,
     eligible,
     loading,
     error,
-    multi,
+    hasProjects,
     missing,
     syncing,
     blocked: loading || syncing || !!replicaIssue,
