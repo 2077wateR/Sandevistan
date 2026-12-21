@@ -437,7 +437,6 @@ export function Assistant({
       icon={Sparkles}
       drawer={AssistantDrawer}
       close={close}
-      cancel={history ? backToChat : undefined}
       tools={
         <ChatNavigation
           history={history}

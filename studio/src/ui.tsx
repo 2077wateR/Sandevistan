@@ -87,7 +87,6 @@ export function Modal({
   title,
   icon: Icon,
   tools,
-  cancel,
   children,
   close,
   style = '',
@@ -97,11 +96,10 @@ export function Modal({
   title: string
   icon?: LucideIcon
   tools?: ReactNode
-  cancel?: () => void
   children: ReactNode
   close: () => void
   style?: string
-  drawer?: ComponentType<{ children: ReactNode; close: () => void }>
+  drawer?: ComponentType<{ children: ReactNode }>
   busy?: boolean
 }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -135,20 +133,16 @@ export function Modal({
       ref={ref}
       className={Drawer ? 'drawer-layer' : 'modal ' + style}
       aria-labelledby={id}
-      onCancel={(e) => {
-        if (e.target !== e.currentTarget) return
-        e.preventDefault()
-        if (busy) return
-        if (cancel) cancel()
-        else close()
+      closedby="none"
+      onKeyDown={(e) => {
+        // With no closedby support, repeated Escape can bypass a canceled close request.
+        if (e.key === 'Escape') e.preventDefault()
       }}
-      onClick={(e) => {
-        if (busy || e.target !== e.currentTarget) return
-        const r = e.currentTarget.getBoundingClientRect()
-        if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) close()
+      onCancel={(e) => {
+        if (e.target === e.currentTarget) e.preventDefault()
       }}
     >
-      {Drawer ? <Drawer close={close}>{content}</Drawer> : content}
+      {Drawer ? <Drawer>{content}</Drawer> : content}
     </dialog>
   )
 }
