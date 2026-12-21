@@ -340,9 +340,6 @@
   }
 }
 @container (max-width: 620px) {
-  .db-instruments:not(.db-stock-list) .db-mini {
-    display: none;
-  }
   .db-filter .db-currency {
     width: 100%;
   }
@@ -403,6 +400,15 @@
   }
   .db-symbol strong {
     font-size: 0.91rem;
+  }
+}
+@container (max-width: 310px) {
+  .db-instruments:not(.db-stock-list) .db-mini {
+    padding-inline: 0;
+  }
+  .db-instruments:not(.db-stock-list) .db-mini .sparkline {
+    inline-size: 40px;
+    block-size: 22px;
   }
 }
 @container (max-width: 285px) {

@@ -1,7 +1,7 @@
 import { datasetLabel, datasetName, datasetVersion } from './display.ts'
 import { canDeleteDataset, DatasetDelete } from './DatasetDelete.tsx'
 import { tr } from './i18n.ts'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   ArrowRight,
   Check,
@@ -25,6 +25,8 @@ import {
   type Stock,
   marketLabel,
   instrumentLabel,
+  instrumentTrend,
+  trendCalendar,
   searchInstruments,
   number,
   marketCsv,
@@ -40,12 +42,12 @@ import {
   StockPages,
   StockRange,
   StockSearch,
+  StockTrendCell,
   useStockChecks,
   useStockPage,
 } from './StockTable.tsx'
 import { TableScroll } from './TableScroll.tsx'
 import { Empty, Loading, ConfirmDelete, SelectField } from './ui.tsx'
-import { Sparkline } from './Chart.tsx'
 import { DailyPrices } from './DailyPrices.tsx'
 import { Button } from './prism/shared/arc/free/button/button'
 import {
@@ -432,6 +434,7 @@ function Instruments({
   const matchesQuery = searchInstruments(items, paging.query, () => source)
   const hasMarket = !!source.group || items.some((item) => item.market || item.group)
   const volume = source.fields.includes('volume')
+  const calendar = useMemo(() => trendCalendar(items), [items])
   const list = paging.visible(matchesQuery)
   return (
     <>
@@ -506,7 +509,7 @@ function Instruments({
                   {tr('数据时间段')}
                 </TableHead>
                 <TableHead scope="col" className="db-mini">
-                  {tr('近 60 日走势')}
+                  {tr('走势')}
                 </TableHead>
                 <TableHead scope="col">{tr('收盘价')}</TableHead>
                 <TableHead scope="col" className="db-change">
@@ -529,7 +532,6 @@ function Instruments({
                 const start = bars[0][0]
                 const last = bars[bars.length - 1]
                 const change = bars.length > 1 ? last[4] / bars[bars.length - 2][4] - 1 : null
-                const trail = bars.slice(-60).map((b) => b[4])
                 return (
                   <TableRow
                     key={item.code}
@@ -570,9 +572,7 @@ function Instruments({
                     <TableCell className="db-range">
                       <StockRange start={start} end={last[0]} />
                     </TableCell>
-                    <TableCell className={'db-mini ' + tone(trail[trail.length - 1] - trail[0])}>
-                      <Sparkline values={trail} />
-                    </TableCell>
+                    <StockTrendCell code={item.code} trend={instrumentTrend(item, calendar, volume)} />
                     <TableCell className="db-price">{price(last[4])}</TableCell>
                     <TableCell className={'db-change ' + tone(change)}>{pct(change, true)}</TableCell>
                     {volume && (

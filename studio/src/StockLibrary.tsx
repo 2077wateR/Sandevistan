@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, ChevronRight, CircleAlert, ListPlus, Search, Trash2 } from 'lucide-react'
-import { api, message, tone, type Dataset } from './model.ts'
+import { api, message, type Dataset } from './model.ts'
 import { tr, listSeparator } from './i18n.ts'
 import { datasetLabel } from './display.ts'
 import {
@@ -18,12 +18,12 @@ import {
 import { ConfirmDelete, Empty, Loading, SelectField } from './ui.tsx'
 import { DatasetEditor, type SelectionTarget } from './DatasetEditor.tsx'
 import { DailyPrices } from './DailyPrices.tsx'
-import { Sparkline } from './Chart.tsx'
 import {
   StockCheck,
   StockPages,
   StockRange,
   StockSearch,
+  StockTrendCell,
   useStockChecks,
   useStockPage,
 } from './StockTable.tsx'
@@ -289,11 +289,6 @@ export function StockLibrary({
                   {list.map((s) => {
                     const source = sources.get(s.source)!
                     const label = instrumentLabel(s, source)
-                    const trend = s.trend
-                    const span = trend
-                      ? tr('{0} 的收盘价走势（{1} 至 {2}）', s.code, trend.start, trend.end)
-                      : undefined
-                    const change = trend ? (trend.values.at(-1) ?? 0) - (trend.values[0] ?? 0) : null
                     const checked = checks.selection.get(s.code)?.source === s.source
                     const locked = unavailable(s)
                     return (
@@ -341,15 +336,7 @@ export function StockLibrary({
                         <TableCell className="db-range">
                           <StockRange start={s.start} end={s.end} />
                         </TableCell>
-                        <TableCell className={`db-mini ${tone(change)}`}>
-                          {trend ? (
-                            <span role="img" aria-label={span} title={span}>
-                              <Sparkline values={trend.values} area={false} />
-                            </span>
-                          ) : (
-                            '—'
-                          )}
-                        </TableCell>
+                        <StockTrendCell code={s.code} trend={s.trend} />
                         {choices.length > 1 && (
                           <TableCell className="db-origin">{datasetLabel(source, choices)}</TableCell>
                         )}

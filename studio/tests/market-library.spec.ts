@@ -156,6 +156,18 @@ test('个股库显示全历史走势，取消删除保留选择，确认后刷�
     await page.goto('/#database')
     const nav = page.getByRole('complementary', { name: '行情数据集' })
     const american = nav.getByRole('radio', { name: '美股', exact: true })
+    await nav.getByRole('button', { name: /Library test prices/ }).click()
+    const datasetPanel = page.getByRole('region', { name: 'Library test prices', exact: true })
+    await expect(datasetPanel.getByRole('columnheader', { name: '走势', exact: true })).toBeVisible()
+    await expect(datasetPanel.getByRole('columnheader', { name: '近 60 日走势' })).toHaveCount(0)
+    await expect(
+      datasetPanel.getByRole('img', { name: 'QZXRA 的收盘价走势（2023-12-18 至 2024-12-18）' }),
+    ).toBeVisible()
+    await expect(datasetPanel.getByRole('columnheader', { name: '日涨跌幅' })).toBeVisible()
+    await page.setViewportSize({ width: 360, height: 820 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
+    await expect(datasetPanel.getByRole('columnheader', { name: '走势', exact: true })).toBeVisible()
+    await page.setViewportSize({ width: 1440, height: 940 })
     await american.check()
     const library = page.getByRole('region', { name: '个股库' })
     const rows = library.locator('tbody tr')
