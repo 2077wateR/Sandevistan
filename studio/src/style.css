@@ -413,7 +413,6 @@ kbd,
 .fine,
 .page-foot,
 .table-note,
-.report-source,
 .gpu-head p,
 .node-line p,
 .operator-list span {
@@ -1364,14 +1363,6 @@ td .plain {
   padding: 12px 20px;
   font-size: 0.88rem;
   color: var(--muted);
-}
-.report-source {
-  border-top: 1px solid var(--soft);
-  padding: 10px 20px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.82rem;
 }
 .heatmap td {
   padding: 4px 5px;
@@ -3355,10 +3346,6 @@ meter::-moz-meter-bar {
   }
   .pages {
     padding-inline: 12px;
-  }
-  .report-source {
-    padding: 10px 13px;
-    font-size: 0.77rem;
   }
   .code-info .lang {
     font-size: 0.79rem;

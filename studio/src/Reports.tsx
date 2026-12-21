@@ -1,5 +1,4 @@
-import { strategyName, datasetName, nodeName } from './display.ts'
-import { serviceText } from './serviceText.ts'
+import { strategyName, datasetName } from './display.ts'
 import { tr, locale } from './i18n.ts'
 import {
   Table,
@@ -25,7 +24,6 @@ import {
   ScanSearch,
   Table2,
   X,
-  Check,
   ChartNoAxesColumn,
 } from 'lucide-react'
 import {
@@ -661,19 +659,6 @@ export function Reports({
             />
           )}
         </TabsContent>
-        {run && run.dates.length > 0 && (
-          <div className="report-source">
-            <Check size={13} />{' '}
-            {tr(
-              '{0} · {1} 个标的 · {2} 至 {3} ·',
-              datasetName(run.source),
-              run.source.count.toLocaleString(locale),
-              run.baseDate,
-              run.dates.at(-1),
-            )}{' '}
-            {nodeName(run.node)} · {serviceText(run.device)}
-          </div>
-        )}
       </div>
     </Tabs>
   )

@@ -339,7 +339,6 @@
   font-weight: 500;
   color: var(--accent);
 }
-.gpu-routing,
 .gpu-traffic {
   padding: 0 20px 12px;
   color: var(--muted);
@@ -401,7 +400,6 @@
   }
   .gpu-progress.arc-ui.studio-control,
   .backtest-gpus,
-  .gpu-routing,
   .gpu-traffic,
   .gpu-results {
     padding-inline: 13px;

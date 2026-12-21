@@ -1,16 +1,6 @@
 import { useEffect, useState } from 'react'
 import { locale, tr } from './i18n.ts'
-import { serviceText } from './serviceText.ts'
-import {
-  api,
-  byteSize,
-  cardName,
-  deviceSpeed,
-  policyName,
-  type Job,
-  type RunView,
-  type TransferStats,
-} from './model.ts'
+import { api, byteSize, cardName, deviceSpeed, type Job, type RunView, type TransferStats } from './model.ts'
 import { LineChart, type LineChartDatum } from './prism/shared/arc/free/line-chart/line-chart'
 import type { GpuReading } from './useGpuMetrics.ts'
 
@@ -48,24 +38,6 @@ function TransferSummary({ stats }: { stats: TransferStats }) {
 function BacktestGpuResults({ run }: { run: RunView }) {
   return (
     <>
-      {run?.scheduling && (
-        <div className="gpu-routing" role="status">
-          {run.scheduling.live && run.scheduling.mode
-            ? policyName(run.scheduling.mode) +
-              ' · ' +
-              tr('已测速 {0}/{1} 张', run.scheduling.measured, run.scheduling.selected) +
-              ' · ' +
-              serviceText(run.scheduling.reason)
-            : tr(
-                run.scheduling.dispatch === 'guided'
-                  ? '动态分配 · {0} · 使用 {1}/{2} 张'
-                  : '智能调度 · {0} · 使用 {1}/{2} 张',
-                serviceText(run.scheduling.reason),
-                run.scheduling.used,
-                run.scheduling.selected,
-              )}
-        </div>
-      )}
       {run?.transfer && !run.devices && <TransferSummary stats={run.transfer} />}
       {run?.devices && (
         <ul className="gpu-results" aria-label={tr('本次回测显卡分工')}>
