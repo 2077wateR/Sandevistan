@@ -574,6 +574,11 @@ class Scheduler:
     def _worker(self, job, rank, node, request, guided=None):
         expected_selection = custom_selection(request["config"])
         target = None if "package" in request else node
+        check_grid = target is not None
+        if check_grid:
+            # A separately installed project can accept today's config while
+            # silently running an older FP32 engine. Require its own response.
+            request = request | {"checkGrid": True}
         stream = request.get("stream")
         with self.lock:
             if job["state"] != "running":
@@ -600,7 +605,7 @@ class Scheduler:
         auth = ssh_options(node) if proc is None else nullcontext({})
         with auth as options:
             # A local persistent worker may handle both streaming and regular requests.
-            # Do not change the SSH wire protocol or the shape of requests to older workers.
+            # Binary curve transport is private to local Studio processes.
             if proc is None and target is None:
                 env = dict(options.get("env", os.environ))
                 env[stream_wire.FORMAT_ENV] = stream_wire.FORMAT
@@ -636,6 +641,11 @@ class Scheduler:
                             if not line.startswith(b"{"):
                                 continue
                             event = json.loads(line)
+                            if check_grid and "error" not in event:
+                                if event != {"grid": ["float64", 16, 32]}:
+                                    raise ValueError("计算节点未确认全 FP64 和 16 组 × 32 天，请更新远端 Studio 后重试")
+                                check_grid = False
+                                continue
                             if stream and "batch" in event and not guided.begin_batch(rank):
                                 break
                             if "curveFormat" in event or "curveBytes" in event:

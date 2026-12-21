@@ -328,12 +328,14 @@ class Program:
         self._fixed = set()
         self._zero = []
         self._launches = []
+        self.before_launch = None
         self._modules = {}
         self._stages = {}
         self.cache_inputs = {}
         self.return_order = None
         self.score_factor = None
         self.score_count = 0
+        self.score_paths = ()
         self.order_keys = None
         self.replay_count = 0
         self._resident = None
@@ -371,7 +373,11 @@ class Program:
     def add_shared(self, kernel, grid, *args):
         # Device pointers followed by nonnegative int64 dimensions/flags.
         # No implicit Triton scratch arguments in these CUDA entry points.
-        pointers, scalars = {"ordered_spearman": (5, 3), "portfolio_order": (5, 7), "factor_rank": (2, 4)}[kernel.name]
+        pointers, scalars = {
+            "ordered_spearman": (5, 3), "portfolio_order": (5, 7), "factor_rank": (2, 4),
+            "pair_rank64": (3, 3), "portfolio_order64": (4, 6), "return_order64": (3, 1),
+            "factor_rank64": (2, 4),
+        }[kernel.name]
         if (len(args) != pointers + scalars or any(not isinstance(arg, Buffer) for arg in args[:pointers])
                 or any(not isinstance(arg, int) or not 0 <= arg < 2**63 for arg in args[pointers:])):
             raise ValueError(f"Unexpected arguments for {kernel.name}")
@@ -397,18 +403,19 @@ class Program:
         self._stages[first] = op, src, dst, rank
 
     def same_scores(self, other):
-        if (self.score_factor != other.score_factor or self._panels != other._panels
+        if (self.score_factor != other.score_factor or self.score_paths != other.score_paths
+                or self._panels != other._panels
                 or not self.score_count or self.score_count != other.score_count):
             return False
         return self._launches[-self.score_count:] == other._launches[-self.score_count:]
 
     def combine_scores(self, programs, width, parameters):
         # Each factor keeps its own scalar arguments, grid and temporary
-        # storage. Only the final factors and parameter vectors need offsets.
+        # storage. Tiled programs also keep per-combination paths and state.
         # The last program owns the resident state for the whole sequence.
         prefix = []
         for index, program in enumerate(programs):
-            offsets = {b.id: index * width * b.size for b in (*parameters, program.score_factor)}
+            offsets = {b.id: index * width * b.size for b in (*parameters, program.score_factor, *program.score_paths)}
             for op in program._launches[:-program.score_count]:
                 prefix.append(op.slice(width, offsets))
         self._launches = prefix + self._launches[-self.score_count:]
@@ -453,7 +460,9 @@ class Program:
             target.upload(self._batch(buffer, count), values)
         for buf in self._zero:
             target.clear(buf)
-        for op in self._launches:
+        for i, op in enumerate(self._launches):
+            if self.before_launch is not None:
+                self.before_launch(target, i, count)
             op.run(target, count)
         return [(self._batch(buf, count), (count, buf.size // buf.dtype.itemsize))
                 for buf in outputs.values()]

@@ -79,7 +79,8 @@ def _rank_workspace(program, days, n):
     return _RankWorkspace(slots, buffers)
 
 
-def split_plan(plan, prepared, config, metrics, portfolio, *, single=False, native_inputs=False):
+def split_plan(plan, prepared, config, metrics, portfolio, *, single=False, native_inputs=False,
+               storage_dtype=torch.float32):
     """Compute parameter-independent stages once. Send only required operands."""
     (t, n), device, inputs, _ = prepared
     if "rank_ic" in metrics or portfolio is not None:
@@ -89,7 +90,8 @@ def split_plan(plan, prepared, config, metrics, portfolio, *, single=False, nati
     needed = set()
     for stage, dependencies in zip(plan.stages, plan.stage_params, strict=True):
         if not dependencies and not native_inputs:
-            outputs = _execute_stage(stage, static, (t, n), device, config)
+            outputs = _execute_stage(stage, static, (t, n), device, config,
+                                     storage_dtype=storage_dtype)
             static.update(zip(stage.output_gids, outputs, strict=True))
             continue
         if not isinstance(stage, (FusedStage, RollingMeanStdStage)):
@@ -115,10 +117,10 @@ def split_plan(plan, prepared, config, metrics, portfolio, *, single=False, nati
     return dynamic, {gid: static[gid] for gid in sorted(needed)}
 
 
-def _fused(program, stage, inputs, outputs, bindings, config, shape, device, online=False):
+def _fused(program, stage, inputs, outputs, bindings, config, shape, device, online=False, carry=()):
     t, n = shape
     graph = stage.lowered
-    fn = _get_kernel(graph, online_ic=online).kernel_fn
+    fn = _get_kernel(graph, online_ic=online, carry=bool(carry)).kernel_fn
     bound = [bindings[value] if isinstance(value, ParamSlot) else value for value in graph.param_values]
     clocks = [program.panel(tf.bar_close_mask) for tf in graph.timeframes]
     if online:
@@ -135,12 +137,12 @@ def _fused(program, stage, inputs, outputs, bindings, config, shape, device, onl
         grid_x, dims, block = triton.cdiv(t * n, width), (t * n, BATCH), {"BLOCK_SIZE": width}
     if not graph.is_batched and not online:
         dims = dims[:-1]
-    program.add(fn, (grid_x, _batch if graph.is_batched or online else 1), *inputs, *outputs, *dims, *bound, *clocks,
+    program.add(fn, (grid_x, _batch if graph.is_batched or online else 1), *inputs, *outputs, *dims, *bound, *clocks, *carry,
                 warps=launch_warps(device, width, stage, online=online, target_sm=program.worker.sm),
                 fp_fusion=config.compute_dtype == "float32", **block)
 
 
-def _standalone(program, stage, inputs, outputs, shape, config, radix=None):
+def _standalone(program, stage, inputs, outputs, shape, config, radix=None, *, output_rows=None):
     t, n = shape
     attrs = stage.attrs
     epilogues = stage.epilogues or (IDENTITY_EPILOGUE,) * len(outputs)
@@ -149,7 +151,8 @@ def _standalone(program, stage, inputs, outputs, shape, config, radix=None):
     rows = _Rows(t) if stage.is_batched else t
     if both or stage.op in ("rolling_mean", "rolling_std"):
         width = config.block_n
-        program.add(ops_triton._rolling_kernel, (triton.cdiv(n, width), batches),
+        times = (output_rows or t) if outputs[-1].dtype == np.float64 else 1
+        program.add(ops_triton._rolling_kernel, (times * triton.cdiv(n, width), batches),
                     inputs[0], outputs[-1], outputs[0], t, n, attrs["window"],
                     attrs.get("ddof", 0), attrs.get("lag", 0), *epilogues[-1], *epilogues[0],
                     BLOCK_N=width, STD=both or stage.op == "rolling_std", BOTH=both)
@@ -161,7 +164,9 @@ def _standalone(program, stage, inputs, outputs, shape, config, radix=None):
         average = attrs.get("ties") == "average"
         options = factor_options(average, epilogues[0])
         kernel = None
-        if radix and options and inputs[0].dtype == outputs[0].dtype == np.float32:
+        if options and inputs[0].dtype == outputs[0].dtype == np.float64:
+            kernel = shared_rank(program.worker.sm, n, "factor_rank64")
+        elif radix and options and inputs[0].dtype == outputs[0].dtype == np.float32:
             kernel = shared_rank(program.worker.sm, n, "factor_rank")
         if kernel:
             program.add_shared(kernel, (t, batches), inputs[0], outputs[0], t, n, *options)
@@ -176,7 +181,8 @@ def _standalone(program, stage, inputs, outputs, shape, config, radix=None):
     else:
         for src, dst, epilogue in zip(inputs, outputs, epilogues, strict=True):
             program.add(ops_triton._cross_section_kernel, (rows, 1), src, dst, n, *epilogue,
-                        BLOCK_N=1024, BATCHED=False, ZSCORE=stage.op == "cs_zscore", warps=8)
+                        BLOCK_N=1024, BATCHED=False, ZSCORE=stage.op == "cs_zscore",
+                        DOUBLE=src.dtype == np.float64, warps=8)
     return ()
 
 
@@ -213,10 +219,10 @@ def _portfolio(program, factor, returns, mask, shape, start, config, radix=None,
         stats = program.array(slots * days * 3, np.float32, fixed=True)
         program.order_keys = program.array(1, np.int32)
         io = (program.order_keys, saved, stats, ranks, counts, ic, ric, days, n)
-        program.add(save_orders, (days, _batch), *io, BLOCK=512)
+        program.add(save_orders, (days, _batch), *io, 0, BLOCK=512)
         replay_at = len(program._launches)
         rows = triton.cdiv(days, period)
-        program.add(load_orders, (days, _batch), *io, period, rows, BLOCK=512)
+        program.add(load_orders, (days, _batch), *io, period, rows, 0, BLOCK=512)
     gross, traded = program.array(days, np.float64), program.array(days, np.float64)
     labels = replace(returns, offset=start * n * returns.dtype.itemsize)
     params = (*_rank_parameters(config, n), int(config.return_mode == "rebalance"), n, 1)
@@ -251,7 +257,7 @@ def _signals(program, factor, batched, data, start, shape, bindings):
     mask = program.panel(data.tradable_mask)
     program.add(_execute_signals, (tiles, _batch), factor, program.panel(data.close),
                 program.panel(data.terminal), mask, rules, partials, mask, t, n, start,
-                data.lag, tiles, t * n if batched else 0, BLOCK=_BLOCK, CAPTURE=False)
+                data.lag, tiles, t * n if batched else 0, mask, 0, t - start, BLOCK=_BLOCK, CAPTURE=False, TILED=False)
     program.add(_signal_totals, (_Rows(size), 1), partials, totals, tiles,
                 WIDTH=triton.next_power_of_2(tiles), warps=1)
     return {"totals": totals}

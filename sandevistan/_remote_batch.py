@@ -153,7 +153,9 @@ class BatchQueue:
         self.resident.prepare(program, limit, queued=previous)
 
     def submit(self, program, ids, parameters, outputs):
-        if not self.worker.supports_bulk or not 1 <= len(outputs) <= 32:
+        # Streaming tiles must be sent and consumed in order, never captured
+        # as an entire dataset in an in-memory packet.
+        if not self.worker.supports_bulk or not 1 <= len(outputs) <= 32 or program.before_launch is not None:
             yield from self.flush()
             self._count(1, len(ids), 0)
             yield ids, program.run(len(ids), parameters, outputs)

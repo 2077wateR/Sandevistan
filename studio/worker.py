@@ -58,6 +58,10 @@ def main(*, pull=None, line=None, session=None):
         else:
             request = json.loads(sys.stdin.buffer.readline()) if pull else json.load(sys.stdin.buffer)
         ordinal, demo_ordinal = resolve_devices(request)
+        if request.get("checkGrid") is True:
+            from sandevistan._grid_tiles import DAY_BLOCK, PARAM_BATCH
+
+            send(grid=["float64", PARAM_BATCH, DAY_BLOCK])
         selection = custom_selection(request["config"])
         if selection is not None:
             send(selection=selection)

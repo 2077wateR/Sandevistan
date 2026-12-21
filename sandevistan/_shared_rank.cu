@@ -29,7 +29,11 @@ __device__ __forceinline__ void radix(u32 *keys, u32 *ids, u32 *scratch) {
     int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
     // Each warp owns ITEMS consecutive 32-column stripes. Equal keys stay
     // in column order, including the invalid entries before the padding.
+#ifdef WIDE_DOUBLE
+    #pragma unroll 1
+#else
     #pragma unroll
+#endif
     for (int shift = 0; shift < 32; shift += 4) {
         int histogram = 0, dest[ITEMS];
         #pragma unroll
@@ -94,7 +98,170 @@ __device__ __forceinline__ u32 twice_rank(const u32 *sorted, int col, u32 key) {
     return lo + hi + 2;
 }
 
+#ifdef WIDE_DOUBLE
+// A 64-bit key plus its permutation would need 80 KiB at width 8192.
+// Stable low/high passes reuse the same 48 KiB. Carry eligibility in the
+// unused top bit of the index so the second pass need not reload the mask.
+using u64 = unsigned long long;
+__device__ __forceinline__ u64 ordered_bits(double v) {
+    u64 bits = __double_as_longlong(v);
+    if (bits == (1ull << 63)) bits = 0;
+    return bits >> 63 ? ~bits : bits ^ (1ull << 63);
+}
+
+__device__ __forceinline__ void radix64(const double *x, i64 width, const double *paired,
+                                        const unsigned char *mask, bool top, bool finite,
+                                        u32 *keys, u32 *ids, u32 *scratch) {
+    int first = threadIdx.x / 32 * ITEMS * 32 + threadIdx.x % 32;
+    #pragma unroll
+    for (int j = 0; j < ITEMS; ++j) {
+        int col = first + 32 * j;
+        double v = col < width ? x[col] : 0.;
+        bool keep = col < width && (finite ? isfinite(v) : !isnan(v))
+                    && (!paired || isfinite(paired[col])) && (!mask || mask[col]);
+        keys[j] = keep ? u32(ordered_bits(top ? -v : v)) : FULL;
+        ids[j] = col | (keep ? 0 : 0x8000);
+    }
+    radix(keys, ids, scratch);
+    #pragma unroll
+    for (int j = 0; j < ITEMS; ++j) {
+        bool keep = ids[j] < 0x8000;
+        ids[j] &= 0x7fff;
+        double v = keep ? x[ids[j]] : 0.;
+        keys[j] = keep ? u32(ordered_bits(top ? -v : v) >> 32) : FULL;
+    }
+    radix(keys, ids, scratch);
+}
+
+// The high word alone cannot establish a tie. Compare original doubles
+// through the stable permutation; excluded values form one final run.
+__device__ __forceinline__ bool same64(const double *x, const u32 *sorted, int pos, u32 key, double v) {
+    auto ids = reinterpret_cast<const unsigned short *>(sorted + SIZE);
+    return sorted[pos] == key && (key == FULL || x[ids[pos]] == v);
+}
+
+__device__ __forceinline__ int bounds64(const double *x, const u32 *sorted, int pos, u32 key, u32 id) {
+    double v = key == FULL ? 0. : x[id];
+    int lo = pos, hi = pos;
+    if (lo && same64(x, sorted, lo - 1, key, v)) {
+        --lo;
+        #pragma unroll 1
+        for (int step = 4096; step; step >>= 1)
+            if (lo >= step && same64(x, sorted, lo - step, key, v)) lo -= step;
+    }
+    if (hi + 1 < SIZE && same64(x, sorted, hi + 1, key, v)) {
+        ++hi;
+        #pragma unroll 1
+        for (int step = 4096; step; step >>= 1)
+            if (hi + step < SIZE && same64(x, sorted, hi + step, key, v)) hi += step;
+    }
+    // Match the Triton power-of-two padding for the excluded suffix.
+    return (lo << 16) | (key == FULL ? 8191 : hi);
+}
+
 #ifdef PORTFOLIO
+extern "C" __global__ __launch_bounds__(THREADS, 1)
+void portfolio_order64(const double *factor, const unsigned char *mask, int *ranks, int *counts,
+                       i64 time, i64 width, i64 start, i64 period, i64 rows, i64 top) {
+    i64 row = blockIdx.y * rows + blockIdx.x;
+    i64 day = blockIdx.x * period + start;
+    const double *x = factor + (blockIdx.y * time + day) * width;
+    extern __shared__ u32 shared[];
+    int first = threadIdx.x / 32 * ITEMS * 32 + threadIdx.x % 32;
+    u32 keys[ITEMS], ids[ITEMS];
+    radix64(x, width, nullptr, mask + day * width, top, true, keys, ids, shared);
+    #pragma unroll
+    for (int j = 0; j < ITEMS; ++j) {
+        int pos = first + j * 32;
+        if (pos >= width) continue;
+        ranks[row * width + ids[j]] = keys[j] != FULL ? pos : -1;
+        if (pos == 0 && keys[j] == FULL) counts[row] = 0;
+        if (keys[j] != FULL && (pos + 1 == width || shared[pos + 1] == FULL))
+            counts[row] = pos + 1;
+    }
+}
+#elif defined(ORDER)
+extern "C" __global__ __launch_bounds__(THREADS, 1)
+void return_order64(const double *returns, int *order, int *bounds, i64 width) {
+    i64 row = blockIdx.x;
+    const double *x = returns + row * width;
+    extern __shared__ u32 shared[];
+    int first = threadIdx.x / 32 * ITEMS * 32 + threadIdx.x % 32;
+    u32 keys[ITEMS], ids[ITEMS];
+    radix64(x, width, nullptr, nullptr, false, true, keys, ids, shared);
+    #pragma unroll
+    for (int j = 0; j < ITEMS; ++j) {
+        int pos = first + j * 32;
+        if (pos >= width) continue;
+        order[row * width + pos] = ids[j];
+        bounds[row * width + pos] = bounds64(x, shared, pos, keys[j], ids[j]);
+    }
+}
+#elif defined(FACTOR)
+extern "C" __global__ __launch_bounds__(THREADS, 1)
+void factor_rank64(const double *factor, double *out, i64 time, i64 width, i64 average, i64 negate) {
+    i64 row = blockIdx.y * time + blockIdx.x;
+    const double *x = factor + row * width;
+    extern __shared__ u32 shared[];
+    int first = threadIdx.x / 32 * ITEMS * 32 + threadIdx.x % 32;
+    u32 keys[ITEMS], ids[ITEMS];
+    radix64(x, width, nullptr, nullptr, false, average, keys, ids, shared);
+    // Finish all tie lookups before reusing the permutation for the divisor.
+    int divisor = 0;
+    #pragma unroll
+    for (int j = 0; j < ITEMS; ++j) {
+        int pos = first + 32 * j;
+        if (keys[j] != FULL) {
+            if (pos + 1 == width || shared[pos + 1] == FULL) divisor = pos + 1;
+            if (average) {
+                int edges = bounds64(x, shared, pos, keys[j], ids[j]);
+                keys[j] = (edges >> 16) + (edges & 65535) + 2;
+            } else {
+                keys[j] = 2 * (pos + 1);
+            }
+        } else if (!pos) divisor = 1;
+    }
+    __syncthreads();
+    if (divisor) shared[SIZE] = divisor;
+    __syncthreads();
+    double count = shared[SIZE];
+    #pragma unroll
+    for (int j = 0; j < ITEMS; ++j) {
+        int pos = first + j * 32;
+        if (pos >= width) continue;
+        double rank = __longlong_as_double(0x7ff8000000000000ll);
+        if (keys[j] != FULL) {
+            rank = __ddiv_rn(0.5 * keys[j], count);
+            if (negate) rank = -rank;
+        }
+        out[row * width + ids[j]] = rank;
+    }
+}
+#else
+extern "C" __global__ __launch_bounds__(THREADS, 1)
+void pair_rank64(const double *factor, const double *returns, double *out, i64 time, i64 width, i64 reverse) {
+    i64 row = blockIdx.y * time + blockIdx.x;
+    const double *x = factor + row * width;
+    const double *y = returns + blockIdx.x * width;
+    if (reverse) { const double *tmp = x; x = y; y = tmp; }
+    extern __shared__ u32 shared[];
+    int first = threadIdx.x / 32 * ITEMS * 32 + threadIdx.x % 32;
+    u32 keys[ITEMS], ids[ITEMS];
+    radix64(x, width, y, nullptr, false, true, keys, ids, shared);
+    #pragma unroll
+    for (int j = 0; j < ITEMS; ++j) {
+        int pos = first + j * 32;
+        if (pos >= width) continue;
+        double rank = __longlong_as_double(0x7ff8000000000000ll);
+        if (keys[j] != FULL) {
+            int edges = bounds64(x, shared, pos, keys[j], ids[j]);
+            rank = 0.5 * ((edges >> 16) + (edges & 65535) + 2);
+        }
+        out[row * width + ids[j]] = rank;
+    }
+}
+#endif
+#elif defined(PORTFOLIO)
 extern "C" __global__ __launch_bounds__(THREADS)
 void portfolio_order(const float *factor, const unsigned char *mask, int *indices, int *ranks, int *counts,
                      i64 time, i64 width, i64 start, i64 period, i64 rows, i64 masked, i64 top) {

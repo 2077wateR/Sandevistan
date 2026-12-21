@@ -1,4 +1,4 @@
-"""Runtime scalar epilogues for standalone FP32 stores."""
+"""Runtime scalar epilogues for standalone stores."""
 
 from typing import NamedTuple
 
@@ -54,3 +54,14 @@ def _finish(value, scale, bias, flags):
         else:
             result = _transform(result.to(tl.float64), scale, bias, flags).to(tl.float32)
     return result
+
+
+@triton.jit
+def _finish_as(value, scale, bias, flags, dtype: tl.constexpr):
+    if dtype == tl.float64:
+        result = value.to(tl.float64)
+        if flags != 0:
+            result = _transform(result, scale, bias, flags)
+        return result
+    else:
+        return _finish(value, scale, bias, flags)

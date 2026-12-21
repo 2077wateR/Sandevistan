@@ -6,7 +6,7 @@ import torch
 import triton
 import triton.language as tl
 
-from .epilogue import EPILOGUE_ARGS, IDENTITY_EPILOGUE, _finish
+from .epilogue import EPILOGUE_ARGS, IDENTITY_EPILOGUE, _finish_as
 from .ir import _EXTREMA_OPS, _PAIR_WINDOW_OPS
 from .ops_triton import _accumulate
 
@@ -73,7 +73,7 @@ def _rolling_sum_pass(x, out, T, N, d, xb, xt, xn, scale, bias, flags, BLOCK: tl
         if WEIGHTED:
             value = ((weighted + weighted_error) + weighted_tail) * normalization
         value = tl.where((row >= d - 1) & (missing == 0), value, float("nan"))
-        tl.store(out + (batch * T + row) * N + cols, _finish(value, scale, bias, flags), mask)
+        tl.store(out + (batch * T + row) * N + cols, _finish_as(value, scale, bias, flags, out.dtype.element_ty), mask)
 
 
 @triton.jit(do_not_specialize=(*_X_SCALARS, *EPILOGUE_ARGS), do_not_specialize_on_alignment=("x", "out"))
@@ -93,6 +93,38 @@ def _decay_linear_kernel(x, out, T: tl.int64, N: tl.int64, d: tl.int64,
 
 
 @triton.jit
+def _double_position(T, N, BLOCK: tl.constexpr):
+    # T includes the input history. Only materialize this tile's new dates.
+    blocks = tl.cdiv(N, BLOCK)
+    rows = tl.num_programs(0) // blocks
+    index = tl.program_id(0).to(tl.int64)
+    batch = tl.program_id(1).to(tl.int64)
+    cols = (index % blocks) * BLOCK + tl.arange(0, BLOCK)
+    row = index // blocks
+    return batch, T - rows + row, cols, (batch * rows + row) * N + cols
+
+
+@triton.jit
+def _double_sum(x, out, T: tl.int64, N: tl.int64, d: tl.int64, xb: tl.int64, xt: tl.int64, xn: tl.int64,
+                scale: tl.float64, bias: tl.float64, flags: tl.int32, BLOCK: tl.constexpr):
+    batch, row, cols, dest = _double_position(T, N, BLOCK)
+    mask = cols < N
+    total = tl.zeros((BLOCK,), tl.float64)
+    error = tl.zeros((BLOCK,), tl.float64)
+    tail = tl.zeros((BLOCK,), tl.float64)
+    valid = tl.full((BLOCK,), False, tl.int1)
+    if row >= d - 1:
+        valid = tl.full((BLOCK,), True, tl.int1)
+        start = batch * xb + (row - d + 1) * xt + cols * xn
+        for i in range(d):
+            value = tl.load(x + start + i * xt, mask, 0.)
+            valid &= tl.abs(value) < float("inf")
+            total, error, tail = _add_compensated(total, error, tail, value)
+    result = tl.where(valid, (total + error) + tail, float("nan"))
+    tl.store(out + dest, _finish_as(result, scale, bias, flags, tl.float64), mask)
+
+
+@triton.jit
 def _scan_position(T, N, BLOCK: tl.constexpr):
     n_tiles = tl.cdiv(N, BLOCK)
     program = tl.program_id(0).to(tl.int64)
@@ -107,7 +139,10 @@ def _rolling_prod_kernel(x, out, T: tl.int64, N: tl.int64, d: tl.int64,
                          xb: tl.int64, xt: tl.int64, xn: tl.int64,
                          epilogue_scale: tl.float64, epilogue_bias: tl.float64, epilogue_flags: tl.int32,
                          BLOCK: tl.constexpr):
-    batch, row, cols, dest = _scan_position(T, N, BLOCK)
+    if x.dtype.element_ty == tl.float64:
+        batch, row, cols, dest = _double_position(T, N, BLOCK)
+    else:
+        batch, row, cols, dest = _scan_position(T, N, BLOCK)
     mask = cols < N
     product = tl.full((BLOCK,), float("nan"), tl.float64)
     if row >= d - 1:
@@ -119,7 +154,7 @@ def _rolling_prod_kernel(x, out, T: tl.int64, N: tl.int64, d: tl.int64,
             product *= sample
             complete &= tl.abs(sample) < float("inf")
         product = tl.where(complete, product, float("nan"))
-    tl.store(out + dest, _finish(product, epilogue_scale, epilogue_bias, epilogue_flags), mask)
+    tl.store(out + dest, _finish_as(product, epilogue_scale, epilogue_bias, epilogue_flags, out.dtype.element_ty), mask)
 
 
 @triton.jit(
@@ -134,7 +169,10 @@ def _rolling_extrema_kernel(x, out_max, out_min, out_argmax, out_argmin,
                             epilogue_scale_2: tl.float64, epilogue_bias_2: tl.float64, epilogue_flags_2: tl.int32,
                             epilogue_scale_3: tl.float64, epilogue_bias_3: tl.float64, epilogue_flags_3: tl.int32,
                             BLOCK: tl.constexpr, OUTPUTS: tl.constexpr):
-    batch, row, cols, dest = _scan_position(T, N, BLOCK)
+    if x.dtype.element_ty == tl.float64:
+        batch, row, cols, dest = _double_position(T, N, BLOCK)
+    else:
+        batch, row, cols, dest = _scan_position(T, N, BLOCK)
     mask = cols < N
     valid = tl.full((BLOCK,), False, tl.int1)
     maximum = tl.full((BLOCK,), -float("inf"), tl.float64)
@@ -157,16 +195,16 @@ def _rolling_extrema_kernel(x, out_max, out_min, out_argmax, out_argmin,
                 minimum = tl.where(take, value, minimum)
     if OUTPUTS & 1:
         value = tl.where(valid, maximum, float("nan"))
-        tl.store(out_max + dest, _finish(value, epilogue_scale_0, epilogue_bias_0, epilogue_flags_0), mask)
+        tl.store(out_max + dest, _finish_as(value, epilogue_scale_0, epilogue_bias_0, epilogue_flags_0, out_max.dtype.element_ty), mask)
     if OUTPUTS & 2:
         value = tl.where(valid, minimum, float("nan"))
-        tl.store(out_min + dest, _finish(value, epilogue_scale_1, epilogue_bias_1, epilogue_flags_1), mask)
+        tl.store(out_min + dest, _finish_as(value, epilogue_scale_1, epilogue_bias_1, epilogue_flags_1, out_min.dtype.element_ty), mask)
     if OUTPUTS & 4:
-        value = tl.where(valid, argmax.to(tl.float32), float("nan"))
-        tl.store(out_argmax + dest, _finish(value, epilogue_scale_2, epilogue_bias_2, epilogue_flags_2), mask)
+        value = tl.where(valid, argmax.to(out_argmax.dtype.element_ty), float("nan"))
+        tl.store(out_argmax + dest, _finish_as(value, epilogue_scale_2, epilogue_bias_2, epilogue_flags_2, out_argmax.dtype.element_ty), mask)
     if OUTPUTS & 8:
-        value = tl.where(valid, argmin.to(tl.float32), float("nan"))
-        tl.store(out_argmin + dest, _finish(value, epilogue_scale_3, epilogue_bias_3, epilogue_flags_3), mask)
+        value = tl.where(valid, argmin.to(out_argmin.dtype.element_ty), float("nan"))
+        tl.store(out_argmin + dest, _finish_as(value, epilogue_scale_3, epilogue_bias_3, epilogue_flags_3, out_argmin.dtype.element_ty), mask)
 
 
 @triton.jit(do_not_specialize=(*_X_SCALARS, *EPILOGUE_ARGS), do_not_specialize_on_alignment=("x", "out"))
@@ -174,7 +212,10 @@ def _ts_rank_kernel(x, out, T: tl.int64, N: tl.int64, d: tl.int64,
                     xb: tl.int64, xt: tl.int64, xn: tl.int64,
                     epilogue_scale: tl.float64, epilogue_bias: tl.float64, epilogue_flags: tl.int32,
                     BLOCK: tl.constexpr):
-    batch, row, cols, dest = _scan_position(T, N, BLOCK)
+    if x.dtype.element_ty == tl.float64:
+        batch, row, cols, dest = _double_position(T, N, BLOCK)
+    else:
+        batch, row, cols, dest = _scan_position(T, N, BLOCK)
     mask = cols < N
     value = tl.full((BLOCK,), float("nan"), tl.float64)
     if row >= d - 1:
@@ -190,7 +231,7 @@ def _ts_rank_kernel(x, out, T: tl.int64, N: tl.int64, d: tl.int64,
             equal += (past == latest).to(tl.int64)
         rank = (less.to(tl.float64) + 0.5 * (equal + 1).to(tl.float64)) / d.to(tl.float64)
         value = tl.where(valid, rank, float("nan"))
-    tl.store(out + dest, _finish(value, epilogue_scale, epilogue_bias, epilogue_flags), mask)
+    tl.store(out + dest, _finish_as(value, epilogue_scale, epilogue_bias, epilogue_flags, out.dtype.element_ty), mask)
 
 
 @triton.jit
@@ -212,7 +253,10 @@ def _rolling_pair_kernel(x, y, out_cov, out_corr, T: tl.int64, N: tl.int64, d: t
                          epilogue_scale_0: tl.float64, epilogue_bias_0: tl.float64, epilogue_flags_0: tl.int32,
                          epilogue_scale_1: tl.float64, epilogue_bias_1: tl.float64, epilogue_flags_1: tl.int32,
                          BLOCK: tl.constexpr, OUTPUTS: tl.constexpr):
-    batch, row, cols, dest = _scan_position(T, N, BLOCK)
+    if x.dtype.element_ty == tl.float64:
+        batch, row, cols, dest = _double_position(T, N, BLOCK)
+    else:
+        batch, row, cols, dest = _scan_position(T, N, BLOCK)
     mask = cols < N
     cov = tl.full((BLOCK,), float("nan"), tl.float64)
     corr = tl.full((BLOCK,), float("nan"), tl.float64)
@@ -252,9 +296,9 @@ def _rolling_pair_kernel(x, y, out_cov, out_corr, T: tl.int64, N: tl.int64, d: t
             rho = xy / tl.sqrt(tl.where(ready, xx * yy, 1.0))
             corr = tl.where(ready, tl.minimum(tl.maximum(rho, -1.0), 1.0), float("nan"))
     if OUTPUTS & 1:
-        tl.store(out_cov + dest, _finish(cov, epilogue_scale_0, epilogue_bias_0, epilogue_flags_0), mask)
+        tl.store(out_cov + dest, _finish_as(cov, epilogue_scale_0, epilogue_bias_0, epilogue_flags_0, out_cov.dtype.element_ty), mask)
     if OUTPUTS & 2:
-        tl.store(out_corr + dest, _finish(corr, epilogue_scale_1, epilogue_bias_1, epilogue_flags_1), mask)
+        tl.store(out_corr + dest, _finish_as(corr, epilogue_scale_1, epilogue_bias_1, epilogue_flags_1, out_corr.dtype.element_ty), mask)
 
 
 @triton.jit
@@ -305,12 +349,12 @@ def _store_pair_moments(cov_ptr, corr_ptr, dest, mask, valid, xx, yy, xy, min_va
                         s0, b0, f0, s1, b1, f1, OUTPUTS: tl.constexpr):
     if OUTPUTS & 1:
         cov = tl.where(valid, xy * inv_cov, float("nan"))
-        tl.store(cov_ptr + dest, _finish(cov, s0, b0, f0), mask)
+        tl.store(cov_ptr + dest, _finish_as(cov, s0, b0, f0, cov_ptr.dtype.element_ty), mask)
     if OUTPUTS & 2:
         ready = valid & (xx > min_variance) & (yy > min_variance)
         rho = xy / tl.sqrt(tl.where(ready, xx * yy, 1.0))
         corr = tl.where(ready, tl.minimum(tl.maximum(rho, -1.0), 1.0), float("nan"))
-        tl.store(corr_ptr + dest, _finish(corr, s1, b1, f1), mask)
+        tl.store(corr_ptr + dest, _finish_as(corr, s1, b1, f1, corr_ptr.dtype.element_ty), mask)
 
 
 @triton.jit(
@@ -504,16 +548,16 @@ def _rolling_extrema_van_herk_kernel(
         dest = dest_base + row * N
         if OUTPUTS & 1:
             value = tl.where(valid, best_max, float("nan"))
-            tl.store(out_max + dest, _finish(value, epilogue_scale_0, epilogue_bias_0, epilogue_flags_0), mask)
+            tl.store(out_max + dest, _finish_as(value, epilogue_scale_0, epilogue_bias_0, epilogue_flags_0, out_max.dtype.element_ty), mask)
         if OUTPUTS & 2:
             value = tl.where(valid, best_min, float("nan"))
-            tl.store(out_min + dest, _finish(value, epilogue_scale_1, epilogue_bias_1, epilogue_flags_1), mask)
+            tl.store(out_min + dest, _finish_as(value, epilogue_scale_1, epilogue_bias_1, epilogue_flags_1, out_min.dtype.element_ty), mask)
         if OUTPUTS & 4:
             value = tl.where(valid, (idx_max - start).to(tl.float32), float("nan"))
-            tl.store(out_argmax + dest, _finish(value, epilogue_scale_2, epilogue_bias_2, epilogue_flags_2), mask)
+            tl.store(out_argmax + dest, _finish_as(value, epilogue_scale_2, epilogue_bias_2, epilogue_flags_2, out_argmax.dtype.element_ty), mask)
         if OUTPUTS & 8:
             value = tl.where(valid, (idx_min - start).to(tl.float32), float("nan"))
-            tl.store(out_argmin + dest, _finish(value, epilogue_scale_3, epilogue_bias_3, epilogue_flags_3), mask)
+            tl.store(out_argmin + dest, _finish_as(value, epilogue_scale_3, epilogue_bias_3, epilogue_flags_3, out_argmin.dtype.element_ty), mask)
 
 
 _STREAMING = {"rolling_sum": _rolling_sum_kernel, "decay_linear": _decay_linear_kernel}
@@ -607,13 +651,18 @@ def _launch_van_herk(x, shape, dimensions, pointers, dtypes, tile, scalars, flag
             )
 
 
-def execute(operations, operands, shape, window, ddof, *, block_n, epilogues=(), incremental=True):
+def execute(operations, operands, shape, window, ddof, *, block_n, epilogues=(), incremental=True, dtype=torch.float32,
+            output_rows=None):
     """Launch one non-specialized binary per operation and output layout."""
     x = operands[0]
     t, n = shape[-2:]
+    if output_rows is not None:
+        if dtype != torch.float64 or operations[0] == "decay_linear" or not 0 < output_rows <= t:
+            raise ValueError("Invalid rolling output block")
+        shape = (*shape[:-2], output_rows, n)
     if window > t:
-        return tuple(torch.full(shape, torch.nan, dtype=torch.float32, device=x.device) for _ in operations)
-    outputs = tuple(torch.empty(shape, dtype=torch.float32, device=x.device) for _ in operations)
+        return tuple(torch.full(shape, torch.nan, dtype=dtype, device=x.device) for _ in operations)
+    outputs = tuple(torch.empty(shape, dtype=dtype, device=x.device) for _ in operations)
     epilogues = epilogues or (IDENTITY_EPILOGUE,) * len(outputs)
     batch = shape[0] if len(shape) == 3 else 1
     if not batch or not n:
@@ -622,10 +671,15 @@ def execute(operations, operands, shape, window, ddof, *, block_n, epilogues=(),
     grid = (blocks * t * batch,)
     op = operations[0]
     dimensions = (t, n, window)
-    use_large_window = incremental and window >= _LARGE_WINDOW
+    use_large_window = incremental and window >= _LARGE_WINDOW and dtype != torch.float64
+    if dtype == torch.float64:
+        grid = (blocks * shape[-2], batch)
     pair_blocks = triton.cdiv(n, _PAIR_BLOCK)
     with _LAUNCH_LOCK, torch.cuda.device(x.device):
-        if op in _STREAMING:
+        if op == "rolling_sum" and dtype == torch.float64:
+            _double_sum[grid](x, outputs[0], *dimensions, *_strides(x), *epilogues[0],
+                              BLOCK=block_n, enable_fp_fusion=False)
+        elif op in _STREAMING:
             _STREAMING[op][(blocks, batch)](
                 x, outputs[0], *dimensions, *_strides(x), *epilogues[0],
                 BLOCK=block_n, enable_fp_fusion=False,

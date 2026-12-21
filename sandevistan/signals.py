@@ -6,7 +6,12 @@ from dataclasses import dataclass
 import torch
 import triton
 
-from ._signals_triton import _execute_signals, _signal_moments, _signal_totals
+from ._signals_triton import (
+    STATE_ROWS,
+    _execute_signals,
+    _signal_moments,
+    _signal_totals,
+)
 from .backtest import (
     BacktestMetrics,
     BacktestResult,
@@ -58,20 +63,30 @@ def _summarize(totals, assets, events=None, annual_periods=252):
 def _run_signals(signal, close, terminal, mask, rules, start, lag, *, capture=False, annual_periods=252):
     """All prices except the final settlement share the indicator input panel."""
     t, n = close.shape
-    batch, days = signal.shape[0], t - start
+    batch, days = len(rules), t - start
     tiles = triton.cdiv(n, _BLOCK)
     size = 2 * days + _STATS
     device = close.device
     partials = torch.empty((batch, size, tiles), dtype=torch.float64, device=device)
     totals = torch.empty((batch, size), dtype=torch.float64, device=device)
     events = torch.empty((batch, days, n), dtype=torch.uint8, device=device) if capture else None
-    # compute_grid broadcasts parameter-independent inputs with stride zero.
+    from ._grid_tiles import FactorTiles, day_blocks
+
     with torch.cuda.device(device):
-        _execute_signals[(tiles, batch)](
-            signal, close, terminal, mask, rules, partials, events if capture else mask,
-            t, n, start, lag, tiles, signal.stride(0), BLOCK=_BLOCK, CAPTURE=capture,
-            num_warps=4, enable_fp_fusion=False,
-        )
+        tiled = isinstance(signal, FactorTiles)
+        state = close.new_empty((batch, STATE_ROWS, n)) if tiled else mask
+        # Lag shifts the observation calendar, never the clock used for risk checks.
+        origin = start - lag
+        blocks = day_blocks(t - lag, origin) if tiled else [(origin, t - lag)]
+        for left, right in blocks:
+            action = signal.block(left, right) if tiled else signal
+            if left >= origin:
+                _execute_signals[(tiles, batch)](
+                    action, close, terminal, mask, rules, partials, events if capture else mask,
+                    t, n, start, lag, tiles, action.stride(0), state, left - origin, right - origin,
+                    BLOCK=_BLOCK, CAPTURE=capture, TILED=tiled, num_warps=4, enable_fp_fusion=False,
+                )
+            del action
         _signal_totals[(batch * size,)](partials, totals, tiles, WIDTH=triton.next_power_of_2(tiles),
                                         num_warps=1, enable_fp_fusion=False)
     return _summarize(totals, n, events, annual_periods)

@@ -3,12 +3,17 @@
 import triton
 import triton.language as tl
 
+# Per-asset execution state, including pending exits and cumulative statistics.
+STATE_ROWS = 11
+_STATE_ROWS = tl.constexpr(STATE_ROWS)
 
-@triton.jit
+
+@triton.jit(do_not_specialize=("First", "End", "Stride"))
 def _execute_signals(
     Signal, Close, Terminal, Mask, Rules, Partials, Events,
     T: tl.int32, N: tl.int32, Start: tl.int32, Lag: tl.int32, Tiles: tl.int32, Stride: tl.int64,
-    BLOCK: tl.constexpr, CAPTURE: tl.constexpr,
+    State, First: tl.int32, End: tl.int32,
+    BLOCK: tl.constexpr, CAPTURE: tl.constexpr, TILED: tl.constexpr,
 ):
     tile = tl.program_id(0)
     batch = tl.program_id(1).to(tl.int64)
@@ -33,14 +38,28 @@ def _execute_signals(
     costs = tl.full((BLOCK,), 0., tl.float64)
     durations = tl.full((BLOCK,), 0, tl.int32)
     dest = Partials + batch * (2 * days + 7) * Tiles + tile
-    current = tl.load(Close + Start * N + n, live, 0.).to(tl.float64)
+    current = tl.load(Close + (Start + First) * N + n, live, 0.).to(tl.float64)
     # No position is imported from the warm-up period.
     mark = tl.full((BLOCK,), 0., tl.float64)
-    for day in range(days):
+    slot = State + batch * _STATE_ROWS * N + n
+    if TILED and First != 0:
+        cash = tl.load(slot, live, 0.)
+        basis = tl.load(slot + N, live, 0.)
+        mark = tl.load(slot + 2 * N, live, 0.)
+        entered = tl.load(slot + 3 * N, live, 0.).to(tl.int32)
+        pending = tl.load(slot + 4 * N, live, 0.).to(tl.int32)
+        count = tl.load(slot + 5 * N, live, 0.).to(tl.int32)
+        wins = tl.load(slot + 6 * N, live, 0.).to(tl.int32)
+        losses = tl.load(slot + 7 * N, live, 0.).to(tl.int32)
+        gains = tl.load(slot + 8 * N, live, 0.)
+        costs = tl.load(slot + 9 * N, live, 0.)
+        durations = tl.load(slot + 10 * N, live, 0.).to(tl.int32)
+    for day in range(First, End):
         t = Start + day
         valid = (current > 0) & (current < float("inf"))
         can = tl.load(Mask + t * N + n, live, 0).to(tl.int1) & valid
-        action = tl.load(Signal + batch * Stride + (t - Lag) * N + n,
+        observation = day - First if TILED else t - Lag
+        action = tl.load(Signal + batch * Stride + observation * N + n,
                          live & (t >= Lag), 0.)
         held = basis > 0
         age = day - entered
@@ -85,6 +104,19 @@ def _execute_signals(
         tl.store(dest + day * Tiles, tl.sum(equity, 0))
         tl.store(dest + (days + day) * Tiles, tl.sum(traded, 0))
         current = nxt
+    if TILED and End < days:
+        tl.store(slot, cash, live)
+        tl.store(slot + N, basis, live)
+        tl.store(slot + 2 * N, mark, live)
+        tl.store(slot + 3 * N, entered, live)
+        tl.store(slot + 4 * N, pending, live)
+        tl.store(slot + 5 * N, count, live)
+        tl.store(slot + 6 * N, wins, live)
+        tl.store(slot + 7 * N, losses, live)
+        tl.store(slot + 8 * N, gains, live)
+        tl.store(slot + 9 * N, costs, live)
+        tl.store(slot + 10 * N, durations, live)
+        return
     stats = dest + 2 * days * Tiles
     tl.store(stats, tl.sum(count, 0))
     tl.store(stats + Tiles, tl.sum(wins, 0))

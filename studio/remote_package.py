@@ -94,7 +94,7 @@ def session(package):
         raise ValueError(f"远端运行包启动或执行失败，请检查 SSH、{folder}的写入与执行权限和 NVIDIA 驱动") from None
 
 
-def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, fixed_ranks=None, signals=None,
+def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, signals=None,
                 prefetch=None, stats=None):
     """Stream ordered replies while preparing at most one further assignment."""
     import numpy as np
@@ -119,8 +119,7 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, fixed_r
             if hits:
                 # Lower only one representative. It supplies this request's
                 # period, sizes, cutoffs and fee-independent portfolio kernel.
-                programs = _programs(resident, *hits[0], data, metrics, start, portfolio, aligned,
-                                     fixed_ranks, replay=True)
+                programs = _programs(resident, *hits[0], data, metrics, start, portfolio, replay=True)
                 built = next(programs, None)
                 if built is not None:
                     (program, _, outputs), _, _ = built
@@ -133,7 +132,7 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, fixed_r
         scores = ScoreGroups(queue)
         for expr, indices, vectors in assignment:
             for built, group, params in _programs(
-                resident, expr, indices, vectors, data, metrics, start, portfolio, aligned, fixed_ranks,
+                resident, expr, indices, vectors, data, metrics, start, portfolio,
             ):
                 program, bindings, outputs = built
                 rules = bindings.pop("rules", None)
@@ -180,70 +179,68 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, fixed_r
                                reduction_rows=getattr(part, "reduction_rows", None))
 
 
-def _programs(resident, expr, indices, vectors, data, metrics, start, portfolio, aligned, fixed_ranks,
+def _programs(resident, expr, indices, vectors, data, metrics, start, portfolio,
               *, replay=False):
-    from sandevistan._remote_plan import (
-        UnsupportedRemoteStage,
-        build_program,
-        split_plan,
-    )
-    from sandevistan.runtime import _grid_plan, _grid_reuse_workspace, compute_grid
+    import torch
 
-    plan, config, prepared = _grid_plan(expr, None)
+    from sandevistan._grid_tiles import PARAM_BATCH
+    from sandevistan._remote_plan import UnsupportedRemoteStage, split_plan
+    from sandevistan._remote_tiles import build_tiled_program
+    from sandevistan.runtime import _grid_plan
+
+    plan, config, prepared = _grid_plan(expr, None, storage_dtype=torch.float64)
     worker = resident.worker
     daily = getattr(worker, "daily", None)
     signals = metrics == ("signals",)
     single = len(indices) == 1 or (signals and not plan.param_slots)
 
-    def build(split, *, optimize_scores=False, slots=0):
-        return build_program(
-            resident, plan, prepared, split, config, data, metrics, start, portfolio,
-            False, aligned, daily=True, score_suffix=not signals, optimize_scores=optimize_scores,
-            order_slots=slots,
+    def build(split, *, optimize_scores=False, slots=0, controller=None):
+        return build_tiled_program(
+            resident, plan, prepared, split, config, data, start, portfolio,
+            optimize_scores=optimize_scores, order_slots=slots, controller=controller,
         )
 
-    # Keep the authorized raw inputs stable across changing fixed periods.
-    # Unsupported or oversized fixed stages can still run on the controller.
-    if daily is not None or signals or (fixed_ranks is not None and worker.supports_bulk):
-        try:
-            remote = split_plan(plan, prepared, config, metrics, portfolio, single=single, native_inputs=True)
-        except UnsupportedRemoteStage:
-            remote = None
-        if remote is not None:
-            optimize_scores = not signals and worker.supports_pipeline
-            slots = resident.order_slots if optimize_scores and not plan.param_slots and single else 0
-            built = build(remote, optimize_scores=optimize_scores, slots=slots)
-            if replay:
-                if resident.replay_orders(built[0]):
-                    yield built, indices, vectors
-                return
-            if slots and not resident.fits(built[0], 16):
-                resident.order_slots = 0
-                built = build(remote, optimize_scores=optimize_scores)
-            fits = resident.fits(built[0], len(indices) if optimize_scores else 1)
-            if not fits and optimize_scores:
-                # A missing optional cache must not force the factor back onto the controller.
-                built = build(remote)
-                fits = resident.fits(built[0])
-            if fits:
-                if daily is not None:
-                    daily.stats["remoteFactors"] += len(indices)
-                yield built, indices, vectors
-                return
-        if replay:
-            return
-        if daily is not None:
-            daily.stats["localFactors"] += len(indices)
-
-    if fixed_ranks is not None and daily is None:
-        workspace = _grid_reuse_workspace(plan, prepared[0], 1)
-        plan, prepared = fixed_ranks.apply(plan, config, prepared, workspace)
     try:
-        split = split_plan(plan, prepared, config, metrics, portfolio, single=single)
+        remote = split_plan(plan, prepared, config, metrics, portfolio, single=single, native_inputs=True)
     except UnsupportedRemoteStage:
-        for pos, index in enumerate(indices):
-            params = {key: [values[pos]] for key, values in vectors.items()}
-            factor = compute_grid(expr, params or {"combination": [index]})[0]
-            yield build(([], {plan.root_gids[0]: factor})), [index], params
-    else:
-        yield build(split), indices, vectors
+        remote = None
+    if remote is not None:
+        optimize_scores = not signals and worker.supports_pipeline
+        slots = resident.order_slots if optimize_scores and not plan.param_slots and single else 0
+        built = build(remote, optimize_scores=optimize_scores, slots=slots)
+        if replay:
+            if resident.replay_orders(built[0]):
+                yield built, indices, vectors
+            return
+        if slots and not resident.fits(built[0], PARAM_BATCH):
+            resident.order_slots = 0
+            built = build(remote, optimize_scores=optimize_scores)
+        fits = resident.fits(built[0], len(indices))
+        if not fits and optimize_scores:
+            # The optional rank caches must never displace the actual computation.
+            built = build(remote)
+            fits = resident.fits(built[0])
+        if fits:
+            if daily is not None:
+                daily.stats["remoteFactors"] += len(indices)
+            yield built, indices, vectors
+            return
+    if replay:
+        return
+    if daily is not None:
+        daily.stats["localFactors"] += len(indices)
+    # Prefer moving just fixed preprocessing to the controller. This keeps
+    # parameter vectors together, including their original summary reductions.
+    if plan.param_slots and plan.root_gids[0] in plan.batched_gids:
+        try:
+            split = split_plan(plan, prepared, config, metrics, portfolio, single=single,
+                               storage_dtype=torch.float64)
+        except UnsupportedRemoteStage:
+            pass
+        else:
+            yield build(split), indices, vectors
+            return
+    # A controller-only operation still executes on the same FP64 tiles.
+    # Keep just the current score tile on either side of the connection.
+    params = vectors or {"combination": indices}
+    yield build(([], {}), controller=params), indices, vectors

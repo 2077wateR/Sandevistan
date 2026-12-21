@@ -79,7 +79,7 @@ def _correlation(cov, vx, vy, count):
     # Triton 3.9 lowers a symmetric FP64 clamp to an unavailable LLVM
     # intrinsic for sm_90 and newer. Keep the bounds explicit.
     value = tl.minimum(tl.maximum(cov / denominator, -1.0), 1.0)
-    return tl.where(defined, value, float("nan")).to(tl.float32)
+    return tl.where(defined, value, float("nan"))
 
 
 @triton.jit
@@ -317,14 +317,14 @@ def _write_ranks(values, indices, ranks, paired, cached, source_row, target_row,
                 tl.where(value != prev, ordinal - eligible.to(tl.int32) + 1, 0), 0, _scan_max,
             )
             right = tl.associative_scan(tl.where(value != following, ordinal, BLOCK), 0, _scan_min, reverse=True)
-            wr = tl.where(eligible, (left + right).to(tl.float32) * 0.5, float("nan"))
+            wr = tl.where(eligible, (left + right).to(ranks.dtype.element_ty) * 0.5, float("nan"))
             tl.store(ranks + target_row + original, wr, mask=mask)
     else:
         prev = tl.load(values + source_row + col - 1, mask=mask & (col > 0), other=float("inf"))
         following = tl.load(values + source_row + col + 1, mask=col + 1 < n, other=float("inf"))
         left = tl.associative_scan(tl.where(value != prev, col, 0), 0, _scan_max)
         right = tl.associative_scan(tl.where(value != following, col, BLOCK), 0, _scan_min, reverse=True)
-        rank = tl.where(eligible, (left + right).to(tl.float32) * 0.5 + 1.0, float("nan"))
+        rank = tl.where(eligible, (left + right).to(ranks.dtype.element_ty) * 0.5 + 1.0, float("nan"))
         tl.store(ranks + target_row + original, rank, mask=mask)
 
 
@@ -369,7 +369,7 @@ def _average_ranks(x: torch.Tensor) -> torch.Tensor:
     edge = torch.ones_like(values[..., :1], dtype=torch.bool)
     starts = torch.where(torch.cat((edge, breaks), dim=-1), cols, 0).cummax(dim=-1).values
     ends = torch.where(torch.cat((breaks, edge), dim=-1), cols, n).flip((-1,)).cummin(dim=-1).values.flip((-1,))
-    rank = ((starts + ends).float() * 0.5 + 1).masked_fill_(~values.isfinite(), torch.nan)
+    rank = ((starts + ends).to(x.dtype) * 0.5 + 1).masked_fill_(~values.isfinite(), torch.nan)
     return result.scatter_(dim=-1, index=indices, src=rank)
 
 
@@ -516,7 +516,8 @@ def _compact_spearman(device):
 
 def _daily_spearman(factors: torch.Tensor, returns: torch.Tensor, out: torch.Tensor, *, return_order=None) -> None:
     batch, t, n = factors.shape
-    if _HAS_GLUON_RANK and _PAIR_RANK_TILE_LIMIT < n <= _RANK_TILE_LIMIT:
+    fast_rank = _HAS_GLUON_RANK and factors.dtype == returns.dtype == torch.float32
+    if fast_rank and _PAIR_RANK_TILE_LIMIT < n <= _RANK_TILE_LIMIT:
         if _use_rank_radix(factors.device, n, batch * t, spearman=True):
             _launch_rank_radix(
                 _wide_spearman_radix_kernel, factors, batch * t, triton.next_power_of_2(n),
@@ -608,17 +609,21 @@ def _summarize_block(values):
     centered = torch.where(valid, sample - mean[:, None], 0.0)
     std = (centered.square().sum(dim=1) / (count - 1).clamp_min(1)).sqrt()
     ir = mean / std.masked_fill((count < 2) | (std == 0), torch.nan)
-    wins = (sample > 0).sum(dim=1) / safe_count
-    return (mean.masked_fill(count == 0, torch.nan).float(),
-            std.masked_fill(count < 2, torch.nan).float(), ir.float(),
-            wins.masked_fill(count == 0, torch.nan).float(), count)
+    wins = (sample > 0).sum(dim=1).to(values.dtype) / safe_count
+    return (mean.masked_fill(count == 0, torch.nan).to(values.dtype),
+            std.masked_fill(count < 2, torch.nan).to(values.dtype), ir.to(values.dtype),
+            wins.masked_fill(count == 0, torch.nan), count)
 
 
-def _summarize(daily: torch.Tensor, slices: dict[str, tuple[int, int]]) -> dict[str, SliceMetrics]:
+def _summarize(daily: torch.Tensor, slices: dict[str, tuple[int, int]], *,
+               reduction_rows=None) -> dict[str, SliceMetrics]:
     result = {}
     for name, (start, end) in slices.items():
         values = daily[:, start:end]
         per_tile = max(1, _SUMMARY_TILE_ELEMENTS // (end - start))
+        if reduction_rows is not None:
+            # Preserve the original reduction tree when independent grids share a batch.
+            per_tile = min(per_tile, reduction_rows)
         if values.shape[0] <= per_tile:
             result[name] = SliceMetrics(*_summarize_block(values))
         else:

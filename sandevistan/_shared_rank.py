@@ -57,11 +57,15 @@ def _kernel(sm, warps, items, name):
         source = Path(__file__).with_suffix(".cu").read_bytes()
         options = [f"--gpu-architecture=sm_{sm}".encode(), b"--std=c++17", b"--fmad=false",
                    f"-DTHREADS={warps * 32}".encode(), f"-DITEMS={items}".encode()]
-        if name == "portfolio_order":
+        if name.endswith("64"):
+            options.append(b"-DWIDE_DOUBLE")
+        if name in ("portfolio_order", "portfolio_order64"):
             options.append(b"-DPORTFOLIO")
-        elif name == "factor_rank":
+        elif name in ("factor_rank", "factor_rank64"):
             options.append(b"-DFACTOR")
-        elif name != "ordered_spearman":
+        elif name == "return_order64":
+            options.append(b"-DORDER")
+        elif name not in ("ordered_spearman", "pair_rank64"):
             raise ValueError(f"Unknown rank kernel {name}")
         # Each Studio job has a fresh process. Reuse Triton's atomic file
         # cache across jobs, including the compiler version in the key.

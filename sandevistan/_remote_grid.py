@@ -71,7 +71,7 @@ def _summaries(outputs, device, portfolio, start, aligned, *, reduction_rows=Non
 
     def slices(metric):
         if metric in daily:
-            return _summarize(daily[metric], aligned)
+            return _summarize(daily[metric], aligned, reduction_rows=reduction_rows)
         if (packed := daily.get(metric + "_summary")) is not None:
             values = packed.view(-1, len(aligned), 5)
             return {name: SliceMetrics(*values[:, index].unbind(-1)) for index, name in enumerate(aligned)}

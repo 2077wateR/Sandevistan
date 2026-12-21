@@ -1,88 +1,110 @@
-"""Share scoring work within one Studio claim and one immutable market window."""
+"""Score 32 trading days at a time with one persistent portfolio per parameter."""
 
 import torch
 
+from sandevistan import _backtest_triton as bt
 from sandevistan import _order_cache as orders
 from sandevistan import runtime as rt
-from sandevistan._factor_metrics import (
-    _RETURN_SORT_ELEMENTS,
-    cache_tie_bounds,
-    daily_wide_factor_spearman,
-    prepare_wide_return_order,
+from sandevistan._grid_ranks import WideRanks
+from sandevistan._grid_tiles import DAY_BLOCK, PARAM_BATCH, FactorTiles, day_blocks
+from sandevistan.backtest import (
+    _TRITON_MASK_MAX_WIDTH,
+    _rank_parameters,
+    _rank_tile,
+    _wide_masked_tile,
 )
 
 
 def _capacity(fwd, portfolio, masked):
     t, n = fwd.shape
     room = rt._device_room(fwd.device, rt._grid_memory(fwd.device))
-    # Account for both the live factors and their contiguous scoring copy,
-    # ordered returns, sort scratch and summaries. Leave room for the plans
-    # themselves, which still go through the usual automatic chunk planner.
-    order = 16 * t * n + 48 * min(_RETURN_SORT_ELEMENTS, t * n)
-    per_row = 4 * t * n * (2 + rt._rank_ic_scratch_planes(n, True)) + 128 * t
-    for cap in (32, 16, 8, 4, 2, 1):
-        workspace = rt._portfolio_workspace_bytes(n, portfolio, masked=masked, tile_scale=4 if cap >= 16 else 1)
-        if order + cap * per_row + workspace <= room // 2:
-            return cap
-    return 0
+    # Sort scratch, score copies and paired FP64 ranks all live for one tile.
+    per_row = 128 * min(t, DAY_BLOCK) * n + 16 * n + 128 * t
+    return min(PARAM_BATCH, max(0, room // (2 * per_row)))
 
 
 class _Orders:
-    """One immutable grid. IDs become readable only after both CUDA stores."""
+    """Publish a cached parameter only after all of its tiles have been stored."""
 
     def __init__(self, labels, count):
         self.present = set()
         days, n = labels.shape
         self.ranks = labels.new_empty((count, days, n), dtype=torch.uint16)
-        self.stats = labels.new_empty((count, days, 3), dtype=torch.float32)
+        self.stats = labels.new_empty((count, days, 3), dtype=torch.float64)
 
-    def store(self, ids, scores, mask, ic, ric, top):
-        from sandevistan._shared_rank import masked_kernel, masked_ranks
-        from sandevistan.backtest import _rank_tile
-
-        size, days, n = scores.shape
-        compiled = masked_kernel(scores, mask)
-        if compiled:
-            counts, ranks = masked_ranks(compiled, scores, mask, 0, 1, days, top)
-        else:
-            _, counts, ranks = _rank_tile(scores, mask, descending=top)
+    def store(self, ids, scores, mask, ic, ric, top, first=0):
+        size, length, n = scores.shape
+        _, counts, ranks = _rank_tile(scores, mask, descending=top)
         keys = torch.as_tensor(ids, dtype=torch.int32, device=scores.device)
-        orders.save_orders[(days, size)](
-            keys, self.ranks, self.stats, ranks, counts, ic, ric, days, n, BLOCK=512, num_warps=4,
+        orders.save_orders[(length, size)](
+            keys, self.ranks, self.stats, ranks, counts, ic, ric, self.ranks.shape[1], n, first,
+            BLOCK=512, num_warps=4,
         )
-        self.present.update(ids)
+        if first + length == self.ranks.shape[1]:
+            self.present.update(ids)
 
-    def load(self, ids, period):
+    def load(self, ids, period, first=0, stop=None):
         size, days, n = len(ids), *self.ranks.shape[1:]
+        length = (days if stop is None else stop) - first
         keys = torch.as_tensor(ids, dtype=torch.int32, device=self.ranks.device)
-        rows = (days + period - 1) // period
-        ic = self.stats.new_empty((size, days))
+        rows = len(range(-first % period, length, period))
+        ic = self.stats.new_empty((size, length))
         ric = torch.empty_like(ic)
         counts = self.stats.new_empty((size, rows), dtype=torch.int32)
         ranks = counts.new_empty((size, rows, n))
-        orders.load_orders[(days, size)](
-            keys, self.ranks, self.stats, ranks, counts, ic, ric, days, n, period, rows, BLOCK=512, num_warps=4,
+        orders.load_orders[(length, size)](
+            keys, self.ranks, self.stats, ranks, counts, ic, ric, days, n, period, rows, first,
+            BLOCK=512, num_warps=4,
         )
         return ic, ric, (counts, ranks)
 
 
+class _Portfolio:
+    """Apply only new rebalance rows. A holding interval may cross tile boundaries."""
+
+    def __init__(self, labels, mask, config, size):
+        self.labels, self.mask, self.config = labels, mask, config
+        self.period = min(len(labels), config.rebalance_every)
+        days, width = labels.shape
+        self.top = config.mode == "top_k"
+        self.wide = width > _TRITON_MASK_MAX_WIDTH
+        groups = 2 if self.wide and not self.top else 1
+        self.state = labels.new_zeros((size, groups, width))
+        self.gross = labels.new_empty((size, days))
+        self.turnover = torch.empty_like(self.gross)
+        self.parameters = _rank_parameters(config, width)
+
+    def apply(self, first, counts, ranks):
+        if counts.shape[1] == 0:
+            return
+        day = first + (-first % self.period)
+        if self.wide:
+            _wide_masked_tile(ranks, counts, self.labels, self.mask, self.state, self.gross, self.turnover,
+                              day, self.period, self.config, self.parameters)
+        else:
+            bt._masked_portfolio[(1, len(counts))](
+                ranks, counts, self.labels, self.mask, self.state, self.gross, self.turnover,
+                self.labels.shape[1], len(self.labels), self.period, day, counts.shape[1], 1,
+                *self.parameters, 0, *self.labels.stride(), *self.mask.stride(), COMBINED=not self.top,
+                num_warps=8, enable_fp_fusion=False,
+            )
+
+    def finish(self):
+        return self.gross.add_(self.turnover, alpha=-float(self.config.fee_rate)), self.turnover
+
+
 class WindowScores:
-    def __init__(self, fwd, mask, start, portfolio, fixed_ranks, *, window=None, count=0, stats=None):
-        self.fwd = fwd
-        self.labels = fwd[start:]
-        self.mask = mask
-        self.start = start
-        self.portfolio = portfolio
-        self.fixed_ranks = fixed_ranks
-        # An existing vector can contain 32 rows. Only merge smaller ones up
-        # to 16, so a full vector can still skip its unreported IC prefix.
-        self.capacity = _capacity(fwd, portfolio, mask is not None)
+    def __init__(self, fwd, mask, start, portfolio, fixed_ranks=None, *, window=None, count=0, stats=None):
+        self.source = fwd
+        self.fwd = fwd.double()
+        self.labels = self.fwd[start:]
+        self.mask = mask if mask is not None else torch.ones_like(fwd, dtype=torch.bool)
+        self.start, self.portfolio = start, portfolio
+        self.capacity = _capacity(fwd, portfolio, True)
         self.first = True
-        self.order = self.wide = None
-        self.version = None
-        self.cache = None
+        self.order = self.version = self.cache = None
         self.window, self.stats = window, stats
-        if window is not None and mask is not None:
+        if window is not None:
             if self.capacity and window.orders is None:
                 room = rt._device_room(fwd.device, rt._grid_memory(fwd.device))
                 if orders.fits(count, *self.labels.shape, room):
@@ -91,40 +113,31 @@ class WindowScores:
                     except (torch.OutOfMemoryError, MemoryError):
                         window.orders = False
             if window.orders:
-                # Allocation can change the ordinary factor budget. A hit
-                # requires only the selected ranks and portfolio workspace.
                 self.capacity = _capacity(fwd, portfolio, True)
-                room = rt._device_room(fwd.device, rt._grid_memory(fwd.device))
-                days, n = self.labels.shape
-                per = (4 * n + 4) * ((days - 1) // portfolio.rebalance_every + 1) + 16 * n + 256 * len(fwd)
-                self.hot_limit = min(32, max(self.capacity, room // (2 * per)))
                 if self.capacity:
                     self.cache = window.orders
                     self.stats["factorBytes"] = orders.order_bytes(count, *self.labels.shape)
                 else:
                     window.orders = False
-        self.limit = min(16, self.capacity)
 
     def bundles(self, groups):
-        # Never fetch the next claim while the current IDs are unreported.
-        # Preserve original reduction sizes, including a short last group.
+        # Never fetch the next claim until this claim's results have been emitted.
+        limit = max(1, self.capacity)
         if self.cache is not None:
             hits, misses = [], []
             for group in groups:
                 (hits if all(i in self.cache.present for i in group[1]) else misses).append(group)
-            # All axes in a cacheable formula are static, so each group
-            # corresponds to one ID. Keep the normal 32-row wire bound.
-            for i in range(0, len(hits), self.hot_limit):
-                yield hits[i:i + self.hot_limit]
+            for i in range(0, len(hits), limit):
+                yield hits[i:i + limit]
             groups = misses
         pending = []
         for group in groups:
             size = len(group[1])
-            if pending and (size != len(pending[0][1]) or (len(pending) + 1) * size > self.limit):
+            if pending and (size != len(pending[0][1]) or (len(pending) + 1) * size > limit):
                 yield pending
                 pending = []
             pending.append(group)
-            if self.first or size >= self.limit:
+            if self.first or size >= limit:
                 self.first = False
                 yield pending
                 pending = []
@@ -134,92 +147,129 @@ class WindowScores:
     def has_orders(self, tasks):
         return self.cache is not None and all(i in self.cache.present for _, ids, _ in tasks for i in ids)
 
-    @torch.no_grad()
-    def run(self, tasks, metrics):
-        size = sum(len(ids) for _, ids, _ in tasks)
-        hot = self.has_orders(tasks)
-        if size > (self.hot_limit if hot else self.capacity):
-            return None
-        try:
-            result = self._score(tasks, metrics, hot)
-            if result is not None:
+    def _factors(self, tasks, metrics):
+        plans = []
+        for expr, ids, vectors in tasks:
+            params = vectors or {"combination": ids}
+            if self.capacity:
+                plan = rt._grid_search(expr, params, self.fwd, metrics=metrics, defer_scores=True)
+                if plan is None:
+                    raise MemoryError("Factor batch does not fit")
+            else:
+                plan = FactorTiles.prepare(expr, params)
+            plans.append(plan)
+        return plans
+
+    def _metrics(self, scores, first, stop, mask, top):
+        labels = self.labels[first:stop]
+        ic = scores.new_empty(scores.shape[:2])
+        ric = torch.empty_like(ic)
+        rt._daily_pearson(scores, labels, ic)
+        order = self.order
+        if isinstance(order, WideRanks):
+            targets = order.paired(scores, labels, mask, first, top, ric)
+            return ic, ric, targets
+        if order is not None:
+            order = rt.grid_eval._ReturnOrder(order.values[first:stop], order.indices[first:stop], order.ranks[first:stop])
+        rt._daily_spearman(scores, labels, ric, return_order=order)
+        return ic, ric, None
+
+    def _score(self, tasks, metrics, hot):
+        ids = [i for _, group, _ in tasks for i in group]
+        size, days = len(ids), len(self.labels)
+        mask = self.mask[self.start:]
+        account = _Portfolio(self.labels, mask, self.portfolio, size)
+        ic = self.labels.new_empty((size, days))
+        ric = torch.empty_like(ic)
+        if not hot:
+            plans = self._factors(tasks, metrics)
+            version = None if self.source.is_inference() else self.source._version
+            if self.capacity and (version is None or version != self.version):
+                if self.cache is None and 4096 < self.labels.shape[1] <= 8192:
+                    self.order = WideRanks(self.labels)
+                else:
+                    self.order = rt._prepare_return_order(self.labels)
+                self.version = version
+
+        for left, right in day_blocks(len(self.fwd), self.start):
+            first, stop = left - self.start, right - self.start
+            if not hot:
+                parts = [plan.block(left, right) for plan in plans]
+                if first < 0:
+                    del parts
+                    continue
+                scores = torch.cat(parts) if len(parts) > 1 else parts[0]
+                del parts
+                x, y, ordered = self._metrics(scores, first, stop, mask[first:stop], account.top)
                 if self.cache is not None:
-                    self.stats["factorHits" if hot else "factorStores"] += size
-                return result
-        except (torch.OutOfMemoryError, MemoryError):
-            # Leave the handler before retrying so its traceback holds no factors.
-            pass
-        # No results have been emitted yet. Re-evaluate with the normal chunk
-        # planner and avoid repeatedly attempting the larger batch this window.
-        self.capacity = self.limit = 0
+                    self.cache.store(ids, scores, mask[first:stop], x, y, account.top, first)
+                else:
+                    begin = -first % account.period
+                    if begin < stop - first:
+                        if ordered is None:
+                            target = scores[:, begin::account.period]
+                            eligible = mask[first + begin:stop:account.period]
+                            _, counts, ranks = _rank_tile(target, eligible, descending=account.top)
+                            del _, target
+                        else:
+                            counts, ranks = (v[:, begin::account.period].contiguous() for v in ordered)
+                        account.apply(first, counts, ranks)
+                        del counts, ranks
+                del scores, ordered
+            elif first < 0:
+                continue
+            if self.cache is not None:
+                x, y, targets = self.cache.load(ids, account.period, first, stop)
+                account.apply(first, *targets)
+                del targets
+            ic[:, first:stop], ric[:, first:stop] = x, y
+        if self.cache is not None:
+            self.stats["factorHits" if hot else "factorStores"] += size
+        return ic, ric, *account.finish()
+
+    def _discard_cache(self):
+        self.capacity = 0
+        self.order = self.version = None
         if self.cache is not None:
             self.window.orders = False
             self.stats.pop("factorBytes", None)
             self.cache = None
-        self.order = self.wide = None
-        if self.fixed_ranks is not None:
-            self.fixed_ranks.clear()
-        return None
 
-    def _factors(self, tasks, metrics):
-        parts = []
-        for expr, ids, vectors in tasks:
-            factor = rt._grid_search(
-                expr, vectors or {"combination": ids}, self.fwd, metrics=metrics,
-                warmup_bars=self.start, portfolio_config=self.portfolio, tradable_mask=self.mask,
-                fixed_ranks=self.fixed_ranks, capture_param_metadata=False, defer_scores=True,
-            )
-            if factor is None:
-                return None
-            parts.append(factor[:, self.start:])
-        scores = torch.cat(parts) if len(parts) > 1 else parts[0]
-        del parts, factor
-        size, days, n = scores.shape
-        ic = scores.new_empty((size, days), dtype=torch.float32)
-        ric = torch.empty_like(ic)
-        rt._daily_pearson(scores, self.labels, ic)
-        version = None if self.labels.is_inference() else self.labels._version
-        if version is None or version != self.version:
-            self.order = self.wide = None
-            self.version = version
-        if (rt.cross_triton._HAS_GLUON_RANK
-                and rt.grid_eval._PAIR_RANK_TILE_LIMIT < n <= rt.grid_eval._RANK_TILE_LIMIT):
-            if self.wide is None:
-                self.wide = prepare_wide_return_order(self.labels)
-                if rt.cross_triton._use_rank_radix(scores.device, n, days, spearman=True):
-                    self.wide = cache_tie_bounds(self.wide)
-            daily_wide_factor_spearman(scores, self.labels, ric, self.wide)
-        else:
-            if self.order is None:
-                self.order = rt._prepare_return_order(self.labels)
-            rt._daily_spearman(scores, self.labels, ric, return_order=self.order)
-        return scores, ic, ric
-
-    def _score(self, tasks, metrics, hot):
-        ids = [i for _, group, _ in tasks for i in group]
-        size = len(ids)
-        mask = self.mask[self.start:] if self.mask is not None else None
-        if self.cache is not None:
-            if not hot:
-                factors = self._factors(tasks, metrics)
-                if factors is None:
+    def _pieces(self, tasks, metrics, hot):
+        size = sum(len(ids) for _, ids, _ in tasks)
+        limit = self.capacity or PARAM_BATCH
+        if size <= limit:
+            try:
+                return [self._score(tasks, metrics, hot)]
+            except (torch.OutOfMemoryError, MemoryError):
+                # Leave the exception scope before allocating a fresh portfolio.
+                if not self.capacity and size == 1:
+                    raise
+                self._discard_cache()
+                if hot:
                     return None
-                scores, ic, ric = factors
-                self.cache.store(ids, scores, mask, ic, ric, self.portfolio.mode == "top_k")
-                del factors, scores
-            ic, ric, targets = self.cache.load(ids, min(len(self.labels), self.portfolio.rebalance_every))
-            daily, traded = rt._portfolio_series(None, self.labels, self.portfolio, mask, orders=targets)
-        else:
-            factors = self._factors(tasks, metrics)
-            if factors is None:
-                return None
-            scores, ic, ric = factors
-            daily, traded = rt._portfolio_series(
-                scores, self.labels, self.portfolio, mask, tile_scale=4 if size >= 16 else 1,
-            )
+                limit = max(1, size // 2)
+        pieces = []
+        for expr, ids, vectors in tasks:
+            for first in range(0, len(ids), limit):
+                part = slice(first, first + limit)
+                subset = (expr, ids[part], {k: v[part] for k, v in vectors.items()})
+                result = self._pieces([subset], metrics, hot)
+                if result is None:
+                    return None
+                pieces.extend(result)
+        return pieces
 
-        # The common report indexes the full calendar. Only the IC suffix is
-        # observable in Studio, while equity must start with the normal zeros.
+    @torch.no_grad()
+    def run(self, tasks, metrics):
+        if self.source is not self.fwd and (self.source.is_inference() or self.source._version != self.version):
+            self.fwd.copy_(self.source)
+        pieces = self._pieces(tasks, metrics, self.has_orders(tasks))
+        if pieces is None:  # An evicted cache needs the original expressions rebuilt.
+            return None
+        ic, ric, daily, traded = (torch.cat(data) if len(data) > 1 else data[0] for data in zip(*pieces, strict=True))
+        size = len(daily)
+
         def padded(data, value):
             if not self.start:
                 return data
@@ -229,11 +279,13 @@ class WindowScores:
 
         aligned = {"all": (self.start, len(self.fwd))}
         ic, ric = padded(ic, torch.nan), padded(ric, torch.nan)
+        width = len(tasks[0][1])
         report = rt._portfolio_result(
             padded(daily, 0.), padded(traded, 0.), self.portfolio.annual_periods, aligned,
-            reduction_rows=len(tasks[0][1]),
+            reduction_rows=width,
         )
         return rt.GridSearchResult(
-            ic, ric, rt._summarize(ic, aligned), rt._summarize(ric, aligned),
-            self.start, size, report, (), (), tuple(aligned), metrics,
+            ic, ric, rt._summarize(ic, aligned, reduction_rows=width),
+            rt._summarize(ric, aligned, reduction_rows=width),
+            self.start, min(PARAM_BATCH, size), report, (), (), tuple(aligned), metrics,
         )

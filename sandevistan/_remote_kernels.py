@@ -4,9 +4,10 @@ import triton
 import triton.language as tl
 from triton.experimental import gluon
 from triton.experimental.gluon import language as gl
+from triton.language.extra.cuda import libdevice
 
 from .cross_triton import _cs_rank_radix_kernel, _sort_rank_row_radix
-from .epilogue import _finish
+from .epilogue import _finish_as
 from .eval import _scan_max, _scan_min
 
 
@@ -14,15 +15,33 @@ from .eval import _scan_max, _scan_min
 def _ordered(values, valid, col, DESCENDING: tl.constexpr):
     # Sort a signed numeric key, then the original column for stable ties.
     # Canonicalize both signed zeros. The last key belongs to excluded assets.
-    bits = values.to(tl.int32, bitcast=True)
-    bits = tl.where(values == 0, 0, bits)
-    key = bits ^ ((bits >> 31) & 0x7fffffff)
-    if DESCENDING:
-        key = -key
-    key = tl.where(valid, key, 0x7fffffff)
-    packed = (key.to(tl.int64) << 16) | col.to(tl.int64)
-    ordered = tl.sort(packed)
-    return (ordered >> 16).to(tl.int32), (ordered & 0xffff).to(tl.int32)
+    if values.dtype == tl.float64:
+        bits64 = values.to(tl.int64, bitcast=True)
+        bits64 = tl.where(values == 0, 0, bits64)
+        key64 = bits64 ^ ((bits64 >> 63) & 0x7fffffffffffffff)
+        if DESCENDING:
+            key64 = -key64
+        key64 = tl.where(valid, key64, 0x7fffffffffffffff)
+        # A double and the stable ordinal cannot fit in one 64-bit word.
+        # Sort the low word first, then the signed high word, preserving
+        # the preceding order with the low 16 bits of each packed key.
+        low = tl.sort(((key64 & 0xffffffff) << 16) | col.to(tl.int64))
+        perm = (low & 0xffff).to(tl.int32)
+        high = tl.gather((key64 >> 32).to(tl.int32), perm, axis=0)
+        ordered64 = tl.sort((high.to(tl.int64) << 16) | col.to(tl.int64))
+        original = tl.gather(perm, (ordered64 & 0xffff).to(tl.int32), axis=0)
+        lower = tl.gather(key64.to(tl.int32), original, axis=0)
+        return ((ordered64 >> 16) << 32) | (lower.to(tl.int64) & 0xffffffff), original
+    else:
+        bits = values.to(tl.int32, bitcast=True)
+        bits = tl.where(values == 0, 0, bits)
+        key = bits ^ ((bits >> 31) & 0x7fffffff)
+        if DESCENDING:
+            key = -key
+        key = tl.where(valid, key, 0x7fffffff)
+        packed = (key.to(tl.int64) << 16) | col.to(tl.int64)
+        ordered = tl.sort(packed)
+        return (ordered >> 16).to(tl.int32), (ordered & 0xffff).to(tl.int32)
 
 
 @triton.jit
@@ -37,7 +56,7 @@ def _tie_bounds(keys, col, BLOCK: tl.constexpr):
 @triton.jit
 def _average(keys, col, BLOCK: tl.constexpr):
     left, right = _tie_bounds(keys, col, BLOCK)
-    return (left + right).to(tl.float32) * 0.5 + 1.0
+    return (left + right).to(tl.float64) * 0.5 + 1.0
 
 
 @triton.jit
@@ -86,7 +105,7 @@ def _paired_returns(x_rank, indices, bounds, out, N: tl.int64, stride: tl.int64,
     inclusive = tl.cumsum(count, 0)
     before = tl.gather(inclusive - count, edges >> 16, axis=0)
     through = tl.gather(inclusive, edges & 0xffff, axis=0)
-    rank = (before + through + 1).to(tl.float32) * 0.5
+    rank = (before + through + 1).to(out.dtype.element_ty) * 0.5
     row = combo * tl.num_programs(0) + day
     tl.store(out + row * N + original, tl.where(valid, rank, float("nan")), col < N)
 
@@ -109,14 +128,18 @@ def _rank(source, paired, out, T: tl.int64, N: tl.int64, scale: tl.float64, bias
         valid = valid & (tl.abs(y) < float("inf"))
     keys, original = _ordered(x, valid, col, False)
     count = tl.sum(valid.to(tl.int32), 0)
+    dtype: tl.constexpr = out.dtype.element_ty
     if AVERAGE:
-        rank = _average(keys, col, BLOCK)
+        rank = _average(keys, col, BLOCK).to(dtype)
     else:
-        rank = (col + 1).to(tl.float32)
+        rank = (col + 1).to(dtype)
     if not PAIR:
-        rank = tl.div_rn(rank, tl.maximum(count, 1).to(tl.float32))
+        if dtype == tl.float64:
+            rank = libdevice.div_rn(rank, tl.maximum(count, 1).to(dtype))
+        else:
+            rank = tl.div_rn(rank, tl.maximum(count, 1).to(dtype))
     value = tl.where(col < count, rank, float("nan"))
-    tl.store(out + row * N + original, _finish(value, scale, bias, flags), original < N)
+    tl.store(out + row * N + original, _finish_as(value, scale, bias, flags, dtype), original < N)
 
 
 @gluon.jit
