@@ -25,6 +25,84 @@ def _close(a, b):
     torch.testing.assert_close(a, b, rtol=0, atol=0, equal_nan=True)
 
 
+@cuda
+def test_equity_follows_trading_days_across_batch_boundaries():
+    from sandevistan.backtest import _portfolio_result
+
+    raw = np.random.default_rng(42).normal(0.0001, 0.02, (17, 2521))
+    raw[:, :128] = 0
+    raw[1, 255] = -1
+    raw[-1, 256] = -1.1
+    returns = torch.as_tensor(raw, device="cuda")[:, 1:-1]
+    windows = {"all": (0, 2519), "partial": (127, 331)}
+    expected = np.cumprod(np.maximum(1 + raw[:, 1:-1], 0), axis=1)
+    cumulative = np.cumsum(raw[:, 1:-1], axis=1)
+    turnover = returns.abs()
+    whole = _portfolio_result(returns, turnover, 252, windows)
+    for size in (1, 4, 16, 17):
+        batches = [_portfolio_result(part, part.abs(), 252, windows) for part in returns.split(size)]
+        equity = torch.cat([result.equity_curve for result in batches])
+        np.testing.assert_array_equal(equity.cpu().numpy(), expected)
+        pnl = torch.cat([result.cum_pnl for result in batches])
+        np.testing.assert_array_equal(pnl.cpu().numpy(), cumulative)
+        for name, summary in whole.summary.items():
+            for field, values in vars(summary).items():
+                _close(torch.cat([getattr(b.summary[name], field) for b in batches]), values)
+        partial = torch.cat([result.summary["partial"].max_drawdown for result in batches])
+        nav = expected[:, 127:331]
+        draw = 1 - nav / np.maximum.accumulate(nav, axis=1).clip(min=1)
+        np.testing.assert_array_equal(partial.cpu().numpy(), draw.max(axis=1))
+
+
+@cuda
+def test_long_summary_ignores_missing_ic_and_preserves_zero_volatility():
+    from sandevistan.backtest import _portfolio_result
+    from sandevistan.eval import _summarize_block
+
+    raw = np.random.default_rng(320).normal(0, 0.02, (17, 2496))
+    raw[0] = 0.01
+    returns = torch.as_tensor(raw, device="cuda")[:, 7:-1]
+    rows = _portfolio_result(returns, returns.abs(), 252, {"all": (0, 2488)})
+    summary = rows.summary["all"]
+    assert summary.annual_vol[0].item() == summary.sharpe[0].item() == 0
+    np.testing.assert_allclose(summary.annual_vol[1:].cpu().numpy(),
+                               raw[1:, 7:-1].std(axis=1, ddof=1) * np.sqrt(252), rtol=1e-13)
+    returns[:, ::7] = torch.nan
+    returns[1] = torch.nan
+    returns[2, 1:] = torch.inf
+    returns[2, 0] = -0.01
+    batch = _summarize_block(returns)
+    singles = [_summarize_block(row) for row in returns.split(1)]
+    for actual, parts in zip(batch, zip(*singles, strict=True), strict=True):
+        _close(actual, torch.cat(parts))
+    mean, std, ir, win, count = batch
+    assert mean[0].item() == 0.01 and std[0].item() == 0 and ir[0].isnan()
+    assert count[1].item() == 0 and all(t[1].isnan() for t in (mean, std, ir, win))
+    assert count[2].item() == 1 and std[2].isnan() and ir[2].isnan() and win[2].item() == 0
+    valid = returns[3:].cpu().numpy()
+    np.testing.assert_allclose(mean[3:].cpu().numpy(), np.nanmean(valid, axis=1), atol=1e-16)
+    np.testing.assert_allclose(std[3:].cpu().numpy(), np.nanstd(valid, axis=1, ddof=1), rtol=1e-13)
+
+
+@cuda
+def test_one_strategy_and_grid_have_identical_curves_and_calendar_returns():
+    cfg = default_config("demo") | {
+        "start": "2025-01-02", "end": "2025-12-31", "mode": "top_k", "topK": 20,
+        "code": "score = close + weight * low",
+        "axes": [{"name": "weight", "values": np.linspace(-.4, .4, 17).tolist()}],
+    }
+    grid = engine.evaluate(cfg, 0)
+    assert len(grid["rows"]) == 17
+    for i in (0, 15, 16):
+        row = grid["rows"][i]
+        axis = {"name": "weight", "values": [row["params"]["weight"]]}
+        single = engine.evaluate(cfg | {"axes": [axis]}, 0)["rows"][0]
+        assert single["curves"] == row["curves"]
+        assert single["metrics"] == row["metrics"]
+        assert single["periods"] == row["periods"]
+        assert single["periods"]["2025"] == row["metrics"]["total"]
+
+
 def _dense(tiles, params):
     _, bindings, _ = rt._parameter_vectors(tiles.plan, params, tiles.device, tiles.config)
     launch = partial(rt._execute_stage, params=bindings, batch=tiles.batch, storage_dtype=torch.float64)

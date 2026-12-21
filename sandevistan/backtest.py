@@ -342,22 +342,44 @@ def _portfolio_series(factor, fwd_ret, config, tradable_mask=None, *, tile_scale
     return gross, turnover
 
 
+def _daily_scan(paths, operation):
+    """Accumulate each FP64 portfolio in trading-day order, independent of batch size."""
+    # CUDA's last-axis scan changes its reduction tree with the row count.
+    # A time-major scan advances one day at a time per portfolio. A singleton
+    # needs a second column to avoid dispatching to the flat scan instead.
+    days = paths.mT
+    if days.is_cuda and days.shape[1] == 1:
+        days = days.expand(-1, 2)
+    return operation(days, dim=0, dtype=torch.float64).mT[:len(paths)]
+
+
 def _equity(returns):
     growth = (1.0 + returns).clamp_min_(0.0)
-    return torch.cumprod(growth, dim=-1, dtype=torch.float64).nan_to_num_()
+    return _daily_scan(growth, torch.cumprod).nan_to_num_()
 
 
-def _metrics(returns, turnover, equity, annual_periods, *, moments=None):
+def _daily_moments(values, *, turnover=None, count=None):
+    """Compute sample standard deviation, mean and optional average turnover."""
+    moments = values.new_empty((len(values), 3))
+    with torch.cuda.device(values.device):
+        _cuda._daily_moments[(len(values),)](
+            values.contiguous(), turnover.contiguous() if turnover is not None else None,
+            count, moments, values.shape[1], WIDTH=256, enable_fp_fusion=False,
+        )
+    return moments.unbind(-1)
+
+
+def _metrics(returns, turnover, equity, annual_periods):
     length = returns.shape[-1]
     final = equity[:, -1]
     annual_return = torch.where(
         final > 0, torch.expm1(final.log() * (annual_periods / length)), -1.0,
     )
-    if moments is None:
+    if returns.is_cuda:
+        volatility, mean, avg_turnover = _daily_moments(returns, turnover=turnover)
+    else:
         volatility, mean = torch.std_mean(returns, dim=-1, correction=int(length > 1))
         avg_turnover = turnover.mean(-1)
-    else:
-        volatility, mean, avg_turnover = moments
     expected_scale = math.sqrt(annual_periods)
     sharpe = torch.where(volatility > 0, (mean / volatility) * expected_scale, 0.0)
     peak = equity.cummax(dim=-1).values.clamp_min_(1.0)
@@ -377,7 +399,6 @@ def _portfolio_result(daily_returns, daily_turnover, annual_periods, slices, *, 
     returns = daily_returns.double().reshape(-1, time)
     turnover = daily_turnover.double().reshape(-1, time)
     rows = max(1, _SUMMARY_TILE_ELEMENTS // time)
-    # Match the original reduction tree when independent grids share a sort.
     if reduction_rows is not None:
         rows = min(rows, reduction_rows)
     equity = torch.empty_like(returns)
@@ -385,32 +406,20 @@ def _portfolio_result(daily_returns, daily_turnover, annual_periods, slices, *, 
     for start in range(0, returns.shape[0], rows):
         sl = slice(start, start + rows)
         equity[sl] = _equity(returns[sl])
-        torch.cumsum(returns[sl], dim=-1, out=cumulative[sl])
+        cumulative[sl] = _daily_scan(returns[sl], torch.cumsum)
     summary = {}
     for name, (start, end) in windows.items():
         tile_rows = max(1, _SUMMARY_TILE_ELEMENTS // (end - start))
         if reduction_rows is not None:
-            # Keep the same boundary even when a tile spans multiple groups.
-            tile_rows -= tile_rows % min(reduction_rows, tile_rows)
+            tile_rows = min(tile_rows, reduction_rows)
         blocks = []
         for first in range(0, returns.shape[0], tile_rows):
             sl = slice(first, first + tile_rows)
             sample = returns[sl, start:end]
             traded = turnover[sl, start:end]
             full = (start, end) == (0, time)
-            moments = None
-            if reduction_rows is not None and len(sample) > reduction_rows:
-                # Welford, mean and cumulative product depend on the CUDA
-                # reduction tree. Preserve their original launch shapes. The
-                # remaining metrics are pointwise, extrema or integer counts.
-                parts = sample.split(reduction_rows)
-                pairs = [torch.std_mean(x, dim=-1, correction=int(end - start > 1)) for x in parts]
-                avg = torch.cat([x.mean(-1) for x in traded.split(reduction_rows)])
-                moments = (*[torch.cat(field) for field in zip(*pairs, strict=True)], avg)
-                window_equity = equity[sl] if full else torch.cat([_equity(x) for x in parts])
-            else:
-                window_equity = equity[sl] if full else _equity(sample)
-            blocks.append(_metrics(sample, traded, window_equity, annual_periods, moments=moments))
+            window_equity = equity[sl] if full else _equity(sample)
+            blocks.append(_metrics(sample, traded, window_equity, annual_periods))
         summary[name] = BacktestMetrics(*(torch.cat(field).reshape(shape) for field in zip(*blocks, strict=True)))
     return BacktestResult(
         equity.reshape(daily_returns.shape), cumulative.reshape(daily_returns.shape),

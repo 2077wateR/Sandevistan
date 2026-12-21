@@ -133,26 +133,3 @@ def _signal_totals(Partials, Totals, Tiles, WIDTH: tl.constexpr):
     i = tl.arange(0, WIDTH)
     value = tl.load(Partials + row * Tiles + i, i < Tiles, 0.)
     tl.store(Totals + row, tl.sum(value, 0))
-
-
-@triton.jit
-def _signal_moments(Returns, Turnover, Moments, Days: tl.int32, WIDTH: tl.constexpr):
-    # One fixed reduction tree per combination, independent of grid batch
-    # size. The single-combination trade replay uses the very same tree.
-    p = tl.program_id(0)
-    offset = p.to(tl.int64) * Days + tl.arange(0, WIDTH)
-    sums = tl.full((WIDTH,), 0., tl.float64)
-    volumes = tl.full((WIDTH,), 0., tl.float64)
-    for base in range(0, Days, WIDTH):
-        valid = base + tl.arange(0, WIDTH) < Days
-        sums += tl.load(Returns + offset + base, valid, 0.)
-        volumes += tl.load(Turnover + offset + base, valid, 0.)
-    mean = tl.sum(sums, 0) / Days
-    squares = tl.full((WIDTH,), 0., tl.float64)
-    for base in range(0, Days, WIDTH):
-        valid = base + tl.arange(0, WIDTH) < Days
-        delta = tl.load(Returns + offset + base, valid, mean) - mean
-        squares += delta * delta
-    tl.store(Moments + 3 * p, tl.sqrt(tl.sum(squares, 0) / tl.maximum(1, Days - 1)))
-    tl.store(Moments + 3 * p + 1, mean)
-    tl.store(Moments + 3 * p + 2, tl.sum(volumes, 0) / Days)

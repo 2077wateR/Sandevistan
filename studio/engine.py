@@ -168,6 +168,7 @@ def _rows(result, start, indices, formula, dates, *, binary=False):
     import torch
 
     from sandevistan._grid_report import FULL_FIELDS, field_tensor
+    from sandevistan.backtest import _equity
 
     portfolio = result.portfolio
     if portfolio is None or not portfolio.daily_returns.is_cuda:
@@ -194,15 +195,7 @@ def _rows(result, start, indices, formula, dates, *, binary=False):
     # Match the engine's limited-liability equity convention even on total loss.
     windows = _windows(dates)
 
-    def period_returns(daily):
-        growth = (1 + daily).clamp_min(0)
-        return torch.stack([growth[:, a:b].prod(-1) - 1 for a, b in windows.values()], dim=1)
-
-    # CUDA can choose a different reduction tree for a taller matrix.
-    # Keep pre-merge row counts, then transfer all periods together.
-    width = getattr(indices, "reduction_rows", None)
-    changes = (period_returns(series["daily"]) if width is None else
-               torch.cat([period_returns(block) for block in series["daily"].split(width)]))
+    changes = torch.stack([_equity(series["daily"][:, a:b])[:, -1] for a, b in windows.values()], dim=1) - 1
     metrics = torch.stack(values, dim=1).tolist()
     periods = changes.tolist()
     if binary:
@@ -432,7 +425,9 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
 def _benchmark(baseline):
     if baseline is None:
         return None
-    gains, draws = _curves((1 + baseline).clamp_min(0).cumprod(dim=0))
+    from sandevistan.backtest import _equity
+
+    gains, draws = _curves(_equity(baseline[None, :])[0])
     return {"gain": _list(gains), "draw": _list(draws), "daily": _list(baseline)}
 
 
