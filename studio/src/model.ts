@@ -26,6 +26,14 @@ export type Config = Omit<Template, 'description' | 'mode'> &
 export const defaultTailPct = 20
 export const defaultInitialCash = 1_000_000
 export const defaultLotSize = 100
+// Convert editable copies of old whole-lot strategies. Saved reports keep their original mode.
+export function weightConfig(config: Config): Config {
+  if (config.mode !== 'top_10_lots') return config
+  const next: Config = { ...config, mode: 'top_k', topK: 10 }
+  delete next.initialCash
+  delete next.lotSize
+  return next
+}
 type Selection = Pick<Config, 'longPct' | 'shortPct'>
 export function portfolioLabel(cfg: Selection & Pick<Config, 'mode' | 'topK'>) {
   if (cfg.mode === 'signals') return tr('条件交易')
@@ -585,11 +593,9 @@ export function dataIssue(
 ) {
   if (remote && cfg.dataset.startsWith('csv-') && !allowReplica)
     return tr('CSV、Parquet、下载行情和自建数据集仅支持本机显卡或已同步的自动准备节点。')
-  if (cfg.mode === 'top_10_lots' && remote) return tr('Top 10 整手请选择一张本机显卡')
   if (!needsLocalData) return ''
   if (!source) return tr('当前策略引用的数据集不可用，请重新导入或选择其他行情。')
   if (usePackage && source.count > 8192) return tr('轻量运行包最多支持 8192 个标的，请改用已有项目。')
-  if (cfg.mode === 'top_10_lots' && source.count < 10) return tr('Top 10 整手至少需要 10 个标的')
   const dates = rangeIssue(cfg, source)
   if (dates) return dates
   if (cfg.mode === 'top_k' && cfg.topK > source.count)
@@ -819,8 +825,6 @@ export function readStrategy(text: string): Config {
     lag,
     useBenchmark,
     riskFreeCurve,
-    initialCash,
-    lotSize,
   } = doc.config
   const issue = selectionIssue({ longPct, shortPct })
   if (issue) throw Error(issue)
@@ -840,7 +844,7 @@ export function readStrategy(text: string): Config {
       extraRanges.some((r) => typeof r?.start !== 'string' || typeof r?.end !== 'string'))
   )
     throw Error(tr('时段列表格式无效'))
-  return {
+  return weightConfig({
     name,
     code,
     axes: axes.map((a) => ({ name: a.name, values: a.values })),
@@ -859,9 +863,7 @@ export function readStrategy(text: string): Config {
     lag,
     ...(useBenchmark !== undefined ? { useBenchmark } : {}),
     ...(riskFreeCurve !== undefined ? { riskFreeCurve } : {}),
-    ...(initialCash !== undefined ? { initialCash } : {}),
-    ...(lotSize !== undefined ? { lotSize } : {}),
-  }
+  })
 }
 export type MarketIssues = Record<string, 'sync' | 'project' | 'unavailable' | 'busy'>
 export class MarketCheckError extends Error {

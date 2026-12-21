@@ -36,8 +36,7 @@ import {
   datasetSelection,
   usableDataset,
   defaultTailPct,
-  defaultInitialCash,
-  defaultLotSize,
+  weightConfig,
   selectionIssue,
   parseValues,
   message,
@@ -114,7 +113,7 @@ const axisEdit = (a: Axis): AxisEdit => ({
   step: String(a.values.length > 1 ? Number((a.values[1] - a.values[0]).toPrecision(12)) : 1),
 })
 
-function axesPreview(list: AxisEdit[], info: Bootstrap, mode: Config['mode']) {
+function axesPreview(list: AxisEdit[], info: Bootstrap) {
   let axes: Axis[] = []
   let field: keyof AxisEdit | undefined
   try {
@@ -137,7 +136,7 @@ function axesPreview(list: AxisEdit[], info: Bootstrap, mode: Config['mode']) {
     }
     field = undefined
     const n = countGrid(axes)
-    const limit = mode === 'top_10_lots' ? info.limit : (info.streamLimit ?? info.limit)
+    const limit = info.streamLimit ?? info.limit
     if (n > limit)
       throw Error(tr('共 {0} 组，超过上限 {1} 组', n.toLocaleString(locale), limit.toLocaleString(locale)))
     return { axes, n, error: '' }
@@ -148,7 +147,7 @@ function axesPreview(list: AxisEdit[], info: Bootstrap, mode: Config['mode']) {
 export function GridForm({ config, apply, close, info, focus }: Change & { info: Bootstrap; focus: number }) {
   const [list, setList] = useState(() => config.axes.map(axisEdit))
   const [tried, setTried] = useState(false)
-  const preview = useMemo(() => axesPreview(list, info, config.mode), [list, info, locale, config.mode])
+  const preview = useMemo(() => axesPreview(list, info), [list, info, locale])
   const issue = (i: number, field: keyof AxisEdit) =>
     tried && preview.axes.length === i && preview.field === field ? preview.error : undefined
   const update = (i: number, p: Partial<AxisEdit>) =>
@@ -167,9 +166,7 @@ export function GridForm({ config, apply, close, info, focus }: Change & { info:
           <p className="subtle">
             {tr(
               '在代码中直接使用参数名。各参数取值自由组合，最多 {0} 组。周期使用 1 至 504 的整数。',
-              (config.mode === 'top_10_lots' ? info.limit : (info.streamLimit ?? info.limit)).toLocaleString(
-                locale,
-              ),
+              (info.streamLimit ?? info.limit).toLocaleString(locale),
             )}
           </p>
           {list.map((a, i) => (
@@ -306,7 +303,7 @@ export function Settings({
   onCurveImported?: (curve: RiskFreeCurve) => void
   datesOnly?: boolean
 }) {
-  const [state, setState] = useState(config),
+  const [state, setState] = useState(() => weightConfig(config)),
     [error, setError] = useState('')
   const [uploading, setUploading] = useState(false)
   const curveInput = useId()
@@ -374,7 +371,7 @@ export function Settings({
     apply(state.mode === 'signals' ? { ...state, rebalance: 1 } : state)
   }
   const numberField = (
-    k: 'topK' | 'rebalance' | 'feeBps' | 'longPct' | 'shortPct' | 'initialCash' | 'lotSize',
+    k: 'topK' | 'rebalance' | 'feeBps' | 'longPct' | 'shortPct',
     name: string,
     min: number,
     max: number,
@@ -387,10 +384,7 @@ export function Settings({
         min={min}
         max={max}
         step={step}
-        value={
-          state[k] ??
-          (k === 'initialCash' ? defaultInitialCash : k === 'lotSize' ? defaultLotSize : defaultTailPct)
-        }
+        value={state[k] ?? defaultTailPct}
         onValueChange={(v) => update({ [k]: v })}
         validateDraft={(text) => {
           const n = Number(text)
@@ -484,7 +478,6 @@ export function Settings({
                   options={[
                     { value: 'long_short', label: tr('按比例多空') },
                     { value: 'top_k', label: tr('Top K 多头') },
-                    { value: 'top_10_lots', label: tr('Top 10 整手') },
                     { value: 'signals', label: tr('条件交易') },
                   ]}
                   onValueChange={(value) => {
@@ -498,14 +491,6 @@ export function Settings({
                   <p className="subtle signal-settings">
                     {tr('每只标的分配等额初始资金，每日检查 buy 和 sell。空仓保留现金，持仓时不加仓。')}
                   </p>
-                ) : state.mode === 'top_10_lots' ? (
-                  <>
-                    {numberField('initialCash', tr('初始资金'), 1, 1e12, 0.01)}
-                    {numberField('lotSize', tr('默认每手股数'), 1, 1000000)}
-                    <p className="subtle">
-                      {tr('按日线收盘价先卖后买，按成交额计费，零头留作现金。使用一张本机显卡。')}
-                    </p>
-                  </>
                 ) : state.mode === 'top_k' ? (
                   numberField('topK', tr('持仓数量'), 1, source?.count ?? 10000)
                 ) : (
@@ -613,13 +598,11 @@ export function Settings({
                   title={tr('当日收盘信号假设可在同一收盘价成交，可能高估结果。')}
                 />
               )}
-              {state.mode !== 'top_10_lots' && (
-                <p className="subtle">
-                  {tr(
-                    '年化按 252 个交易日计算。输入价格按原样使用，费率按双边换手收取。区间只统计截止日内已经结算的收益，预热不足时自动推迟首笔交易。',
-                  )}
-                </p>
-              )}
+              <p className="subtle">
+                {tr(
+                  '年化按 252 个交易日计算。输入价格按原样使用，费率按双边换手收取。区间只统计截止日内已经结算的收益，预热不足时自动推迟首笔交易。',
+                )}
+              </p>
             </>
           )}
           {error && (

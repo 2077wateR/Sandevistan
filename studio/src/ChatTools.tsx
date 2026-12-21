@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Play, Square } from 'lucide-react'
 import { Button } from './prism/shared/arc/free/button/button'
 import { Progress } from './prism/shared/arc/free/progress/progress'
@@ -23,6 +23,7 @@ import {
   keyOf,
   message,
   when,
+  weightConfig,
   type Bootstrap,
   type Choice,
   type Config,
@@ -132,7 +133,8 @@ function BacktestPlan({
   tools: ToolControls
   started: (job: Job) => void
 }) {
-  const { config, count } = plan
+  const { count } = plan
+  const config = useMemo(() => weightConfig(plan.config), [plan.config])
   const check = useStrategyCheck(config)
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState('')
@@ -166,7 +168,7 @@ function BacktestPlan({
       started(
         await api<Job>('jobs', {
           ...jobPayload(config, [{ gpu }, ...extras], { cache: false, replicas }),
-          stream: !!info.streamLimit && config.mode !== 'top_10_lots',
+          stream: !!info.streamLimit,
         }),
       )
     } catch (e) {

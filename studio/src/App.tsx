@@ -75,6 +75,7 @@ import {
   periodView,
   rangeIssue,
   rangeText,
+  weightConfig,
 } from './model.ts'
 import { Empty, IconButton, Loading, Modal, Actions, Segmented, SelectField } from './ui.tsx'
 import { GpuPicker, RunTargets, type Picker } from './GpuPicker.tsx'
@@ -125,7 +126,7 @@ function currentPage(): Page {
 }
 const draft = (config: Config, runId?: string): Saved => ({
   id: crypto.randomUUID(),
-  config,
+  config: weightConfig(config),
   runId,
   updated: Date.now(),
 })
@@ -136,7 +137,11 @@ function initialize(info: Bootstrap) {
     const available = new Set(info.history.map((s) => s.id))
     return {
       ...previous,
-      list: previous.list.map((s) => (s.runId && !available.has(s.runId) ? { ...s, runId: undefined } : s)),
+      list: previous.list.map((s) => ({
+        ...s,
+        config: weightConfig(s.config),
+        runId: s.runId && available.has(s.runId) ? s.runId : undefined,
+      })),
     }
   }
   // A fresh browser should not adopt an automatically generated research candidate as its draft.
@@ -449,7 +454,9 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     save((s) => ({
       ...s,
       list: s.list.map((item) =>
-        item.id !== id ? item : { ...item, config: { ...item.config, ...data }, updated: Date.now() },
+        item.id !== id
+          ? item
+          : { ...item, config: weightConfig({ ...item.config, ...data }), updated: Date.now() },
       ),
     }))
   }
@@ -498,11 +505,12 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     go('work')
   }
   const openSummary = (summary: Summary) => {
+    const config = weightConfig(summary.config)
     const match = store.list.find(
-      (s) => s.runId === summary.id && JSON.stringify(s.config) === JSON.stringify(summary.config),
+      (s) => s.runId === summary.id && JSON.stringify(s.config) === JSON.stringify(config),
     )
     if (match) pick(match)
-    else create(summary.config, summary.id)
+    else create(config, summary.id)
   }
   const updateItems = (items: Saved[]) => {
     if (!items.length) items = [draft(info.defaults)]
@@ -577,19 +585,17 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
   }, [reportId, store.id, streaming, openWindows, fail])
   const { row, loading: loadingRow, error: rowError, retry: retryRow } = useDetail(run, rangeIndex, rowId)
   const inputIssue =
-    cfg.mode === 'top_10_lots' && participating.length !== 1
-      ? tr('Top 10 整手请选择一张本机显卡')
-      : usePackage && hardware && !hardware.cards.some((g) => g.available)
-        ? tr('自动准备需要本机 CUDA 显卡处理行情，请改用远端已有项目。')
-        : dataIssue(
-            cfg,
-            source,
-            checked,
-            hasRemote,
-            usePackage,
-            localData || !hasRemote,
-            participating.every((c) => !c.node || c.gpu.usePackage),
-          )
+    usePackage && hardware && !hardware.cards.some((g) => g.available)
+      ? tr('自动准备需要本机 CUDA 显卡处理行情，请改用远端已有项目。')
+      : dataIssue(
+          cfg,
+          source,
+          checked,
+          hasRemote,
+          usePackage,
+          localData || !hasRemote,
+          participating.every((c) => !c.node || c.gpu.usePackage),
+        )
   const disabled = starting
     ? tr('正在提交任务')
     : !hardware
@@ -630,7 +636,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     try {
       const task = await api<Job>('jobs', {
         ...jobPayload(cfg, participating, confirmed ? runOptions : undefined),
-        ...(info.streamLimit && cfg.mode !== 'top_10_lots' ? { stream: true, resume } : {}),
+        ...(info.streamLimit ? { stream: true, resume } : {}),
       })
       if (sync.multi) close()
       owner.current = { job: task.id, strategy: store.id }
