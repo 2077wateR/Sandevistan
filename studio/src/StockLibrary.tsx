@@ -135,7 +135,6 @@ export function StockLibrary({
       <header className="db-main-head">
         <div>
           <h2>{target ? tr('为“{0}”添加个股', target.dataset.name) : title}</h2>
-          {feed?.asOf && <p className="db-asof">{tr('截至 {0}，最近交易日 {1}', feed.asOf, feed.end)}</p>}
         </div>
         <div className="db-actions">
           {!target && feed && (feed.id === 'daily' || feed.provider) && (

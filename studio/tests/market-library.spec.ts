@@ -89,7 +89,7 @@ test('三个市场共用选股状态，数据集独立显示，周末截止日�
   await choice('港股').press('ArrowRight')
   await expect(choice('美股')).toBeChecked()
   await expect(page.getByRole('heading', { name: '美股日线' })).toBeVisible()
-  await expect(page.getByText('截至 2026-12-19，最近交易日 2026-12-18')).toBeVisible()
+  await expect(page.getByText('截至 2026-12-19，最近交易日 2026-12-18')).toHaveCount(0)
   await expect(page.locator('tbody .db-market')).toHaveText(['美股', '美股'])
   await page.getByRole('searchbox').fill('oldxyz')
   await expect(page.locator('tbody .db-symbol strong')).toHaveText('ABC')
