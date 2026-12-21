@@ -51,12 +51,12 @@ def _path(key):
 
 def _stamp(dataset="daily"):
     if dataset == "demo":
-        return _digest(["demo-v1", market.DEMO_SEED, market.demo_meta()])
+        return _digest(["demo-fp64-v2", market.DEMO_SEED, market.demo_meta()])
     if dataset == "daily":
         files = [(name, market.DAILY / (name + ".npy")) for name in _NAMES]
     else:
         base = market.csv_path(dataset)
-        files = [(dataset + ext, base.with_suffix(ext)) for ext in (".json", ".npz")]
+        files = [(dataset + ext, base.with_suffix(ext)) for ext in (".json", ".npz", ".bars")]
     entries = []
     for name, path in files:
         try:
@@ -64,7 +64,7 @@ def _stamp(dataset="daily"):
         except FileNotFoundError:
             continue
         entries.append((name, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
-    return _digest(entries)
+    return _digest(["studio-fp64-v2", entries])
 
 
 def _daily():
@@ -78,8 +78,8 @@ def _daily():
 
 
 def _saved(dataset, load):
-    # Only the aligned panels are needed. Never open raw CSVs, instrument
-    # descriptions or browser previews. Polling reads the small calendar only.
+    # Polling reads only the calendar. A sync also restores original numeric
+    # values from legacy archives, without sending instrument metadata.
     base = market.csv_path(dataset)
     with market.file_lock:
         meta = json.loads(base.with_suffix(".json").read_bytes())
@@ -97,9 +97,9 @@ def _saved(dataset, load):
             expected = market.dataset_meta(dataset, meta["name"], dates, meta["count"], meta["fields"])
             if any(meta.get(k) != v for k, v in expected.items()):
                 raise ValueError("日线日期维度不匹配")
-            arrays = {name: data[name] for name in fields} if load and meta["count"] <= _MAX_SYMBOLS else {}
-            if arrays and "tradable_mask" in data.files:
-                arrays["tradable_mask"] = data["tradable_mask"]
+            arrays = {}
+            if load and meta["count"] <= _MAX_SYMBOLS:
+                arrays = market.saved_panels(dataset, data, dates, meta["count"], fields)
     return dates, meta, arrays
 
 
@@ -139,9 +139,9 @@ def _source(dataset="daily", *, load=True):
     arrays["dates"] = dates.view("<i8")
     if stamp != _stamp(dataset):
         raise ValueError(_STALE)
-    # Numeric inputs use exactly the same float32 and bool layout as load_market.
-    layout = {name: (t, n * 4) for name in meta["fields"]}
-    layout.update(dates=(t, 8), fwd=(t - 1, n * 4), mask=(t, n))
+    # Numeric inputs use exactly the same float64 and bool layout as load_market.
+    layout = {name: (t, n * 8) for name in meta["fields"]}
+    layout.update(dates=(t, 8), fwd=(t - 1, n * 8), mask=(t, n))
     if "codes" in arrays:
         layout["codes"] = n, arrays["codes"].itemsize
     size = sum(height * step for height, step in layout.values())
@@ -153,9 +153,9 @@ def source_info(dataset="daily"):
 
 
 def _forward(arrays, start, stop):
-    close = arrays["close"][start:stop + 1].astype("<f4", copy=False)
+    close = arrays["close"][start:stop + 1].astype("<f8", copy=False)
     with np.errstate(all="ignore"):
-        forward = close[1:] / close[:-1] - np.float32(1)
+        forward = close[1:] / close[:-1] - np.float64(1)
         forward[~np.isfinite(forward) | (close[:-1] <= 0)] = np.nan
     return forward
 
@@ -164,14 +164,14 @@ def _rows(arrays, name, start, stop):
     if name in ("dates", "codes"):
         return arrays[name][start:stop]
     if name in arrays:
-        return arrays[name][start:stop].astype("<f4", copy=False)
+        return arrays[name][start:stop].astype("<f8", copy=False)
     if name == "mask":
-        close = arrays["close"][start:stop].astype("<f4", copy=False)
+        close = arrays["close"][start:stop].astype("<f8", copy=False)
         mask = np.isfinite(close) & (close > 0)
         if "tradable_mask" in arrays:
             mask &= arrays["tradable_mask"][start:stop].astype(bool, copy=False)
         elif "volume" in arrays:
-            volume = arrays["volume"][start:stop].astype("<f4", copy=False)
+            volume = arrays["volume"][start:stop].astype("<f8", copy=False)
             mask &= np.isfinite(volume) & (volume > 0)
         return mask
     if name == "fwd":
@@ -179,14 +179,14 @@ def _rows(arrays, name, start, stop):
     if name == "returns":
         if start:
             return _forward(arrays, start - 1, stop - 1)
-        result = np.full((stop, arrays["close"].shape[1]), np.nan, dtype="<f4")
+        result = np.full((stop, arrays["close"].shape[1]), np.nan, dtype="<f8")
         result[1:] = _forward(arrays, 0, stop - 1)
         return result
     if name == "vwap":
-        volume = arrays["volume"][start:stop].astype("<f4", copy=False)
-        amount = arrays["amount"][start:stop].astype("<f4", copy=False)
+        volume = arrays["volume"][start:stop].astype("<f8", copy=False)
+        amount = arrays["amount"][start:stop].astype("<f8", copy=False)
         with np.errstate(all="ignore"):
-            return np.where(volume > 0, amount / volume, np.float32(np.nan))
+            return np.where(volume > 0, amount / volume, np.float64(np.nan))
     raise ValueError("未知的行情字段")
 
 

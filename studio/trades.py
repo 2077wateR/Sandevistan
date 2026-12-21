@@ -14,10 +14,12 @@ from . import engine, market, parallel, stream_store
 from .jobs import run_path
 
 _REPLAY = threading.Lock()
-_RECORD = np.dtype([
+_FP64_RECORDS = b"SDVTRD02"
+_LEGACY_RECORD = np.dtype([
     ("asset", "<i4"), ("begin", "<i4"), ("end", "<i4"), ("reason", "u1"),
     ("buy", "<f4"), ("mark", "<f4"), ("net", "<f8"),
 ])
+_RECORD = np.dtype(_LEGACY_RECORD.descr[:4] + [("buy", "<f8"), ("mark", "<f8"), ("net", "<f8")])
 _MISMATCH = "成交明细与原回测不一致，请核对行情和工作台版本"
 _MISSING = "原行情已变化或不可用，无法生成这组成交明细"
 _REASONS = ("open", "buy", "sell", "stop_loss", "take_profit", "max_hold_days")
@@ -64,7 +66,7 @@ def _pack(result, data, start, fee):
     records = np.empty(len(entries), dtype=_RECORD)
     for name, col in zip(_RECORD.names, (asset, begin, end, reason, entry, mark, net), strict=True):
         records[name] = col.cpu().numpy()
-    return zlib.compress(records.tobytes(), level=1)
+    return _FP64_RECORDS + zlib.compress(records.tobytes(), level=1)
 
 
 def _verify(row, expected):
@@ -108,8 +110,8 @@ def _generate(path, window, index):
             captured.append(_pack(result, data, source["offset"], cfg["feeBps"] / 10000))
 
         result = engine._evaluate_window(
-            cfg, formula, source, device, None, lambda *_: None, None, engine.batches(formula, [index]),
-            lambda *_: None, 1, capture=capture,
+            cfg, formula, source, device, None, lambda *_: None, None, (engine.batches(formula, [index]),),
+            lambda *_: None, capture=capture,
         )
         _verify(result["rows"][0], expected)
     with closing(stream_store._open(path)) as db, db:
@@ -153,7 +155,10 @@ def _read(db, window, index):
     if row is None:
         return None
     dates = json.loads(row[2])
-    return json.loads(row[0]), [dates["baseDate"], *dates["dates"]], np.frombuffer(zlib.decompress(row[1]), _RECORD)
+    blob = row[1]
+    dtype = _RECORD if blob.startswith(_FP64_RECORDS) else _LEGACY_RECORD
+    records = np.frombuffer(zlib.decompress(blob.removeprefix(_FP64_RECORDS)), dtype)
+    return json.loads(row[0]), [dates["baseDate"], *dates["dates"]], records
 
 
 def _rows(codes, dates, records):

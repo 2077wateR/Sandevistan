@@ -311,6 +311,20 @@ class _Channel(_Commands):
         self.allocated += buffer.size
         return buffer
 
+    def upload_tile(self, buffer, tensor):
+        """Send a temporary score block without persisting it in the panel cache."""
+        started = perf_counter()
+        self.upload(buffer, tensor.detach().cpu().numpy())
+        elapsed = perf_counter() - started
+        if self.cache:
+            for name in ("panelBytes", "panelUploaded"):
+                self.cache.stats[name] += tensor.nbytes
+            for name in ("syncSeconds", "uploadSeconds"):
+                self.cache.stats[name] += elapsed
+        else:
+            self._plain_panel += tensor.nbytes
+            self._plain_seconds += elapsed
+
     def upload_panel(self, buffer, tensor):
         if self.daily is not None and self.daily.load(buffer, tensor):
             return

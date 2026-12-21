@@ -325,7 +325,7 @@ def save(obj, lock_target):
     dates = np.array(sorted(days), dtype="datetime64[D]")
     fields = [k for k in market.BASE if members and all(k in m.info["fields"] for m in members.values())]
     shape = (len(days), len(members))
-    panels = {k: np.full(shape, np.nan, dtype="f") for k in fields}
+    panels = {k: np.full(shape, np.nan, dtype=np.float64) for k in fields}
     panels["tradable_mask"] = np.zeros(shape, dtype=bool)
     ordered = [members[code] for code in sorted(members)]
     for col, member in enumerate(ordered):

@@ -5,9 +5,8 @@ import triton.language as tl
 
 
 def order_bytes(count, days, width):
-    # uint16 ordinal + 1 (zero denotes ineligible), float32 IC, Rank IC
-    # and eligible count. All counts up to 8192 are exact in float32.
-    return count * days * (2 * width + 12)
+    # uint16 ordinal + 1 (zero denotes ineligible), FP64 IC, Rank IC and eligible count.
+    return count * days * (2 * width + 24)
 
 
 def fits(count, days, width, available):
@@ -17,11 +16,11 @@ def fits(count, days, width, available):
 
 @triton.jit
 def save_orders(ids, saved, stats, ranks, counts, ic, ric, days: tl.int64, width: tl.int64,
-                BLOCK: tl.constexpr):
+                first: tl.int64, BLOCK: tl.constexpr):
     day = tl.program_id(0).to(tl.int64)
     group = tl.program_id(1).to(tl.int64)
-    src = group * days + day
-    dst = tl.load(ids + group).to(tl.int64) * days + day
+    src = group * tl.num_programs(0) + day
+    dst = tl.load(ids + group).to(tl.int64) * days + first + day
     tl.store(stats + 3 * dst, tl.load(counts + src))
     tl.store(stats + 3 * dst + 1, tl.load(ic + src))
     tl.store(stats + 3 * dst + 2, tl.load(ric + src))
@@ -33,14 +32,14 @@ def save_orders(ids, saved, stats, ranks, counts, ic, ric, days: tl.int64, width
 
 @triton.jit
 def load_orders(ids, saved, stats, ranks, counts, ic, ric, days: tl.int64, width: tl.int64,
-                period: tl.int64, rows: tl.int64, BLOCK: tl.constexpr):
+                period: tl.int64, rows: tl.int64, first: tl.int64, BLOCK: tl.constexpr):
     day = tl.program_id(0).to(tl.int64)
     group = tl.program_id(1).to(tl.int64)
-    src = tl.load(ids + group).to(tl.int64) * days + day
-    dst = group * days + day
+    src = tl.load(ids + group).to(tl.int64) * days + first + day
+    dst = group * tl.num_programs(0) + day
     tl.store(ic + dst, tl.load(stats + 3 * src + 1))
     tl.store(ric + dst, tl.load(stats + 3 * src + 2))
-    if day % period == 0:
+    if (day + first) % period == 0:
         row = group * rows + day // period
         tl.store(counts + row, tl.load(stats + 3 * src).to(tl.int32))
         for col in range(0, width, BLOCK):

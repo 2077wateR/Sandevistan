@@ -1,4 +1,4 @@
-"""Linear-time rolling windows and row-wise CUDA reductions."""
+"""Rolling windows and row-wise CUDA reductions."""
 
 import struct
 from threading import Lock
@@ -8,7 +8,7 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
-from .epilogue import EPILOGUE_ARGS, IDENTITY_EPILOGUE, _finish
+from .epilogue import EPILOGUE_ARGS, IDENTITY_EPILOGUE, _finish, _finish_as
 
 
 _ROLLING_LOCK = Lock()
@@ -188,6 +188,70 @@ def _rolling_pass(
         return tl.sum((uncertain & mask).to(tl.int32), 0) > 0
 
 
+@triton.jit
+def _rolling_double(
+    src, dst, mean_dst, T, N, window, ddof, lag, epilogue, mean_epilogue,
+    BLOCK_N: tl.constexpr, STD: tl.constexpr, BOTH: tl.constexpr,
+):
+    # Use the same origin and summation order for each complete window,
+    # independent of how much warmup preceded the current date block.
+    blocks = tl.cdiv(N, BLOCK_N)
+    index = tl.program_id(0).to(tl.int64)
+    rows = tl.num_programs(0) // blocks
+    row = index // blocks
+    cols = (index % blocks) * BLOCK_N + tl.arange(0, BLOCK_N)
+    batch = tl.program_id(1).to(tl.int64)
+    offset = (batch * rows + row) * N + cols
+    # The prefix is context only. Do not allocate or write its outputs.
+    source_row = T - rows + row
+    mask = cols < N
+    if source_row < window - 1 + lag:
+        tl.store(dst + offset, float("nan"), mask)
+        if BOTH:
+            tl.store(mean_dst + offset, float("nan"), mask)
+        return
+
+    start = (batch * T + source_row - (window - 1 + lag)) * N + cols
+    total = tl.zeros((BLOCK_N,), tl.float64)
+    residual = tl.zeros((BLOCK_N,), tl.float64)
+    if STD:
+        origin = tl.load(src + start, mask, 0.)
+        square = tl.zeros((BLOCK_N,), tl.float64)
+        square_err = tl.zeros((BLOCK_N,), tl.float64)
+        centered = tl.zeros((BLOCK_N,), tl.float64)
+        center_err = tl.zeros((BLOCK_N,), tl.float64)
+    if BOTH or not STD:
+        positive = tl.zeros((BLOCK_N,), tl.int1)
+        negative = tl.zeros((BLOCK_N,), tl.int1)
+    for i in range(window):
+        x = tl.load(src + start + i * N, mask, 0.)
+        if BOTH or not STD:
+            positive |= x == float("inf")
+            negative |= x == -float("inf")
+            total, residual = _accumulate(total, residual, tl.where(tl.abs(x) == float("inf"), 0., x))
+        if STD:
+            delta = x - origin
+            centered, center_err = _accumulate(centered, center_err, delta)
+            product = delta * delta
+            square, square_err = _accumulate(square, square_err, product)
+            square_err += tl.fma(delta, delta, -product)
+    w = window.to(tl.float64)
+    if BOTH or not STD:
+        mean = libdevice.div_rn(total + residual, w)
+        mean = tl.where(positive, float("inf"), tl.where(negative, -float("inf"), mean))
+        mean = tl.where((positive & negative) | libdevice.isnan(total), float("nan"), mean)
+        if BOTH:
+            tl.store(mean_dst + offset, _finish_as(mean, mean_epilogue[0], mean_epilogue[1],
+                                                   mean_epilogue[2], tl.float64), mask)
+    if STD:
+        variance = _compensated_variance(centered, center_err, square, square_err, w, 1. / w,
+                                         1. / (window - ddof).to(tl.float64))
+        value = tl.where(variance < 0., 0., libdevice.sqrt_rn(variance))
+    else:
+        value = mean
+    tl.store(dst + offset, _finish_as(value, epilogue[0], epilogue[1], epilogue[2], tl.float64), mask)
+
+
 @triton.jit(
     do_not_specialize=("T", "N", "window", "ddof", "lag", *EPILOGUE_ARGS, *_MEAN_EPILOGUE_ARGS),
     do_not_specialize_on_alignment=("in_ptr", "out_ptr", "mean_ptr"),
@@ -198,24 +262,28 @@ def _rolling_kernel(
     mean_epilogue_scale: tl.float64, mean_epilogue_bias: tl.float64, mean_epilogue_flags: tl.int32,
     BLOCK_N: tl.constexpr, STD: tl.constexpr, BOTH: tl.constexpr,
 ):
-    start = tl.program_id(1).to(tl.int64) * T * N
-    in_ptr += start
-    out_ptr += start
-    if BOTH:
-        mean_ptr += start
-    cols = tl.program_id(0).to(tl.int64) * BLOCK_N + tl.arange(0, BLOCK_N)
-    for row in range(lag):
-        offset = row.to(tl.int64) * N + cols
-        tl.store(out_ptr + offset, float("nan"), mask=cols < N)
-        if BOTH:
-            tl.store(mean_ptr + offset, float("nan"), mask=cols < N)
     epilogue = (epilogue_scale, epilogue_bias, epilogue_flags)
     mean_epilogue = (mean_epilogue_scale, mean_epilogue_bias, mean_epilogue_flags)
-    retry = _rolling_pass(in_ptr, out_ptr, mean_ptr, T, N, window, ddof, lag, epilogue, mean_epilogue,
-                          BLOCK_N, STD, BOTH, False)
-    if retry:
-        _rolling_pass(in_ptr, out_ptr, mean_ptr, T, N, window, ddof, lag, epilogue, mean_epilogue,
-                      BLOCK_N, STD, BOTH, True)
+    if out_ptr.dtype.element_ty == tl.float64:
+        _rolling_double(in_ptr, out_ptr, mean_ptr, T, N, window, ddof, lag, epilogue, mean_epilogue,
+                        BLOCK_N, STD, BOTH)
+    else:
+        start = tl.program_id(1).to(tl.int64) * T * N
+        in_ptr += start
+        out_ptr += start
+        if BOTH:
+            mean_ptr += start
+        cols = tl.program_id(0).to(tl.int64) * BLOCK_N + tl.arange(0, BLOCK_N)
+        for row in range(lag):
+            offset = row.to(tl.int64) * N + cols
+            tl.store(out_ptr + offset, float("nan"), mask=cols < N)
+            if BOTH:
+                tl.store(mean_ptr + offset, float("nan"), mask=cols < N)
+        retry = _rolling_pass(in_ptr, out_ptr, mean_ptr, T, N, window, ddof, lag, epilogue, mean_epilogue,
+                              BLOCK_N, STD, BOTH, False)
+        if retry:
+            _rolling_pass(in_ptr, out_ptr, mean_ptr, T, N, window, ddof, lag, epilogue, mean_epilogue,
+                          BLOCK_N, STD, BOTH, True)
 
 
 @triton.jit
@@ -237,7 +305,7 @@ def _reduce_cached_row(src, dst, N, scale, bias, flags, ZSCORE: tl.constexpr):
         row_valid = (count >= 2) & (std > 0.0) & (std < float("inf"))
         inv_std = 1.0 / tl.where(row_valid, std, 1.0)
         centered = tl.where(row_valid, centered * inv_std, float("nan"))
-    tl.store(dst + cols, _finish(centered, scale, bias, flags), mask=mask)
+    tl.store(dst + cols, _finish_as(centered, scale, bias, flags, dst.dtype.element_ty), mask=mask)
 
 
 @triton.jit(
@@ -246,14 +314,15 @@ def _reduce_cached_row(src, dst, N, scale, bias, flags, ZSCORE: tl.constexpr):
 )
 def _cross_section_kernel(
     in_ptr, out_ptr, N: tl.int64, epilogue_scale: tl.float64, epilogue_bias: tl.float64, epilogue_flags: tl.int32,
-    BLOCK_N: tl.constexpr, BATCHED: tl.constexpr, ZSCORE: tl.constexpr,
+    BLOCK_N: tl.constexpr, BATCHED: tl.constexpr, ZSCORE: tl.constexpr, DOUBLE: tl.constexpr,
 ):
     row = tl.program_id(0).to(tl.int64)
     if BATCHED:
+        DTYPE: tl.constexpr = tl.float64 if DOUBLE else tl.float32
         batch = tl.program_id(1)
         stride = tl.num_programs(1)
-        src = tl.load(in_ptr + batch).to(tl.pointer_type(tl.float32))
-        dst = tl.load(in_ptr + stride + batch).to(tl.pointer_type(tl.float32))
+        src = tl.load(in_ptr + batch).to(tl.pointer_type(DTYPE))
+        dst = tl.load(in_ptr + stride + batch).to(tl.pointer_type(DTYPE))
         epilogue_scale = tl.load(in_ptr + 2 * stride + batch).to(tl.float64, bitcast=True)
         epilogue_bias = tl.load(in_ptr + 3 * stride + batch).to(tl.float64, bitcast=True)
         epilogue_flags = tl.load(in_ptr + 4 * stride + batch).to(tl.int32)
@@ -295,25 +364,29 @@ def _cross_section_kernel(
             centered = x.to(tl.float64) - mean
             if ZSCORE:
                 centered = tl.where(row_valid, centered * inv_std, float("nan"))
-            tl.store(dst + cols, _finish(centered, epilogue_scale, epilogue_bias, epilogue_flags), mask=mask)
+            result = _finish_as(centered, epilogue_scale, epilogue_bias, epilogue_flags, dst.dtype.element_ty)
+            tl.store(dst + cols, result, mask=mask)
 
 
 def _rolling(
     x: torch.Tensor, window: int, ddof: int, *, std: bool, block_n: int, both: bool = False, lag: int = 0,
-    epilogue=IDENTITY_EPILOGUE, mean_epilogue=IDENTITY_EPILOGUE,
+    epilogue=IDENTITY_EPILOGUE, mean_epilogue=IDENTITY_EPILOGUE, output_rows=None,
 ):
     t, n = x.shape[-2:]
+    rows = output_rows or t
+    shape = (*x.shape[:-2], rows, n)
     batch = x.shape[0] if x.ndim == 3 else 1
     if window + lag > t:
-        out = torch.full_like(x, torch.nan)
-        return (torch.full_like(x, torch.nan), out) if both else out
-    if window == 1 and not std and not lag:
+        out = x.new_full(shape, torch.nan)
+        return (torch.full_like(out, torch.nan), out) if both else out
+    if window == 1 and not std and not lag and rows == t and epilogue == IDENTITY_EPILOGUE:
         return x
 
-    out = torch.empty_like(x)
-    mean = torch.empty_like(x) if both else None
+    out = x.new_empty(shape)
+    mean = x.new_empty(shape) if both else None
     with _ROLLING_LOCK, torch.cuda.device(x.device):
-        _rolling_kernel[(triton.cdiv(n, block_n), batch)](
+        parallel = rows if x.dtype == torch.float64 else 1
+        _rolling_kernel[(parallel * triton.cdiv(n, block_n), batch)](
             x, out, mean, t, n, window, ddof, lag, *epilogue, *mean_epilogue,
             BLOCK_N=block_n, STD=std, BOTH=both, enable_fp_fusion=False,
         )
@@ -322,20 +395,25 @@ def _rolling(
 
 def rolling_mean(
     x: torch.Tensor, window: int, *, block_n: int = 128, lag: int = 0, epilogue=IDENTITY_EPILOGUE,
+    output_rows=None,
 ) -> torch.Tensor:
-    return _rolling(x, window, 0, std=False, block_n=block_n, lag=lag, epilogue=epilogue)
+    return _rolling(x, window, 0, std=False, block_n=block_n, lag=lag, epilogue=epilogue,
+                    output_rows=output_rows)
 
 
 def rolling_std(
     x: torch.Tensor, window: int, ddof: int, *, block_n: int = 128, epilogue=IDENTITY_EPILOGUE,
+    output_rows=None,
 ) -> torch.Tensor:
-    return _rolling(x, window, ddof, std=True, block_n=block_n, epilogue=epilogue)
+    return _rolling(x, window, ddof, std=True, block_n=block_n, epilogue=epilogue,
+                    output_rows=output_rows)
 
 
-def rolling_mean_std(x: torch.Tensor, window: int, ddof: int = 0, *, block_n: int = 128, epilogues=()):
+def rolling_mean_std(x: torch.Tensor, window: int, ddof: int = 0, *, block_n: int = 128, epilogues=(), output_rows=None):
     """Share the rolling moment updates between mean and standard deviation."""
     mean, std = epilogues or (IDENTITY_EPILOGUE, IDENTITY_EPILOGUE)
-    return _rolling(x, window, ddof, std=True, both=True, block_n=block_n, epilogue=std, mean_epilogue=mean)
+    return _rolling(x, window, ddof, std=True, both=True, block_n=block_n, epilogue=std, mean_epilogue=mean,
+                    output_rows=output_rows)
 
 
 def _double_bits(value):
@@ -372,6 +450,7 @@ def cross_sectional(inputs: tuple[torch.Tensor, ...], *, zscore: bool, epilogues
             _cross_section_kernel[grid](
                 src, dst, n, *epilogue,
                 BLOCK_N=1024, BATCHED=batched, ZSCORE=zscore,
+                DOUBLE=inputs[0].dtype == torch.float64,
                 num_warps=8, enable_fp_fusion=False,
             )
         if batched:

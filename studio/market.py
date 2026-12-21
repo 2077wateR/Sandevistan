@@ -29,7 +29,7 @@ DEMO_COUNT = 160
 DEMO_SEED = 138
 REPLICA_REQUIRED = "CSV、Parquet、下载行情和自建数据集需先同步到所选节点，或选择本机 GPU"
 MAX_RANGES = 32
-_MIN_PRICE = float(np.finfo("f").tiny)
+_MIN_PRICE = float(np.finfo(np.float64).tiny)
 
 
 def requested_ranges(cfg):
@@ -137,7 +137,7 @@ def demo(device):
     shape = (len(DEMO_DATES), DEMO_COUNT)
 
     def normal(size=shape):
-        return torch.randn(size, device=device, generator=rng, dtype=torch.float32)
+        return torch.randn(size, device=device, generator=rng, dtype=torch.float64)
 
     market = normal((shape[0], 1)) * 0.007 + 0.0003
     noise = normal() * 0.018
@@ -145,8 +145,8 @@ def demo(device):
     movement[1:] -= 0.055 * noise[:-1]
     close = 20 * movement.cumsum(0).exp()
     opening = close * (-movement * 0.62).exp()
-    high = torch.maximum(opening, close) * (1 + torch.rand(shape, device=device, generator=rng) * 0.015)
-    low = torch.minimum(opening, close) * (1 - torch.rand(shape, device=device, generator=rng) * 0.015)
+    high = torch.maximum(opening, close) * (1 + torch.rand(shape, device=device, generator=rng, dtype=torch.float64) * 0.015)
+    low = torch.minimum(opening, close) * (1 - torch.rand(shape, device=device, generator=rng, dtype=torch.float64) * 0.015)
     volume = (14 + normal() * 0.51).exp()
     vwap = (opening + close + low + high) / 4
     return {
@@ -325,7 +325,7 @@ def _import_prices(payload, name, kind, group, instruments=None):
         if group != "auto":
             meta["group"] = group
     series = {code: [] for code in codes}
-    panels = {k: np.full((len(days), len(codes)), np.nan, dtype="f") for k in keys}
+    panels = {k: np.full((len(days), len(codes)), np.nan, dtype=np.float64) for k in keys}
     for (day, code), values in rows.items():
         series[code].append([day, *(values.get(k) for k in BASE)])
         for k in keys:
@@ -401,6 +401,38 @@ def remove_dataset(key):
     remove_records([csv_path(key)], ".npz", optional=(".bars",))
 
 
+def saved_panels(key, data, dates, count, fields):
+    """Read FP64 panels, restoring legacy imports from the original archived bars."""
+    source = {name: data[name] for name in fields}
+    legacy = [name for name, value in source.items() if value.dtype.kind == "f" and value.itemsize < 8]
+    if legacy and not csv_path(key).with_suffix(".bars").is_file():
+        # Older panel-only imports cannot recover digits already rounded away.
+        for name in legacy:
+            source[name] = source[name].astype(np.float64)
+    elif legacy:
+        from .stocks import _read
+
+        shape = len(dates), count
+        columns = [(name, BASE.index(name)) for name in legacy]
+        for name in legacy:
+            source[name] = np.full(shape, np.nan, dtype=np.float64)
+        seen = set()
+        for col, series in enumerate(_read(key)):
+            idx = np.searchsorted(dates, series.dates)
+            code = series.info["code"]
+            if (col >= count or code in seen or (idx >= len(dates)).any()
+                    or not np.array_equal(dates[idx], series.dates) or (np.diff(idx) <= 0).any()):
+                raise ValueError("行情档案与日期或标的清单不匹配，请重新导入")
+            seen.add(code)
+            for name, position in columns:
+                source[name][idx, col] = series.values[:, position]
+        if len(seen) != count:
+            raise ValueError("行情档案与标的清单不匹配，请重新导入")
+    if "tradable_mask" in data.files:
+        source["tradable_mask"] = data["tradable_mask"]
+    return source
+
+
 def load_market(cfg, formula, device):
     """Open one data source, then yield independent panels in request order."""
     key = cfg["dataset"]
@@ -442,9 +474,8 @@ def load_market(cfg, formula, device):
             needed.add("volume")
             if "vwap" in needed:
                 needed.add("amount")
-            source = {k: data[k] for k in BASE if k in needed and k in data.files}
-            if "tradable_mask" in data.files:
-                source["tradable_mask"] = data["tradable_mask"]
+            fields = [k for k in BASE if k in needed and k in data.files]
+            source = saved_panels(key, data, dates, meta["count"], fields)
     if cfg["mode"] == "top_k" and cfg["topK"] > meta["count"]:
         raise ValueError(f"持仓数超过数据集的 {meta['count']} 个标的")
     close = source["close"]
@@ -465,7 +496,7 @@ def load_market(cfg, formula, device):
     def extract(value, mask=False):
         if key == "demo":
             return value
-        return np.array(value, dtype=bool if mask else "f", order="C", copy=True)
+        return np.array(value, dtype=bool if mask else np.float64, order="C", copy=True)
 
     for left, start, last in plan_ranges(cfg, formula, dates):
         yield {

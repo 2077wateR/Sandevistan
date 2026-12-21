@@ -69,7 +69,7 @@ def _register(path, name, instruments):
     observed = ~np.isnan(data[:, :, close])
     if not observed.any(axis=0).all():
         raise ValueError("标的清单与行情代码不匹配")
-    panels = {k: data[:, :, i].astype("f") for i, k in enumerate(keys)}
+    panels = {k: np.ascontiguousarray(data[:, :, i], dtype=np.float64) for i, k in enumerate(keys)}
 
     def items():
         # Retain full precision for the daily history. Gaps stay NaN in the backtest panel only.

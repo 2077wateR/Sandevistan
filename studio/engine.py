@@ -101,14 +101,16 @@ def batches(formula, assigned=None):
 
 
 def _groups(formula, assigned):
+    from sandevistan._grid_tiles import PARAM_BATCH
+
     groups = defaultdict(list)
     for i in assigned:
         params = formula.combos[i]
         key = tuple((k, v) for k, v in params.items() if k in formula.static)
         groups[key].append(i)
     for key, group in groups.items():
-        for i in range(0, len(group), 32):
-            indices = group[i : i + 32]
+        for i in range(0, len(group), PARAM_BATCH):
+            indices = group[i : i + PARAM_BATCH]
             vectors = {
                 name: [formula.combos[j][name] for j in indices]
                 for name in formula.params
@@ -118,9 +120,12 @@ def _groups(formula, assigned):
 
 
 def _panels(torch, market, formula, device, *, use_benchmark=True):
-    raw = {k: torch.as_tensor(v, device=device) for k, v in market["panels"].items()}
+    raw = {
+        k: torch.as_tensor(v, device=device, dtype=torch.bool if k == "tradable_mask" else torch.float64)
+        for k, v in market["panels"].items()
+    }
     close = raw["close"]
-    fwd = torch.as_tensor(market["nextClose"], device=device) / close - 1
+    fwd = torch.as_tensor(market["nextClose"], device=device, dtype=torch.float64) / close - 1
     fwd.masked_fill_(~torch.isfinite(fwd) | (close <= 0), torch.nan)
     mask = torch.isfinite(close) & (close > 0)
     if "tradable_mask" in raw:
@@ -315,10 +320,8 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
                     it = iter(ids)
                     while block := list(islice(it, parallel.REMOTE_CLAIM)):
                         yield batches(formula, block)
-                elif emit is not None:
-                    yield batches(formula, ids)
                 else:
-                    yield from batches(formula, ids)
+                    yield batches(formula, ids)
                 ids = claim(window) if pull is not None else None
 
         # Generate the same seeded demo panels on one controller architecture.
@@ -383,7 +386,7 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
                 report(0, "正在编译并执行因子")
             part = _evaluate_window(
                 cfg, formula, market, device, portfolio, report, worker, groups(i, assigned), sample,
-                len(assigned), panels=panels, emit=emit, reuse_stats=reuse_stats, binary_curves=binary_curves,
+                panels=panels, emit=emit, reuse_stats=reuse_stats, binary_curves=binary_curves,
                 prefetch=(lambda w=i: claim(w, ahead=True)) if worker and emit is not None and prefetch else None,
                 cached=cached, stats=session.stats if session is not None else None,
             )
@@ -441,49 +444,45 @@ def _signal_inputs(cfg, formula, raw, mask, market):
     def rules(ids):
         return [(*formula.risk_values(i), cfg["feeBps"] / 10000) for i in ids]
 
-    terminal = torch.as_tensor(market["nextClose"][-1:], device=mask.device).contiguous()
+    terminal = torch.as_tensor(market["nextClose"][-1:], device=mask.device, dtype=torch.float64).contiguous()
     return SimpleNamespace(close=raw["close"], terminal=terminal, tradable_mask=mask, lag=cfg["lag"], rules=rules)
 
 
 def _signal_batches(expr, vectors, indices, data, start, *, capture=False):
     import torch
 
-    from sandevistan.runtime import (
-        _auto_grid_chunk,
-        _grid_chunk,
-        _grid_memory,
-        _grid_plan,
-        _parameter_vectors,
-    )
+    from sandevistan._grid_tiles import FactorTiles
     from sandevistan.signals import _run_signals
 
-    plan, config, prepared = _grid_plan(expr, None)
-    shape, device, _, _ = prepared
-    p, params, _ = _parameter_vectors(plan, vectors or {"combination": indices}, device, config)
-    capacity = p
-    if plan.param_slots and p > 1:
-        capacity = _auto_grid_chunk(
-            plan, config, shape, device, p, data.close, (), online=None,
-            memory=_grid_memory(device), portfolio_config=None, mask=None,
-        )
-    for first in range(0, p, capacity):
-        part = indices[first:first + capacity]
-        action = _grid_chunk(plan, config, prepared, params, first, first + len(part))
-        controls = torch.tensor(data.rules(part), dtype=torch.float64, device=device)
-        yield part, _run_signals(action, data.close, data.terminal, data.tradable_mask, controls, start,
-                                 data.lag, capture=capture)
-        del action
+    def execute():
+        plan = FactorTiles.prepare(expr, vectors or {"combination": indices})
+        controls = torch.tensor(data.rules(indices), dtype=torch.float64, device=data.close.device)
+        return _run_signals(plan, data.close, data.terminal, data.tradable_mask, controls, start,
+                            data.lag, capture=capture)
+
+    try:
+        result = execute()
+    except (torch.OutOfMemoryError, MemoryError):
+        if len(indices) == 1:
+            raise
+    else:
+        yield indices, result
+        return
+    # No orders were published. Retry with independent, smaller FP64 batches.
+    width = len(indices) // 2
+    for first in range(0, len(indices), width):
+        part = slice(first, first + width)
+        subset = {key: values[part] for key, values in vectors.items()}
+        yield from _signal_batches(expr, subset, indices[part], data, start, capture=capture)
 
 
-def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, groups, sample, assigned_count,
+def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, groups, sample,
                      *, panels=None, emit=None, reuse_stats=None, capture=None, binary_curves=False, prefetch=None,
                      cached=None, stats=None):
     """Keep GPU tensors scoped to one fresh portfolio, including its own warmup."""
     import torch
 
     import sandevistan as sdv
-    from sandevistan._fixed_ranks import FixedRanks
-    from sandevistan.runtime import _grid_search, _GridRankCache
 
     start = market["offset"]
     raw, fwd, mask, baseline = panels or _panels(
@@ -502,9 +501,6 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
             return sdv.macd(*args)[2]
         return getattr(sdv, op)(*args)
 
-    # Fixed rolling periods create separate grids over the same immutable returns.
-    rank_cache = _GridRankCache(assigned_count)
-    fixed_ranks = FixedRanks() if (worker or formula.stream) and formula.static else None
     resident = None
     if worker:
         from sandevistan._remote_program import ResidentPrograms
@@ -532,10 +528,10 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
 
     scores = None
     metrics = ("ic", "rank_ic", cfg["mode"])
-    if emit is not None and worker is None and signals is None:
+    if worker is None and signals is None:
         from .grid_scores import WindowScores
 
-        scores = WindowScores(fwd, mask, start, portfolio, fixed_ranks, window=cached,
+        scores = WindowScores(fwd, mask, start, portfolio, window=cached,
                               count=len(formula.combos), stats=stats)
 
     def build(fixed, indices, vectors):
@@ -552,7 +548,7 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
 
     def bundles():
         # Preserve assignment boundaries for native packets and local scoring.
-        for claim in (groups if worker or emit is not None else (groups,)):
+        for claim in groups:
             if worker:
                 yield claim
             elif scores is not None:
@@ -572,11 +568,12 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
         combined = scores.run(tasks, metrics) if scores is not None else None
         if hot and combined is None:
             tasks = [build(*group) for group in bundle]
+            combined = scores.run(tasks, metrics)
         sync = 0.
         if worker:
             for part, result in remote_package.run_batches(
                 worker, tasks, fwd, mask, start, portfolio,
-                resident=resident, fixed_ranks=fixed_ranks, signals=signals, stats=stats,
+                resident=resident, signals=signals, stats=stats,
                 prefetch=next_tasks if prefetch else None,
             ):
                 collect(result, part, "正在汇总远端组合表现")
@@ -589,19 +586,9 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
                     capture(result, signals)
                 collect(result, part, "正在汇总条件交易")
                 del result
-        elif combined is not None:
+        else:
             collect(combined, [i for _, ids, _ in tasks for i in ids], "正在汇总组合表现")
             del combined
-        else:
-            for expr, indices, vectors in tasks:
-                # A static graph still needs a nonempty parameter vector.
-                result = _grid_search(
-                    expr, vectors or {"combination": indices}, fwd, metrics=metrics,
-                    warmup_bars=start, portfolio_config=portfolio, tradable_mask=mask,
-                    rank_cache=rank_cache, fixed_ranks=fixed_ranks, capture_param_metadata=False,
-                )
-                collect(result, indices, "正在汇总组合表现")
-                del result
         cells = math.prod(fwd.shape) * (finished - before)
         sample(cells, max(0., time.monotonic() - begin - sync))
     if resident is not None and resident.order_ids:
