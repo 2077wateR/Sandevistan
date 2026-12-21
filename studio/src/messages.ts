@@ -40,6 +40,23 @@ export const messages = {
   账户权益: ['Account equity', '계좌 평가액', '口座評価額'],
   单位净值: ['NAV per unit', '단위 순자산', '単位純資産'],
   当日费用: ['Daily fees', '일일 수수료', '当日手数料'],
+  中债国债: ['ChinaBond government bonds', '중국 국채', '中国国債'],
+  美国国债: ['U.S. Treasury', '미국 국채', '米国債'],
+  '年化无风险利率 {0} · {1} {2} · {3}': [
+    'Annual risk-free rate {0} · {1} {2} · {3}',
+    '연간 무위험 수익률 {0} · {1} {2} · {3}',
+    '年率無リスク金利 {0} · {1} {2} · {3}',
+  ],
+  '年化无风险利率 0% · 无对应计价市场': [
+    'Annual risk-free rate 0% · Currency market unavailable',
+    '연간 무위험 수익률 0% · 해당 통화 시장 없음',
+    '年率無リスク金利 0% · 対応する通貨市場なし',
+  ],
+  '年化无风险利率 0% · 国债曲线未覆盖此时段': [
+    'Annual risk-free rate 0% · No yield curve coverage for this window',
+    '연간 무위험 수익률 0% · 해당 기간의 국채 수익률 곡선 없음',
+    '年率無リスク金利 0% · この期間の国債利回りデータなし',
+  ],
   // App
   策略工作台: ['Workbench', '전략 작업실', 'ワークスペース'],
   策略库: ['Strategies', '전략 보관함', '戦略一覧'],

@@ -1171,6 +1171,11 @@ nav a[aria-current]::after {
   gap: 13px;
   border-bottom: 1px solid var(--rule);
 }
+.report-risk-free {
+  margin: 0;
+  padding: 8px 20px;
+  overflow-wrap: break-word;
+}
 .tabs {
   align-self: stretch;
   gap: 27px;

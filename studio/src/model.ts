@@ -318,6 +318,9 @@ export type PeriodResult<R extends Brief = Row> = {
   dates: string[]
   baseDate: string
   benchmark: Record<'gain' | 'draw' | 'daily', number[]> | null
+  riskFree?:
+    | { annualRate: number; currency: 'CNY' | 'USD'; date: string; tenor: string }
+    | { annualRate: 0; reason: 'market' | 'coverage' }
   rows: R[]
 }
 export type Run<R extends Brief = Row> = ReportBase &
@@ -452,7 +455,7 @@ export function splitRange({ start, end }: DateWindow, by: 'year' | 'quarter') {
 
 export function periodView<R extends Brief>(run: Run<R>, index: number): Run<R> {
   const part = run.extraResults?.[index - 1]
-  return part ? { ...run, ...part } : run
+  return part ? { ...run, ...part, riskFree: part.riskFree } : run
 }
 
 export const bestRow = (run: RunView) =>

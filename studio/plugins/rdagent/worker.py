@@ -164,7 +164,8 @@ def _validate_finalists(spec, finalists, evaluate):
         # periods with their original curves, fees, and calendar boundaries.
         cfg["extraRanges"] = spec["windows"][:2]
         result["extraResults"] = [
-            spec["windows"][0] | {key: study[key] for key in ("dates", "baseDate", "benchmark", "rows")},
+            spec["windows"][0] | {key: study[key] for key in ("dates", "baseDate", "benchmark", "rows", "riskFree")
+                                    if key in study},
             *study["extraResults"],
         ]
         result["seconds"] = round(result["seconds"] + study["seconds"], 3)

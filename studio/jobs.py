@@ -17,7 +17,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from threading import Condition, Lock, Thread, Timer
 
-from . import market_check, parallel, routing, stream_store, stream_wire
+from . import market_check, parallel, risk_free, routing, stream_store, stream_wire
 from .devices import (
     MISSING_PASSWORD,
     auto_prepare,
@@ -108,6 +108,8 @@ def check_result(result, cfg, combos):
 
 
 def _prepare_report(result, identifier, node_name, *, scheduling=None, encoded=None):
+    if risk_free.apply_report(result):
+        encoded = None
     extra = {"id": identifier, "time": datetime.now(timezone.utc).isoformat(), "node": node_name}
     if scheduling is not None:
         extra["scheduling"] = scheduling

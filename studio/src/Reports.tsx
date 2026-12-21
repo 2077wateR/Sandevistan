@@ -590,6 +590,21 @@ export function Reports({
             <span className="subtle">{tr('导出当前时段 · 全部时段请在「时段对比」中导出')}</span>
           </div>
         ) : null}
+        {run?.riskFree && (
+          <p className="subtle report-risk-free">
+            {'reason' in run.riskFree
+              ? run.riskFree.reason === 'market'
+                ? tr('年化无风险利率 0% · 无对应计价市场')
+                : tr('年化无风险利率 0% · 国债曲线未覆盖此时段')
+              : tr(
+                  '年化无风险利率 {0} · {1} {2} · {3}',
+                  pct(run.riskFree.annualRate, false, 4),
+                  tr(run.riskFree.currency === 'CNY' ? '中债国债' : '美国国债'),
+                  run.riskFree.tenor,
+                  run.riskFree.date,
+                )}
+          </p>
+        )}
         {run && row && show && canFilter && (
           <div className="filters">
             <div className="arc-ui studio-control report-checks">

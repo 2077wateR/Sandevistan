@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 import numpy as np
 
-from . import parallel
+from . import parallel, risk_free
 from .market import requested_ranges
 
 CURVES = ("gain", "draw", "daily", "turnover", "ic", "rankIc")
@@ -162,6 +162,7 @@ class Store:
                     "time": datetime.now(timezone.utc).isoformat(), "count": len(combos),
                     "node": None, "device": "CUDA", "ordinal": -1, "seconds": 0,
                     "source": {"id": cfg["dataset"], "name": cfg["dataset"]},
+                    "useTreasuryRiskFree": True,
                 }
                 db.execute("INSERT INTO report VALUES(1,?)", (_json(info),))
             self.info = _info(db)
@@ -223,9 +224,13 @@ class Store:
                        for key, series in (benchmark or {}).items())
             ):
                 raise ValueError("各显卡或断点使用的行情不一致，请核对数据集")
+            if "riskFree" in old:
+                part["riskFree"] = old["riskFree"]
         if "count" in self.info["source"] and self.info["source"]["count"] != source["count"]:
             raise ValueError("各显卡或断点使用的行情不一致，请核对数据集")
         if not previous:
+            if self.info.get("useTreasuryRiskFree"):
+                part["riskFree"] = risk_free.basis(risk_free.currency(source), part["baseDate"], part["dates"][-1])
             with self.db:
                 self.db.execute("INSERT INTO windows(w,fingerprint,calendar) VALUES(?,?,?)",
                                 (w, fingerprint, _json(part)))
@@ -271,6 +276,7 @@ class Store:
         else:
             packed = map(_pack, rows)
         records, periods = [], []
+        adjustment = risk_free.annualized_daily_rate(self.parts[w].get("riskFree", {}).get("annualRate", 0.0))
         for row in rows:
             metrics, i = row["metrics"], row["id"]
             if self.cfg["mode"] == "signals" and not metrics.keys() >= set(TRADE_FIELDS):
@@ -280,6 +286,7 @@ class Store:
                            for v in metrics.values())
                     or any(type(v) not in (int, float) or not math.isfinite(v) for v in row["periods"].values())):
                 raise ValueError("显卡返回的组合指标无效")
+            risk_free.adjust_sharpe(metrics, adjustment)
             records.append((w, i, _json(row["params"]), _json(metrics), metrics["sharpe"],
                             metrics["ic_mean"], metrics["total"], _json(_preview(row))))
             periods.append(_json(row["periods"]))

@@ -7,7 +7,7 @@ import sys
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
 
-from ... import engine, jobs, remote_package
+from ... import engine, jobs, remote_package, risk_free
 from ...worker import resolve_devices, send
 
 
@@ -114,6 +114,7 @@ def schedule(executor, lanes, items, *, test=False):
                 yield slot, uid, None
                 continue
             jobs.check_result(report, cfg, [{}])
+            risk_free.apply_report(report)
             # Restore shared config identity for the three-period report.
             report["config"] = cfg
             assign(slot)

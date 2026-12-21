@@ -35,7 +35,7 @@ def _group(source, item):
             return "HK"
         return "ETF" if region == "ETF" else "other"
     code = item["code"].upper()
-    if re.fullmatch(r"(?:SH|SZ|BJ)?[0-9]{6}(?:\.(?:SH|SZ|BJ|SS))?", code):
+    if re.fullmatch(r"(?:SH|SZ|BJ)?[0-9]{6}(?:\.(?:SH|SZ|BJ|SS|XSHG|XSHE|XBSE))?", code):
         return "CN"
     if code.endswith(".HK") or re.fullmatch("[0-9]{5}", code):
         return "HK"
