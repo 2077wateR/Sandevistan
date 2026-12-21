@@ -121,6 +121,17 @@
 * {
   box-sizing: border-box;
 }
+/* Hide native scrollbars without changing overflow or scroll input. */
+:root,
+body,
+:root body * {
+  scrollbar-width: none;
+}
+@supports not (scrollbar-width: none) {
+  ::-webkit-scrollbar {
+    display: none;
+  }
+}
 body,
 h1,
 h2,
@@ -781,9 +792,6 @@ nav a[aria-current]::after {
   caret-color: var(--accent);
   padding: 11px 0;
 }
-.editor .cm-scroller {
-  scrollbar-width: thin;
-}
 .editor .cm-line {
   padding: 0 18px 0 10px;
 }
@@ -1175,7 +1183,6 @@ nav a[aria-current]::after {
   align-self: stretch;
   gap: 27px;
   overflow: auto;
-  scrollbar-width: none;
 }
 .tabs button {
   display: flex;
@@ -1222,12 +1229,9 @@ nav a[aria-current]::after {
 .table-navigation .icon-btn:disabled {
   opacity: 0.38;
 }
-.table-frame {
-  --foreground: var(--text);
-  --radius-pill: 10px;
-}
-.table-frame[data-overflow] .table-scroll {
-  padding-block-end: 10px;
+/* Prism ScrollArea draws a separate track over the table. */
+.table-frame > [data-axis] {
+  display: none;
 }
 .table-frame[data-overflow] tr > :first-child {
   box-shadow:
@@ -1237,11 +1241,7 @@ nav a[aria-current]::after {
 .table-scroll {
   max-width: 100%;
   overflow: auto;
-  scrollbar-width: thin;
   outline-offset: -2px;
-}
-.table-frame .table-scroll {
-  scrollbar-width: none;
 }
 .table-scroll > [data-slot='table-container'] {
   width: min-content;
@@ -1559,7 +1559,6 @@ td .plain {
   max-height: calc(100% - 44px);
   max-height: calc(100dvh - 44px);
   overscroll-behavior: contain;
-  scrollbar-width: thin;
 }
 .modal[open],
 .modal form {
@@ -1649,7 +1648,6 @@ td .plain {
   gap: 17px;
   overflow: auto;
   min-height: 0;
-  scrollbar-width: thin;
   overscroll-behavior: contain;
 }
 .modal-body > * {
@@ -1685,7 +1683,6 @@ td .plain {
   max-height: 36vh;
   overflow: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
   list-style: none;
 }
 .delete-dataset-info,

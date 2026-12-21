@@ -204,7 +204,6 @@
   min-block-size: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
 }
 .period-picker [data-compact] [role='group'] + div {
   flex: none;

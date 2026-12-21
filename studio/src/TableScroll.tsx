@@ -48,7 +48,6 @@ export function TableScroll({
         viewportClassName={'table-scroll ' + className}
         orientation="horizontal"
         label={label}
-        scrollbars="always"
         fade={0}
         wheelToHorizontal={false}
         viewportRef={viewport}

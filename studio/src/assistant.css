@@ -113,7 +113,6 @@
   overflow: auto;
   overscroll-behavior: contain;
   padding: 0 var(--chat-edge) 22px;
-  scrollbar-width: thin;
 }
 .welcome,
 .chat-transcript,
@@ -424,7 +423,6 @@
   padding: 10px;
   font-size: 0.85rem;
   font-family: var(--mono);
-  scrollbar-width: thin;
 }
 .assistant .proposal-action {
   min-height: 34px;
@@ -488,7 +486,6 @@
   color: var(--text);
   background: transparent;
   box-shadow: none;
-  scrollbar-width: thin;
 }
 .compose-input textarea:focus {
   outline: none;
@@ -527,7 +524,6 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
-  scrollbar-width: thin;
   overscroll-behavior: contain;
 }
 .chat-results h3 {
