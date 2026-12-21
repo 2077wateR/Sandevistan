@@ -4,29 +4,28 @@ import { tr } from './i18n.ts'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
   ArrowRight,
-  ChartCandlestick,
   Check,
   ChevronRight,
   CircleAlert,
-  Database,
   Download,
   FileSpreadsheet,
   FolderPlus,
-  ListFilter,
   ListMinus,
   ListPlus,
   Pencil,
   FolderOpen,
-  HardDrive,
   Search,
   Trash2,
 } from 'lucide-react'
 import { api, download, message, pct, singleInstrument, tone, type Dataset } from './model.ts'
 import {
-  marketCollections,
+  userDatasets,
+  marketGroups,
+  type ListingMarket,
+  type Stock,
   marketLabel,
   instrumentLabel,
-  matches,
+  searchInstruments,
   number,
   marketCsv,
   price,
@@ -34,7 +33,8 @@ import {
 } from './marketData.ts'
 import { MarketImport } from './MarketImport.tsx'
 import { DatasetEditor, saveMembers, type SelectionTarget } from './DatasetEditor.tsx'
-import { StockLibrary } from './StockLibrary.tsx'
+import { StockLibrary, useStockCatalog } from './StockLibrary.tsx'
+import { SegmentedSwitch } from './prism/shared/SegmentedSwitch'
 import {
   StockCheck,
   StockPages,
@@ -80,13 +80,21 @@ export default function DatabasePage({ datasets, current, references, removed, i
   const [editing, edit] = useState<'create' | 'rename'>()
   const [deleting, setDeleting] = useState<Dataset | null>(null)
   const compact = useSyncExternalStore(watchWidth, () => narrow.matches)
-  const selected = useRef<HTMLButtonElement>(null)
-  const mobileList = useRef<HTMLElement>(null)
-  const { active: curated, previous } = marketCollections(datasets)
-  const local = datasets.filter((d) => !d.provider && !d.custom)
-  const custom = datasets.filter((d) => d.custom).sort((a, b) => a.name.localeCompare(b.name))
-  const [id, change] = useState(() => datasets.find((d) => d.id === current && d.rows)?.id ?? 'stocks')
-  function select(key: string) {
+  const navigation = useRef<HTMLElement>(null)
+  const library = useStockCatalog(datasets)
+  const checks = useStockChecks<Stock>()
+  const collections = userDatasets(datasets)
+  const [id, change] = useState(() => collections.find((d) => d.id === current)?.id)
+  const source = collections.find((d) => d.id === id)
+  const groups = marketGroups()
+  const [chosen, choose] = useState<ListingMarket>()
+  const market =
+    chosen ??
+    groups.find((g) => library.index[g.value].choices.some((d) => d.id === current))?.value ??
+    groups.find((g) => library.index[g.value].stocks.length)?.value ??
+    'CN'
+  function select(key?: string) {
+    checks.clear()
     setTarget(undefined)
     change(key)
   }
@@ -94,52 +102,14 @@ export default function DatabasePage({ datasets, current, references, removed, i
     imported(item)
     select(item.id)
   }
-  const source = datasets.find((d) => d.id === id) ?? datasets[0]
-  const label = datasetLabel(source, datasets)
-  function group(title: string, items: Dataset[]) {
-    if (!items.length && items !== custom) return null
-    return (
-      <section className="db-group" aria-label={title}>
-        <h2>{title}</h2>
-        {!items.length && <p className="db-aside-empty">{tr('尚未创建数据集')}</p>}
-        {items.map((d) => {
-          const Icon = d.custom
-            ? FolderOpen
-            : d.id === 'daily'
-              ? HardDrive
-              : d.id === 'demo'
-                ? ChartCandlestick
-                : d.provider
-                  ? Database
-                  : FileSpreadsheet
-          return (
-            <button
-              type="button"
-              key={d.id}
-              ref={d.id === id ? selected : undefined}
-              aria-pressed={d.id === id}
-              className="db-source"
-              onClick={() => select(d.id)}
-            >
-              <Icon size={16} aria-hidden />
-              <span>
-                {d.provider && d.name === 'Twelve Data 全集' && !previous.includes(d)
-                  ? tr('全部标的')
-                  : datasetName(d)}
-                {canDeleteDataset(d) &&
-                  datasets.some((other) => other.id !== d.id && datasetName(other) === datasetName(d)) && (
-                    <small className="db-version">#{datasetVersion(d, datasets)}</small>
-                  )}
-              </span>
-              <span className="db-source-count">
-                {number(d.count)}
-                <span className="sr-only"> {tr('个标的')}</span>
-              </span>
-            </button>
-          )
-        })}
-      </section>
-    )
+  function focusSelection(preferDataset = false) {
+    requestAnimationFrame(() => {
+      const menu = navigation.current
+      const collection = menu?.querySelector<HTMLElement>('[aria-pressed="true"], [role="combobox"]')
+      const listing = menu?.querySelector<HTMLElement>('input:checked')
+      const selected = preferDataset ? (collection ?? listing) : (listing ?? collection)
+      selected?.focus()
+    })
   }
   return (
     <>
@@ -159,60 +129,97 @@ export default function DatabasePage({ datasets, current, references, removed, i
         </div>
       </div>
       <div className="db-layout">
-        {compact ? (
-          <aside ref={mobileList} className="panel db-quick-switch" aria-label={tr('行情数据集')}>
-            <button
-              type="button"
-              className="db-source"
-              aria-pressed={id === 'stocks'}
-              onClick={() => select('stocks')}
-            >
-              {tr('个股库')}
-            </button>
-            <SelectField
-              className="label-hidden"
-              label={tr('行情数据集')}
-              placeholder={tr('选择数据集')}
-              value={id === 'stocks' ? '' : id}
-              options={[...custom, ...local, ...curated, ...previous].map((d) => ({
-                value: d.id,
-                label: datasetLabel(d, datasets, true),
+        <aside
+          ref={navigation}
+          className={compact ? 'panel db-quick-switch' : 'panel db-collections'}
+          aria-label={tr('行情数据集')}
+        >
+          <section className="db-group">
+            <h2>{tr('个股库')}</h2>
+            <SegmentedSwitch
+              className="db-markets"
+              label={tr('市场分类')}
+              options={groups.map(({ value, label }) => ({
+                value,
+                name: label,
+                label: (
+                  <>
+                    <strong>{label}</strong>
+                    <small className="db-source-count">
+                      {library.catalog ? number(library.index[value].stocks.length) : '—'}
+                    </small>
+                  </>
+                ),
               }))}
-              onValueChange={select}
+              value={source ? '' : market}
+              onChange={(next) => {
+                if (!next) return
+                choose(next)
+                change(undefined)
+              }}
             />
-          </aside>
-        ) : (
-          <aside className="panel db-collections" aria-label={tr('行情数据集')}>
-            <div className="db-group db-stock-entry">
-              <button
-                type="button"
-                className="db-source"
-                aria-pressed={id === 'stocks'}
-                onClick={() => select('stocks')}
-              >
-                <ListFilter size={16} aria-hidden />
-                {tr('个股库')}
-              </button>
-            </div>
-            {group(tr('我的数据集'), custom)}
-            {group(tr('本机行情'), local)}
-            {group('Twelve Data', curated)}
-            {group(tr('历史版本'), previous)}
-          </aside>
-        )}
-        {id === 'stocks' ? (
+          </section>
+          <section className="db-group db-datasets">
+            <h2>{tr('数据集')}</h2>
+            {!collections.length ? (
+              <p className="db-aside-empty">{tr('尚未创建数据集')}</p>
+            ) : compact ? (
+              <SelectField
+                className="label-hidden"
+                label={tr('行情数据集')}
+                placeholder={tr('选择数据集')}
+                value={source?.id ?? ''}
+                options={collections.map((d) => ({ value: d.id, label: datasetLabel(d, collections, true) }))}
+                onValueChange={select}
+              />
+            ) : (
+              collections.map((d) => {
+                const Icon = d.custom ? FolderOpen : FileSpreadsheet
+                return (
+                  <button
+                    type="button"
+                    key={d.id}
+                    aria-pressed={d.id === id}
+                    className="db-source"
+                    onClick={() => select(d.id)}
+                  >
+                    <Icon size={16} aria-hidden />
+                    <span>
+                      {datasetName(d)}
+                      {collections.some(
+                        (other) => other.id !== d.id && datasetName(other) === datasetName(d),
+                      ) && <small className="db-version">#{datasetVersion(d, collections)}</small>}
+                    </span>
+                    <span className="db-source-count">
+                      {number(d.count)}
+                      <span className="sr-only"> {tr('个标的')}</span>
+                    </span>
+                  </button>
+                )
+              })
+            )}
+          </section>
+        </aside>
+        {!source ? (
           <StockLibrary
-            key={target?.dataset.id ?? 'stocks'}
+            key={market}
+            market={market}
+            library={library}
             datasets={datasets}
+            checks={checks}
             target={target}
-            cancel={() => select(target?.dataset.id ?? 'stocks')}
+            cancel={() => {
+              select(target?.dataset.id)
+              focusSelection(true)
+            }}
             saved={saved}
+            onUse={onUse}
           />
         ) : (
           <DatasetPanel
             key={source.id + (source.revision ?? '')}
             source={source}
-            label={previous.includes(source) ? tr('{0}（历史版本）', label) : label}
+            label={datasetLabel(source, collections)}
             active={current === source.id && (!source.draft || singleInstrument(source))}
             apply={() => onUse(source)}
             remove={() => setDeleting(source)}
@@ -220,7 +227,8 @@ export default function DatabasePage({ datasets, current, references, removed, i
             saved={saved}
             add={(items) => {
               setTarget({ dataset: source, codes: new Set(items.map((i) => i.code)) })
-              change('stocks')
+              change(undefined)
+              focusSelection()
             }}
           />
         )}
@@ -240,12 +248,8 @@ export default function DatabasePage({ datasets, current, references, removed, i
           close={() => setDeleting(null)}
           removed={(next) => {
             removed(next)
-            select(next.find((d) => d.id === current)?.id ?? next[0].id)
-            requestAnimationFrame(() =>
-              (
-                selected.current ?? mobileList.current?.querySelector<HTMLElement>('[role="combobox"]')
-              )?.focus(),
-            )
+            select(userDatasets(next).find((d) => d.id === current)?.id)
+            focusSelection(true)
           }}
         />
       )}
@@ -425,7 +429,7 @@ function Instruments({
   const checks = useStockChecks<Instrument>()
   const [removing, remove] = useState(false)
   const [selected, inspect] = useState<Instrument | null>(null)
-  const matchesQuery = paging.query.trim() ? items.filter((i) => matches(i, paging.query, source)) : items
+  const matchesQuery = searchInstruments(items, paging.query, () => source)
   const hasMarket = !!source.group || items.some((item) => item.market || item.group)
   const volume = source.fields.includes('volume')
   const list = paging.visible(matchesQuery)

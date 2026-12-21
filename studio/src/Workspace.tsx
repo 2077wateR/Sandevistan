@@ -24,6 +24,7 @@ import {
 } from 'lucide-react'
 import {
   countGrid,
+  availableDatasets,
   strategyDatasets,
   dateWindows,
   rangeLabel,
@@ -64,9 +65,14 @@ export function WorkHeading({
   undo?: () => void
   rangeDays?: number[]
 }) {
-  const datasets = useMemo(() => strategyDatasets(info, config.mode), [info, config.mode])
+  const datasets = useMemo(
+    () => availableDatasets(strategyDatasets(info, config.mode), config.dataset),
+    [info, config.mode, config.dataset],
+  )
   const data = datasets.find((d) => d.id === config.dataset)
-  const market = data ? datasetLabel(data, datasets) + ' · ' + tr('日线') : tr('选择股票池')
+  const market = data
+    ? datasetLabel(data, datasets) + (data.name.endsWith('日线') ? '' : ' · ' + tr('日线'))
+    : tr('选择股票池')
   const markets = useMemo(
     () => datasets.map((d) => ({ value: d.id, label: datasetLabel(d, datasets, true) })),
     [datasets, locale],

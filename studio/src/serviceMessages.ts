@@ -14,6 +14,7 @@ export const serviceMessages = {
   日本: ['Japan', '일본', '日本'],
   韩国: ['South Korea', '한국', '韓国'],
   'A 股全市场': ['China A-shares', '중국 A주 전체', '中国 A 株全銘柄'],
+  美股日线: ['US daily prices', '미국 주식 일봉', '米国株の日足'],
   模拟市场: ['Simulated market', '모의 시장', '模擬市場'],
   本地行情: ['Local prices', '로컬 시세', 'ローカル相場'],
   '亚洲市场 ETF': ['Asia ETFs', '아시아 ETF', 'アジア ETF'],

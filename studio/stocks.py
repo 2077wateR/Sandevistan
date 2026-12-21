@@ -20,24 +20,25 @@ _MAX_CELLS = 3_000_000
 
 
 def _group(source, item):
-    if source.get("group"):
+    if source.get("group") in ("CN", "HK", "US"):
         return source["group"]
     if source.get("provider"):
-        # Twelve Data ETFs track different countries but trade in the US.
-        return "ETF" if item.get("benchmark") or "ETF" in source["name"] else "US"
+        # The bundled ETFs trade in the US. Their market field describes exposure.
+        return "US"
     region = item.get("market", "").upper().replace(" ", "")
     if region:
-        if region in ("A股", "中国A股", "CN", "CHINA", "SH", "SZ", "BJ", "沪深", "中国"):
+        if region in ("A股", "中国A股", "CN", "CHINA", "SH", "SZ", "BJ", "沪深", "中国", "XSHG", "XSHE", "XBSE"):
             return "CN"
-        if region in ("US", "USA", "美股", "美国", "NYSE", "NASDAQ"):
+        if region in ("US", "USA", "美股", "美国", "NYSE", "NASDAQ", "XNYS", "XNAS", "XASE", "ARCA"):
             return "US"
-        if region in ("HK", "港股", "香港", "HONGKONG"):
+        if region in ("HK", "港股", "香港", "中国香港", "HONGKONG", "HKEX", "XHKG"):
             return "HK"
-        return "ETF" if region == "ETF" else "other"
+        if region != "ETF":
+            return "other"
     code = item["code"].upper()
-    if re.fullmatch(r"(?:SH|SZ|BJ)?[0-9]{6}(?:\.(?:SH|SZ|BJ|SS))?", code):
+    if re.fullmatch(r"(?:SH|SZ|BJ)?[0-9]{6}(?:\.(?:SH|SZ|BJ|SS|XSHG|XSHE|XBSE))?", code):
         return "CN"
-    if code.endswith(".HK") or re.fullmatch("[0-9]{5}", code):
+    if code.endswith(".HK") or re.fullmatch(r"(?:HK[:.]?)?[0-9]{4,5}", code):
         return "HK"
     return "US" if re.fullmatch(r"[A-Z]{1,5}(?:[.-][A-Z]|\.US)?", code) else "other"
 
@@ -121,9 +122,18 @@ def _index(path, stamp):
 def catalog():
     """Only expose metadata. Individual history is fetched on demand."""
     items, unavailable = [], []
-    for source in market.datasets(include_drafts=True):
+    datasets = market.datasets(include_drafts=True)
+    # A consolidated feed is a new dataset. Keep the old IDs directly readable
+    # for saved strategies, but avoid decompressing all their duplicate bars.
+    superseded = {
+        key
+        for data in datasets
+        if data.get("provider") and not data.get("draft")
+        for key in data.get("supersedes", ())
+    }
+    for source in datasets:
         key = source["id"]
-        if key == "demo" or source.get("custom"):
+        if key == "demo" or source.get("custom") or (source.get("provider") and key in superseded):
             continue
         try:
             if key == "daily":

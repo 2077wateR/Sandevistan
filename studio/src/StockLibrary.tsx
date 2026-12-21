@@ -1,20 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ChevronRight, CircleAlert, ListPlus, Search } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ChevronRight, CircleAlert, ListPlus, Search } from 'lucide-react'
 import { api, message, type Dataset } from './model.ts'
-import { tr } from './i18n.ts'
+import { tr, listSeparator } from './i18n.ts'
 import { datasetLabel } from './display.ts'
 import {
   groupName,
   instrumentLabel,
-  marketGroups,
-  matches,
+  libraryIndex,
+  type ListingMarket,
+  searchInstruments,
   number,
   stockList,
   type Stock,
   type StockCatalog,
   type Instrument,
 } from './marketData.ts'
-import { Empty, Loading, Segmented, SelectField } from './ui.tsx'
+import { Empty, Loading, SelectField } from './ui.tsx'
 import { DatasetEditor, type SelectionTarget } from './DatasetEditor.tsx'
 import { DailyPrices } from './DailyPrices.tsx'
 import {
@@ -37,31 +38,16 @@ import {
   TableRow,
 } from './prism/shared/dashboardcn/primitives/table'
 
-export function StockLibrary({
-  datasets,
-  target,
-  cancel,
-  saved,
-}: {
-  datasets: Dataset[]
-  target?: SelectionTarget
-  cancel: () => void
-  saved: (data: Dataset) => void
-}) {
+export function useStockCatalog(datasets: Dataset[]) {
   const [catalog, load] = useState<StockCatalog>()
   const [error, fail] = useState('')
   const [attempt, retry] = useState(0)
-  const [group, setGroup] = useState('all')
-  const [sourceId, setSource] = useState('all')
-  const [adding, add] = useState(false)
-  const [detail, show] = useState<{ item: Instrument; source: Dataset }>()
-  const [loadingCode, loading] = useState('')
-  const request = useRef<AbortController | null>(null)
-  const paging = useStockPage()
-  const checks = useStockChecks<Stock>()
-  const selected = [...checks.selection.values()]
+  // Changes to a custom collection do not change the underlying stock catalog.
+  const feeds = JSON.stringify(datasets.filter((d) => !d.custom).map((d) => d.id))
   useEffect(() => {
     const controller = new AbortController()
+    fail('')
+    load(undefined)
     api<StockCatalog>('stocks', undefined, controller.signal)
       .then((data) => {
         if (!controller.signal.aborted) load(data)
@@ -69,32 +55,54 @@ export function StockLibrary({
       .catch((e) => {
         if (!controller.signal.aborted) fail(message(e))
       })
-    return () => {
-      controller.abort()
-      request.current?.abort()
-    }
-  }, [attempt])
+    return () => controller.abort()
+  }, [feeds, attempt])
+  const index = useMemo(() => libraryIndex(catalog?.items ?? [], datasets), [catalog, datasets])
+  return { catalog, index, error, reload: () => retry((i) => i + 1) }
+}
 
-  const sources = useMemo(() => new Map(datasets.map((d) => [d.id, d])), [datasets])
-  const choices = useMemo(() => {
-    const ids = new Set(catalog?.items.map((i) => i.source))
-    return datasets.filter((d) => ids.has(d.id))
-  }, [catalog, datasets])
-  const stocks = useMemo(
-    () => stockList(catalog?.items ?? [], sources, sourceId === 'all' ? '' : sourceId),
-    [catalog, sources, sourceId],
+export function StockLibrary({
+  datasets,
+  library,
+  market,
+  checks,
+  target,
+  cancel,
+  saved,
+  onUse,
+}: {
+  datasets: Dataset[]
+  library: ReturnType<typeof useStockCatalog>
+  market: ListingMarket
+  checks: ReturnType<typeof useStockChecks<Stock>>
+  target?: SelectionTarget
+  cancel: () => void
+  saved: (data: Dataset) => void
+  onUse: (data: Dataset) => void
+}) {
+  const { catalog, index } = library
+  const { sources } = index
+  const { stocks, choices, rows } = index[market]
+  const [error, fail] = useState('')
+  const [sourceId, setSource] = useState('all')
+  const [adding, add] = useState(false)
+  const [detail, show] = useState<{ item: Instrument; source: Dataset }>()
+  const [loadingCode, loading] = useState('')
+  const request = useRef<AbortController | null>(null)
+  const paging = useStockPage()
+  const selected = [...checks.selection.values()]
+  useEffect(() => () => request.current?.abort(), [])
+
+  const filtered = useMemo(
+    () => (sourceId === 'all' ? stocks : stockList(rows, sources, sourceId)),
+    [stocks, rows, sources, sourceId],
   )
-  const groups = marketGroups().filter(
-    (m) => m.value === 'CN' || m.value === 'US' || catalog?.items.some((s) => s.group === m.value),
-  )
-  const results = stocks.filter(
-    (s) =>
-      (group === 'all' || s.group === group) &&
-      (!paging.query.trim() ||
-        matches(s, paging.query, sources.get(s.source)) ||
-        groupName(s.group).includes(paging.query.trim())),
-  )
+  const query = paging.query.trim()
+  const results = searchInstruments(filtered, query, (s) => sources.get(s.source), groupName(market))
   const list = paging.visible(results)
+  const full = sourceId !== 'all' ? sources.get(sourceId) : choices.length === 1 ? choices[0] : undefined
+  const feed = full && !full.draft && full.count === filtered.length ? full : undefined
+  const title = tr('{0}日线', groupName(market))
   function unavailable(s: Stock) {
     const chosen = checks.selection.get(s.code)
     return target?.codes.has(s.code) || (!!chosen && chosen.source !== s.source)
@@ -120,14 +128,27 @@ export function StockLibrary({
   }
   function reset() {
     paging.change('')
-    setGroup('all')
     setSource('all')
   }
   return (
     <section className="panel db-main" aria-label={tr('个股库')}>
       <header className="db-main-head">
-        <h2>{target ? tr('为“{0}”添加个股', target.dataset.name) : tr('个股库')}</h2>
+        <div>
+          <h2>{target ? tr('为“{0}”添加个股', target.dataset.name) : title}</h2>
+          {feed?.asOf && <p className="db-asof">{tr('截至 {0}，最近交易日 {1}', feed.asOf, feed.end)}</p>}
+        </div>
         <div className="db-actions">
+          {!target && feed && (feed.id === 'daily' || feed.provider) && (
+            <Button
+              type="button"
+              variant="secondary"
+              className="arc-ui studio-control button"
+              onClick={() => onUse(feed)}
+            >
+              {tr('用于回测')}
+              <ArrowRight size={16} aria-hidden />
+            </Button>
+          )}
           {target && (
             <Button
               type="button"
@@ -152,16 +173,13 @@ export function StockLibrary({
         </div>
       </header>
       {!catalog ? (
-        error ? (
-          <Empty icon={CircleAlert} title={tr('个股库加载失败')} detail={error}>
+        library.error ? (
+          <Empty icon={CircleAlert} title={tr('个股库加载失败')} detail={library.error}>
             <Button
               variant="secondary"
               type="button"
               className="arc-ui studio-control button"
-              onClick={() => {
-                fail('')
-                retry((i) => i + 1)
-              }}
+              onClick={library.reload}
             >
               {tr('重新加载')}
             </Button>
@@ -172,32 +190,23 @@ export function StockLibrary({
       ) : (
         <>
           <search className="db-filter db-stock-filter">
-            <div className="db-group-switch">
-              <Segmented
-                label={tr('市场分类')}
-                items={[['all', tr('全部')], ...groups.map((m) => [m.value, m.label] as const)]}
-                value={group}
-                change={(next) => {
-                  setGroup(next)
+            <StockSearch paging={paging} />
+            {choices.length > 1 && (
+              <SelectField
+                className="label-hidden db-source-picker"
+                label={tr('行情来源')}
+                name="source"
+                value={sourceId}
+                options={[
+                  { value: 'all', label: tr('全部来源') },
+                  ...choices.map((d) => ({ value: d.id, label: datasetLabel(d, choices) })),
+                ]}
+                onValueChange={(v) => {
+                  setSource(v)
                   paging.setPage(1)
                 }}
               />
-            </div>
-            <StockSearch paging={paging} />
-            <SelectField
-              className="label-hidden db-source-picker"
-              label={tr('行情来源')}
-              name="source"
-              value={sourceId}
-              options={[
-                { value: 'all', label: tr('全部来源') },
-                ...choices.map((d) => ({ value: d.id, label: datasetLabel(d, choices) })),
-              ]}
-              onValueChange={(v) => {
-                setSource(v)
-                paging.setPage(1)
-              }}
-            />
+            )}
           </search>
           <div className="db-selection">
             <span role="status">
@@ -237,9 +246,11 @@ export function StockLibrary({
                     <TableHead scope="col" className="db-range">
                       {tr('数据时间段')}
                     </TableHead>
-                    <TableHead scope="col" className="db-origin">
-                      {tr('行情来源')}
-                    </TableHead>
+                    {choices.length > 1 && (
+                      <TableHead scope="col" className="db-origin">
+                        {tr('行情来源')}
+                      </TableHead>
+                    )}
                     <TableHead scope="col" className="db-more">
                       {tr('明细')}
                     </TableHead>
@@ -281,6 +292,9 @@ export function StockLibrary({
                             }}
                           >
                             <strong>{s.code}</strong>
+                            {!!s.aliases?.length && (
+                              <span>{tr('曾用代码 {0}', s.aliases.join(listSeparator()))}</span>
+                            )}
                             {label && <span>{label}</span>}
                             {locked && (
                               <span>
@@ -293,7 +307,9 @@ export function StockLibrary({
                         <TableCell className="db-range">
                           <StockRange start={s.start} end={s.end} />
                         </TableCell>
-                        <TableCell className="db-origin">{datasetLabel(source, choices)}</TableCell>
+                        {choices.length > 1 && (
+                          <TableCell className="db-origin">{datasetLabel(source, choices)}</TableCell>
+                        )}
                         <TableCell className="db-more">
                           <button
                             type="button"
@@ -316,10 +332,10 @@ export function StockLibrary({
           ) : (
             <Empty
               icon={Search}
-              title={stocks.length || catalog.items.length ? tr('没有匹配的标的') : tr('个股库暂无行情')}
-              detail={catalog.items.length ? '' : tr('添加 CSV 或 Parquet 文件后，可在这里选择个股。')}
+              title={stocks.length ? tr('没有匹配的标的') : tr('{0}暂无行情', groupName(market))}
+              detail={stocks.length ? '' : tr('添加 CSV 或 Parquet 文件后，可在这里选择个股。')}
             >
-              {!!catalog.items.length && (
+              {!!stocks.length && (
                 <button className="button" type="button" onClick={reset}>
                   {tr('显示全部标的')}
                 </button>

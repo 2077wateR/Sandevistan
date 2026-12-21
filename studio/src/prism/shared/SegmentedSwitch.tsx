@@ -1,9 +1,9 @@
 'use client';
 
-import { useId, type CSSProperties } from 'react';
+import { useId, type CSSProperties, type ReactNode } from 'react';
 import './theme.css';
 
-type Segment<Value extends string> = { value: Value; label: string; name?: string; lang?: string };
+type Segment<Value extends string> = { value: Value; label: ReactNode; name?: string; lang?: string };
 
 export function SegmentedSwitch<Value extends string>({ options, value, onChange, label, lang, className }: {
   options: readonly Segment<Value>[];

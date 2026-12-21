@@ -49,10 +49,18 @@ export type Dataset = {
   fields: string[]
   rows?: number
   provider?: string
+  asOf?: string
+  supersedes?: string[]
   format?: 'csv' | 'parquet'
   custom?: boolean
   draft?: boolean
   revision?: string
+}
+// Pinned strategies continue to use their exact input instead of silently
+// switching to the new universe or trading calendar.
+export function availableDatasets(datasets: Dataset[], selected?: string) {
+  const replaced = new Set(datasets.flatMap((d) => (d.provider && !d.draft ? (d.supersedes ?? []) : [])))
+  return datasets.filter((d) => !d.provider || !replaced.has(d.id) || d.id === selected)
 }
 export const singleInstrument = (d: Dataset) => d.count === 1 && d.days >= 3 && d.fields.includes('close')
 export const usableDataset = (d: Dataset, mode: Config['mode']) =>
