@@ -27,6 +27,7 @@ import {
   type Config,
   type Dataset,
   type Template,
+  availableDatasets,
   countGrid,
   datasetSelection,
   usableDataset,
@@ -294,7 +295,7 @@ export function Settings({
 }) {
   const [state, setState] = useState(config),
     [error, setError] = useState('')
-  const datasets = library.filter((d) => usableDataset(d, state.mode))
+  const datasets = availableDatasets(library, state.dataset).filter((d) => usableDataset(d, state.mode))
   const [deleting, setDeleting] = useState<Dataset | null>(null)
   const sourceRow = useRef<HTMLDivElement>(null)
   const errorBox = useRef<HTMLParagraphElement>(null)

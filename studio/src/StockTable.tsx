@@ -1,7 +1,11 @@
 import { tr } from './i18n.ts'
+import { tone } from './model.ts'
+import type { PriceTrend } from './marketData.ts'
+import { Sparkline } from './Chart.tsx'
 import { SearchField } from './prism/shared/arc/free/search-field/search-field'
 import { Checkbox } from './prism/shared/arc/free/checkbox/checkbox'
 import { Pagination } from './prism/shared/arc/free/pagination/pagination'
+import { TableCell } from './prism/shared/dashboardcn/primitives/table'
 import { useState } from 'react'
 
 export function useStockPage() {
@@ -107,5 +111,21 @@ export function StockRange({ start, end }: { start: string; end: string }) {
       <span> - </span>
       <time dateTime={end}>{end}</time>
     </>
+  )
+}
+
+export function StockTrendCell({ code, trend }: { code: string; trend?: PriceTrend | null }) {
+  const span = trend ? tr('{0} 的收盘价走势（{1} 至 {2}）', code, trend.start, trend.end) : undefined
+  const change = trend ? (trend.values.at(-1) ?? 0) - (trend.values[0] ?? 0) : null
+  return (
+    <TableCell className={`db-mini ${tone(change)}`}>
+      {trend ? (
+        <span role="img" aria-label={span} title={span}>
+          <Sparkline values={trend.values} area={false} />
+        </span>
+      ) : (
+        '—'
+      )}
+    </TableCell>
   )
 }

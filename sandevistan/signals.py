@@ -9,12 +9,12 @@ import triton
 from ._signals_triton import (
     STATE_ROWS,
     _execute_signals,
-    _signal_moments,
     _signal_totals,
 )
 from .backtest import (
     BacktestMetrics,
     BacktestResult,
+    _daily_scan,
     _is_real,
     _metrics,
     _validate_integer,
@@ -38,15 +38,11 @@ def _summarize(totals, assets, events=None, annual_periods=252):
     value, volume, stats = totals.split((days, days, _STATS), dim=-1)
     before = torch.cat((torch.full_like(value[..., :1], assets), value[..., :-1]), dim=-1)
     daily = (value - before) / before
-    # We already know absolute marked equity. Recompounding rounded daily
-    # returns would introduce a batch-dependent drift on long paths.
+    # Use absolute marked equity directly to avoid compounding rounded daily returns.
     equity = value / assets
     turnover = volume / before
-    moments = totals.new_empty((len(daily), 3))
-    with torch.cuda.device(totals.device):
-        _signal_moments[(len(daily),)](daily, turnover, moments, days, WIDTH=256, enable_fp_fusion=False)
-    summary = BacktestMetrics(*_metrics(daily, turnover, equity, annual_periods, moments=moments.unbind(-1)))
-    portfolio = BacktestResult(equity, daily.cumsum(-1), daily, turnover, {"all": summary})
+    summary = BacktestMetrics(*_metrics(daily, turnover, equity, annual_periods))
+    portfolio = BacktestResult(equity, _daily_scan(daily, torch.cumsum), daily, turnover, {"all": summary})
     count, wins, losses, gains, costs, durations, opened = stats.unbind(-1)
     # Undefined ratios stay missing (no exits, no winners or no losers).
     missing = torch.full_like(count, torch.nan)

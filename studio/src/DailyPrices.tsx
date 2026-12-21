@@ -1,4 +1,4 @@
-import { tr } from './i18n.ts'
+import { tr, listSeparator } from './i18n.ts'
 import { useState } from 'react'
 import { ChartCandlestick, Download } from 'lucide-react'
 import { download, type Dataset } from './model.ts'
@@ -57,6 +57,9 @@ export function DailyPrices({
       <div className="db-detail-body">
         <div className="db-detail-heading">
           {item.name && <p>{item.name}</p>}
+          {!!item.aliases?.length && (
+            <p className="subtle">{tr('曾用代码 {0}', item.aliases.join(listSeparator()))}</p>
+          )}
           {item.benchmark && <p className="subtle">{tr('跟踪基准　{0}', item.benchmark)}</p>}
           <div className="db-history-tools">
             {options.length > 1 && (

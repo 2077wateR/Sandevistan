@@ -12,7 +12,7 @@ from triton.experimental.gluon import language as gl
 from triton.language.extra.cuda import libdevice
 
 from ._grid_report import SingleDeviceGridReport
-from .backtest import BacktestResult
+from .backtest import BacktestResult, _daily_moments
 from .cross_triton import (
     _FALLBACK_RANK_ELEMENTS,
     _HAS_GLUON_RANK,
@@ -605,11 +605,14 @@ def _summarize_block(values):
     valid = sample.isfinite()
     count = valid.sum(dim=1)
     safe_count = count.clamp_min(1)
-    mean = torch.where(valid, sample, 0.0).sum(dim=1) / safe_count
-    centered = torch.where(valid, sample - mean[:, None], 0.0)
-    std = (centered.square().sum(dim=1) / (count - 1).clamp_min(1)).sqrt()
+    if sample.is_cuda and sample.numel():
+        std, mean, _ = _daily_moments(sample, count=count)
+    else:
+        mean = torch.where(valid, sample, 0.0).sum(dim=1) / safe_count
+        centered = torch.where(valid, sample - mean[:, None], 0.0)
+        std = (centered.square().sum(dim=1) / (count - 1).clamp_min(1)).sqrt()
     ir = mean / std.masked_fill((count < 2) | (std == 0), torch.nan)
-    wins = (sample > 0).sum(dim=1).to(values.dtype) / safe_count
+    wins = (valid & (sample > 0)).sum(dim=1).to(values.dtype) / safe_count
     return (mean.masked_fill(count == 0, torch.nan).to(values.dtype),
             std.masked_fill(count < 2, torch.nan).to(values.dtype), ir.to(values.dtype),
             wins.masked_fill(count == 0, torch.nan), count)
@@ -622,7 +625,6 @@ def _summarize(daily: torch.Tensor, slices: dict[str, tuple[int, int]], *,
         values = daily[:, start:end]
         per_tile = max(1, _SUMMARY_TILE_ELEMENTS // (end - start))
         if reduction_rows is not None:
-            # Preserve the original reduction tree when independent grids share a batch.
             per_tile = min(per_tile, reduction_rows)
         if values.shape[0] <= per_tile:
             result[name] = SliceMetrics(*_summarize_block(values))

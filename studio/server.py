@@ -199,6 +199,8 @@ def post(path, obj, *, precompiler=None):
         return stocks.save(obj, _lock_dataset)
     if path == "/api/stocks/detail":
         return stocks.detail(obj.get("source"), obj.get("code"))
+    if path == "/api/stocks/remove":
+        return stocks.remove(obj)
     if path == "/api/datasets/remove":
         with SCHEDULER.lock:
             active = SCHEDULER.jobs.get(SCHEDULER.active)
@@ -298,7 +300,7 @@ class Handler(BaseHTTPRequestHandler):
                 limit = 16 * 1024**2 if upload else 65536
                 if path in ("/api/jobs", "/api/validate"):
                     limit = 256 * 1024
-                if path in ("/api/runs/remove", "/api/datasets/save"):
+                if path in ("/api/runs/remove", "/api/datasets/save", "/api/stocks/remove"):
                     limit = 1024**2  # One selection can contain thousands of 32-character IDs.
                 if not 0 < size <= limit:
                     raise ValueError("请求为空或超过大小限制")

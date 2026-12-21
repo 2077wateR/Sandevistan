@@ -2,12 +2,15 @@
 
 import gzip
 import json
+import os
 import re
 import secrets
+import tempfile
 from collections import defaultdict
 from contextlib import ExitStack
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 
 import numpy as np
 
@@ -17,27 +20,30 @@ from .records import file_lock
 _STALE = "数据集已被修改，请刷新后重试"
 _TOO_LARGE = "对齐后的数据过大，请缩小时间或标的范围"
 _MAX_CELLS = 3_000_000
+_LISTING_GROUPS = ("CN", "HK", "US")
+_TREND_POINTS = 64
 
 
 def _group(source, item):
-    if source.get("group"):
+    if source.get("group") in ("CN", "HK", "US"):
         return source["group"]
     if source.get("provider"):
-        # Twelve Data ETFs track different countries but trade in the US.
-        return "ETF" if item.get("benchmark") or "ETF" in source["name"] else "US"
+        # The bundled ETFs trade in the US. Their market field describes exposure.
+        return "US"
     region = item.get("market", "").upper().replace(" ", "")
     if region:
-        if region in ("A股", "中国A股", "CN", "CHINA", "SH", "SZ", "BJ", "沪深", "中国"):
+        if region in ("A股", "中国A股", "CN", "CHINA", "SH", "SZ", "BJ", "沪深", "中国", "XSHG", "XSHE", "XBSE"):
             return "CN"
-        if region in ("US", "USA", "美股", "美国", "NYSE", "NASDAQ"):
+        if region in ("US", "USA", "美股", "美国", "NYSE", "NASDAQ", "XNYS", "XNAS", "XASE", "ARCA"):
             return "US"
-        if region in ("HK", "港股", "香港", "HONGKONG"):
+        if region in ("HK", "港股", "香港", "中国香港", "HONGKONG", "HKEX", "XHKG"):
             return "HK"
-        return "ETF" if region == "ETF" else "other"
+        if region != "ETF":
+            return "other"
     code = item["code"].upper()
-    if re.fullmatch(r"(?:SH|SZ|BJ)?[0-9]{6}(?:\.(?:SH|SZ|BJ|SS))?", code):
+    if re.fullmatch(r"(?:SH|SZ|BJ)?[0-9]{6}(?:\.(?:SH|SZ|BJ|SS|XSHG|XSHE|XBSE))?", code):
         return "CN"
-    if code.endswith(".HK") or re.fullmatch("[0-9]{5}", code):
+    if code.endswith(".HK") or re.fullmatch(r"(?:HK[:.]?)?[0-9]{4,5}", code):
         return "HK"
     return "US" if re.fullmatch(r"[A-Z]{1,5}(?:[.-][A-Z]|\.US)?", code) else "other"
 
@@ -53,9 +59,53 @@ def _daily_index():
     return dates, meta, codes
 
 
-def _daily_catalog():
+def _stamp(path):
+    stat = path.stat()
+    return stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _trends(dates, close, activity=None):
+    """Sample the full range of each stock's valid closes in trading-day order."""
+    if close.ndim != 2 or close.shape[0] != len(dates) or not len(dates):
+        raise ValueError("日线字段维度或类型不匹配")
+    if activity is not None and activity.shape != close.shape:
+        raise ValueError("日线字段维度或类型不匹配")
+    days = dates.astype(str).tolist()
+    trends = []
+    for col, prices in enumerate(close.T):
+        valid = np.isfinite(prices) & (prices > 0)
+        if activity is not None:
+            valid &= activity[:, col] > 0
+        observed = np.flatnonzero(valid)
+        if not len(observed):
+            trends.append(None)
+            continue
+        first, last = observed[0], observed[-1]
+        length = last - first + 1
+        size = min(length, _TREND_POINTS)
+        boundaries = first + np.arange(size + 1) * length // size
+        rows = observed[np.searchsorted(observed, boundaries[1:]) - 1]
+        rows[0] = first
+        # Preserve the first and last actual closes and gaps between trading periods.
+        usable = rows >= boundaries[:-1]
+        samples = prices[rows].astype(np.float64)
+        low, high = samples[usable].min(), samples[usable].max()
+        shape = (samples - low) / (high - low) if high > low else np.full(size, 0.5)
+        trends.append({
+            "start": days[first],
+            "end": days[last],
+            "values": [round(float(value), 3) if ok else None for value, ok in zip(shape, usable)],
+        })
+    return trends
+
+
+@lru_cache(maxsize=4)
+def _daily_catalog(folder, stamp):
     dates, meta, codes = _daily_index()
-    close = np.load(market.DAILY / "close.npy", mmap_mode="r", allow_pickle=False)
+    close = np.load(folder / "close.npy", mmap_mode="r", allow_pickle=False)
+    activity = next((np.load(folder / name, mmap_mode="r", allow_pickle=False)
+                     for name in ("tradable_mask.npy", "volume.npy") if (folder / name).is_file()), None)
+    trends = _trends(dates, close, activity)
     present = np.isfinite(close) & (close > 0)
     first = present.argmax(axis=0)
     last = len(dates) - 1 - present[::-1].argmax(axis=0)
@@ -67,6 +117,7 @@ def _daily_catalog():
             "group": _group(meta, {"code": code}),
             "start": days[first[i]],
             "end": days[last[i]],
+            "trend": trends[i],
         }
         for i, code in enumerate(codes)
         if present[first[i], i]
@@ -118,26 +169,110 @@ def _index(path, stamp):
     return rows
 
 
-def catalog():
-    """Only expose metadata. Individual history is fetched on demand."""
+@lru_cache(maxsize=16)
+def _csv_trends(path, stamp):
+    with file_lock, np.load(path, allow_pickle=False) as data:
+        dates = data["dates"].astype("datetime64[D]")
+        close = data["close"]
+        activity = data["volume"] if "volume" in data.files else None
+    return _trends(dates, close, activity)
+
+
+def _catalog_items():
     items, unavailable = [], []
-    for source in market.datasets(include_drafts=True):
+    datasets = market.datasets(include_drafts=True)
+    # A consolidated feed is a new dataset. Keep the old IDs directly readable
+    # for saved strategies, but avoid decompressing all their duplicate bars.
+    superseded = {
+        key
+        for data in datasets
+        if data.get("provider") and not data.get("draft")
+        for key in data.get("supersedes", ())
+    }
+    for source in datasets:
         key = source["id"]
-        if key == "demo" or source.get("custom"):
+        if key == "demo" or source.get("custom") or (source.get("provider") and key in superseded):
             continue
         try:
             if key == "daily":
-                items.extend(_daily_catalog())
+                folder = market.DAILY
+                files = ("dates.npy", "codes.npy", "close.npy", "tradable_mask.npy", "volume.npy")
+                items.extend(_daily_catalog(folder, tuple(_stamp(folder / f) for f in files if (folder / f).exists())))
             else:
                 path = market.csv_path(key).with_suffix(".bars")
-                stat = path.stat()
-                rows = _index(path, (stat.st_ino, stat.st_size, stat.st_mtime_ns))
-                if len(rows) != source["count"]:
+                rows = _index(path, _stamp(path))
+                panel = path.with_suffix(".npz")
+                trends = _csv_trends(panel, _stamp(panel))
+                if len(rows) != source["count"] or len(trends) != len(rows):
                     raise ValueError("标的清单与行情代码不匹配")
-                items.extend({**row, "source": key, "group": _group(source, row)} for row in rows)
+                items.extend({**row, "trend": trend, "source": key, "group": _group(source, row)}
+                             for row, trend in zip(rows, trends, strict=True))
         except (ValueError, OSError, EOFError, KeyError, TypeError):
             unavailable.append(key)
-    return {"items": items, "unavailable": unavailable}
+    return items, unavailable
+
+
+def _exclusions():
+    try:
+        data = json.loads((market.STATE / "stock-library-exclusions.json").read_bytes())
+    except FileNotFoundError:
+        return set()
+    return {(group, code) for group, code in data}
+
+
+def _library_view(items, unavailable, exclusions):
+    visible, excluded_counts = [], {}
+    for item in items:
+        group, code = item["group"], item["code"]
+        if (group, code) in exclusions:
+            counts = excluded_counts.setdefault(item["source"], {})
+            counts[group] = counts.get(group, 0) + 1
+        else:
+            visible.append(item)
+    return {"items": visible, "unavailable": unavailable, "excludedCounts": excluded_counts}
+
+
+def catalog():
+    """Return the visible stock library and compact charts. Full history is on demand."""
+    return _library_view(*_catalog_items(), _exclusions())
+
+
+def remove(obj):
+    """Persist a library exclusion across sources without rewriting market snapshots."""
+    picks = obj.get("stocks")
+    if set(obj) != {"stocks"} or not isinstance(picks, list) or not 1 <= len(picks) <= 10000:
+        raise ValueError("请求格式无效")
+    selected = set()
+    for pick in picks:
+        if not isinstance(pick, dict) or set(pick) != {"source", "code", "group"}:
+            raise ValueError("请求格式无效")
+        source, code, group = pick["source"], pick["code"], pick["group"]
+        if (not isinstance(source, str) or not isinstance(code, str) or not 1 <= len(code) <= 48
+                or group not in _LISTING_GROUPS):
+            raise ValueError("请求格式无效")
+        selected.add((source, group, code))
+    items, unavailable = _catalog_items()
+    available = {(r["source"], r["group"], r["code"]) for r in items}
+    if not selected <= available:
+        raise ValueError(_STALE)
+    with file_lock:
+        exclusions = _exclusions()
+        updated = exclusions | {(group, code) for _, group, code in selected}
+        if updated != exclusions:
+            path = market.STATE / "stock-library-exclusions.json"
+            path.parent.mkdir(mode=0o700, exist_ok=True, parents=True)
+            temp = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8") as out:
+                    temp = Path(out.name)
+                    json.dump(sorted(updated), out, ensure_ascii=False, separators=(",", ":"))
+                    out.flush()
+                    os.fsync(out.fileno())
+                os.replace(temp, path)
+            finally:
+                if temp is not None:
+                    temp.unlink(missing_ok=True)
+    return _library_view(items, unavailable, updated)
 
 
 @dataclass
@@ -315,9 +450,11 @@ def save(obj, lock_target):
                 include(row)
         if removed or count != previous["count"]:
             raise ValueError(_STALE)
+    additions = set()
     for source, codes in grouped.items():
         for row in _read(source, codes):
             include(row)
+            additions.add((row.info["group"], row.info["code"]))
             requested.discard(row.info["code"])
     if requested:
         raise ValueError("标的清单与行情代码不匹配")
@@ -338,6 +475,11 @@ def save(obj, lock_target):
     meta.update(custom=True, revision=secrets.token_hex(10))
 
     def guard():
-        return lock_target(key, lambda: _check_target(key, name, revision))
+        def check():
+            _check_target(key, name, revision)
+            if additions and additions & _exclusions():
+                raise ValueError(_STALE)
+
+        return lock_target(key, check)
 
     return market.store_csv(meta, dates, panels, (m.preview() for m in ordered), guard=guard)

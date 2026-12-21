@@ -5,6 +5,50 @@ import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
 
+@triton.jit
+def _daily_moments(Values, Turnover, Count, Moments, Days: tl.int64, WIDTH: tl.constexpr):
+    # A single program per parameter keeps the FP64 reductions independent
+    # of the number and order of the other portfolios in the grid.
+    p = tl.program_id(0).to(tl.int64)
+    cols = tl.arange(0, WIDTH)
+    offset = p * Days + cols
+    sums = tl.full((WIDTH,), 0., tl.float64)
+    volumes = tl.full((WIDTH,), 0., tl.float64)
+    low = tl.full((WIDTH,), float("inf"), tl.float64)
+    high = tl.full((WIDTH,), -float("inf"), tl.float64)
+    for base in range(0, Days, WIDTH):
+        valid = base + cols < Days
+        value = tl.load(Values + offset + base, valid, 0.)
+        if Count is not None:
+            # A correlation can be missing on a day with too few valid prices.
+            valid = valid & (tl.abs(value) < float("inf"))
+            value = tl.where(valid, value, 0.)
+        else:
+            volumes += tl.load(Turnover + offset + base, valid, 0.)
+        sums += value
+        low = tl.minimum(low, tl.where(valid, value, float("inf")))
+        high = tl.maximum(high, tl.where(valid, value, -float("inf")))
+    if Count is not None:
+        n = tl.maximum(1, tl.load(Count + p))
+    else:
+        n = Days
+    # A rounded sum of identical returns can otherwise produce a nonzero
+    # volatility and an arbitrarily large Sharpe ratio.
+    minimum = tl.min(low, 0)
+    mean = tl.where(minimum == tl.max(high, 0), minimum, tl.sum(sums, 0) / n)
+    squares = tl.full((WIDTH,), 0., tl.float64)
+    for base in range(0, Days, WIDTH):
+        valid = base + cols < Days
+        value = tl.load(Values + offset + base, valid, mean)
+        if Count is not None:
+            value = tl.where(tl.abs(value) < float("inf"), value, mean)
+        delta = value - mean
+        squares += delta * delta
+    tl.store(Moments + 3 * p, tl.sqrt(tl.sum(squares, 0) / tl.maximum(1, n - 1)))
+    tl.store(Moments + 3 * p + 1, mean)
+    tl.store(Moments + 3 * p + 2, tl.sum(volumes, 0) / Days)
+
+
 @triton.jit(
     do_not_specialize=("width",),
     do_not_specialize_on_alignment=("indices", "counts", "ranks"),
