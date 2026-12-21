@@ -23,6 +23,18 @@ def test_declaration_is_authoritative_and_templates_are_runnable():
     assert server.post("/api/validate", cfg)["strategy"]["mode"] == "signals"
 
 
+@pytest.mark.parametrize("code", [
+    "score = close",
+    "buy = close > open\nsell = close < open\nscore = close",
+    "buy = close > open\nsell = close < open\nclose",
+])
+def test_legacy_signal_mode_keeps_validation_until_a_portfolio_is_defined(code):
+    with pytest.raises(ValueError, match="条件交易|仅支持"):
+        engine.validate(strategy(code, mode="signals"))
+    cfg = strategy("score = close\nportfolio = long_top_k(score, k=7)", mode="signals")
+    assert engine.validate(cfg).portfolio["mode"] == "top_k"
+
+
 @pytest.mark.parametrize(("code", "message"), [
     ("portfolio = long_top_k(close, k=0)", "k 应为"),
     ("portfolio = long_top_k(close, k=1.0)", "k 应为"),

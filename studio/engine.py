@@ -22,8 +22,6 @@ def strategy_config(cfg, formula):
         return {"topK": DEFAULT_TOP_K, **cfg, **formula.portfolio}
     if formula.signals and cfg.get("mode") != "signals":
         return {"topK": DEFAULT_TOP_K, **cfg, "mode": "signals", "rebalance": 1}
-    if not formula.signals and cfg.get("mode") == "signals":
-        return cfg | {"mode": "long_short"}
     return cfg
 
 

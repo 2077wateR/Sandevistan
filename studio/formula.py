@@ -205,7 +205,7 @@ class Formula:
         elif infer_strategy:
             outputs = {name for name, _ in assignments}
             ranked = bool(outputs & {"score", "factor"}) or isinstance(body[-1], ast.Expr)
-            signals = not ranked and (signals or bool(outputs.intersection(SIGNALS)))
+            signals = signals or (not ranked and bool(outputs.intersection(SIGNALS)))
         self.signals = signals
         if signals and self.params.keys() & {*SIGNALS, *RISK_FIELDS}:
             raise ValueError("买卖信号与风控字段不能用作参数名，请另取参数名后赋值")
