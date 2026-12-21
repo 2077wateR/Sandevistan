@@ -50,6 +50,7 @@ import {
   type Job,
   type NodeConfig,
   type Page,
+  type RiskFreeCurve,
   type RunView as Run,
   type Saved,
   type Summary,
@@ -75,6 +76,7 @@ import {
   periodView,
   rangeIssue,
   rangeText,
+  weightConfig,
 } from './model.ts'
 import { Empty, IconButton, Loading, Modal, Actions, Segmented, SelectField } from './ui.tsx'
 import { GpuPicker, RunTargets, type Picker } from './GpuPicker.tsx'
@@ -460,7 +462,9 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     save((s) => ({
       ...s,
       list: s.list.map((item) =>
-        item.id !== id ? item : { ...item, config: { ...item.config, ...data }, updated: Date.now() },
+        item.id !== id
+          ? item
+          : { ...item, config: weightConfig({ ...item.config, ...data }), updated: Date.now() },
       ),
     }))
   }
@@ -509,13 +513,12 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     go('work')
   }
   const openSummary = (summary: Summary) => {
+    const config = editableStrategy(summary.config)
     const match = store.list.find(
-      (s) =>
-        s.runId === summary.id &&
-        JSON.stringify(s.config) === JSON.stringify(editableStrategy(summary.config)),
+      (s) => s.runId === summary.id && JSON.stringify(s.config) === JSON.stringify(config),
     )
     if (match) pick(match)
-    else create(summary.config, summary.id)
+    else create(config, summary.id)
   }
   const updateItems = (items: Saved[]) => {
     if (!items.length) items = [draft(info.defaults)]
@@ -542,6 +545,12 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
       ...prev,
       datasets: next.filter((d) => !d.draft),
       draftDatasets: next.filter((d) => d.draft),
+    }))
+  }
+  function addRiskFreeCurve(curve: RiskFreeCurve) {
+    setInfo((prev) => ({
+      ...prev,
+      riskFreeCurves: [...(prev.riskFreeCurves ?? []).filter((item) => item.id !== curve.id), curve],
     }))
   }
   const datasetReferences = (id: string) => store.list.filter((s) => s.config.dataset === id).length
@@ -1068,6 +1077,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
             <Library
               items={store.list}
               info={info}
+              onCurveImported={addRiskFreeCurve}
               edit={(id, config) => update(config, true, id)}
               create={() => open('new')}
               template={() => open('templates')}
@@ -1175,6 +1185,8 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
             apply={apply}
             datasets={library}
             changeDatasets={changeDatasets}
+            curves={info.riskFreeCurves}
+            onCurveImported={addRiskFreeCurve}
             references={datasetReferences}
             datesOnly={modal === 'dates'}
             close={close}

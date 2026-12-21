@@ -371,6 +371,26 @@ export const serviceMessages = {
     '편도 수수료는 0~500 bp여야 합니다.',
     '片道手数料は 0 〜 500 bp で指定してください。',
   ],
+  '请选择不超过 2 MiB 的曲线 CSV 文件': [
+    'Choose a curve CSV file up to 2 MiB',
+    '2 MiB 이하의 곡선 CSV 파일을 선택하세요',
+    '2 MiB 以下のカーブ CSV ファイルを選択してください',
+  ],
+  '曲线 CSV 格式无效，请检查表头、日期顺序和利率数值': [
+    'Invalid curve CSV. Check the header, date order, and rate values.',
+    '곡선 CSV 형식이 잘못되었습니다. 헤더, 날짜 순서, 금리 값을 확인하세요.',
+    'カーブ CSV の形式が無効です。ヘッダー、日付の順序、金利の値を確認してください。',
+  ],
+  年化无风险利率来源无效: [
+    'Invalid annual risk-free rate source',
+    '연간 무위험 수익률 출처가 잘못되었습니다',
+    '年率無リスク金利の参照元が無効です',
+  ],
+  '本机缺少所选无风险利率曲线，请重新导入 CSV 或选择其他曲线': [
+    'The chosen curve is missing locally. Import its CSV again or choose another curve.',
+    '선택한 곡선이 로컬에 없습니다. CSV를 다시 가져오거나 다른 곡선을 선택하세요.',
+    '選択したカーブがこの端末にありません。CSV を再度インポートするか、別のカーブを選択してください。',
+  ],
   对照基准设置无效: [
     'Invalid benchmark setting.',
     '벤치마크 설정이 올바르지 않습니다.',

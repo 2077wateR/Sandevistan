@@ -201,6 +201,16 @@ def _validate_plan_inputs(plan: Plan, *, validated=None):
     return shape, device, batch
 
 
+@torch.no_grad()
+def _compute_fp64(expr: Expr) -> torch.Tensor:
+    """Execute a fixed Studio factor with double input, arithmetic and stage stores."""
+    config = CompileConfig(compute_dtype="float64")
+    plan = _partition(expr, config)
+    prepared = _prepare_inputs(plan, storage_dtype=torch.float64)
+    launch = partial(_execute_stage, storage_dtype=torch.float64)
+    return _execute_plan(plan, config, launch, prepared=prepared, storage_dtype=torch.float64)
+
+
 def _prepare_inputs(plan: Plan, validated=None, *, storage_dtype=torch.float32):
     shape, device, batch = _validate_plan_inputs(plan) if validated is None else validated
     inputs = {

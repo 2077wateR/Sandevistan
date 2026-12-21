@@ -9,9 +9,10 @@ from contextlib import ExitStack
 from datetime import date
 from itertools import islice, pairwise
 
-from . import parallel, remote_package
+from . import parallel, remote_package, risk_free
 from .devices import supports_cuda
 from .formula import Formula, number
+from .lot_account import DEFAULT_CASH, DEFAULT_LOT, MODE as LOT_MODE, TOP_K, LotRules, settle
 from .market import MAX_RANGES, REPLICA_REQUIRED, load_market, requested_ranges
 from .templates import DEFAULT_SELECTION, DEFAULT_TOP_K
 
@@ -117,10 +118,19 @@ def validate(cfg, *, stream=False):
     formula = Formula(cfg.get("code"), cfg.get("axes"), stream=stream, signals=cfg.get("mode") == "signals",
                       infer_strategy=True)
     cfg = strategy_config(cfg, formula)
-    if cfg.get("mode") not in ("top_k", "long_short", "signals"):
-        raise ValueError("请选择 Top K 多头、按比例多空或条件交易")
+    if cfg.get("mode") not in ("top_k", "long_short", "signals", LOT_MODE):
+        raise ValueError("请选择有效的组合构建模式")
+    if cfg["mode"] == LOT_MODE:
+        if stream:
+            raise ValueError("Top 10 整手使用普通回测，请关闭分批回测")
+        if not number(cfg.get("initialCash", DEFAULT_CASH), 1, 1e12):
+            raise ValueError("初始资金应为 1 至 10¹²")
+        lot = cfg.get("lotSize", DEFAULT_LOT)
+        if type(lot) is not int or not 1 <= lot <= 1_000_000:
+            raise ValueError("每手股数应为 1 至 1000000 之间的整数")
     if type(cfg.get("useBenchmark", True)) is not bool:
         raise ValueError("对照基准设置无效")
+    risk_free.validate_selection(cfg.get("riskFreeCurve", "auto"))
     if cfg["mode"] == "long_short" or (not formula.portfolio and ("longPct" in cfg or "shortPct" in cfg)):
         selection_percentages(cfg)
     for key, low, high, label in (
@@ -280,6 +290,8 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
         raise ValueError("流式回测需要双向任务队列")
     formula = validate(cfg, stream=emit is not None)
     cfg = strategy_config(cfg, formula)
+    if cfg["mode"] == LOT_MODE and (package or shard is not None):
+        raise ValueError("Top 10 整手请选择一张本机显卡")
     windows = requested_ranges(cfg)
     count = len(formula.combos)
     if shard is not None and (not isinstance(shard, list) or len(shard) != 2):
@@ -315,7 +327,7 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
             selection = {"long_pct": long_pct / 100, "short_pct": short_pct / 100}
         else:
             selection = {"top_k": cfg["topK"]}
-        portfolio = None if formula.signals else sdv.PortfolioConfig(
+        portfolio = None if formula.signals or cfg["mode"] == LOT_MODE else sdv.PortfolioConfig(
             mode=cfg["mode"],
             annual_periods=252,
             fee_rate=cfg["feeBps"] / 10000,
@@ -480,6 +492,64 @@ def _benchmark(baseline):
     return {"gain": _list(gains), "draw": _list(draws), "daily": _list(baseline)}
 
 
+def _evaluate_lots(cfg, formula, market, raw, fwd, mask, baseline, groups, report):
+    import torch
+
+    import sandevistan as sdv
+    from sandevistan.backtest import _portfolio_result
+    from sandevistan.eval import GridSearchResult, _daily_pearson, _daily_spearman, _prepare_return_order, _summarize
+    from sandevistan.runtime import _compute_fp64
+
+    start = market["offset"]
+    prices = market["executionClose"]
+    execution_prices = torch.as_tensor(prices[:-1], device=fwd.device)
+    mask = mask[start:] & execution_prices.isfinite() & (execution_prices > 0)
+    days = [market["baseDate"], *market["dates"]]
+    tradeable = mask.cpu().numpy()
+    inputs = {field: sdv.Expr("input", attrs={"tensor": raw[field]}) for field in formula.fields}
+    returns_order = _prepare_return_order(fwd)
+    slices = {"all": (start, len(fwd))}
+    rules = LotRules(cfg.get("initialCash", DEFAULT_CASH), cfg.get("lotSize", DEFAULT_LOT),
+                     cfg["feeBps"] / 10000, cfg["rebalance"])
+    rows = []
+
+    def call(op, *args):
+        return sdv.macd(*args)[2] if op == "macd" else getattr(sdv, op)(*args)
+
+    for _, indices, _ in groups:
+        for index in indices:
+            expr = formula.build(inputs, formula.combos[index], call)
+            if cfg["lag"]:
+                expr = sdv.delay(expr, cfg["lag"])
+            if sdv.infer_lookback(expr, {}) > start:
+                raise ValueError("预热数据不足，请缩短窗口")
+            factor = _compute_fp64(expr).unsqueeze(0)
+            eligible = factor[0, start:].isfinite() & mask
+            scores = factor[0, start:].masked_fill(~eligible, -torch.inf)
+            order = scores.argsort(dim=1, descending=True, stable=True)[:, :TOP_K]
+            picks = order.masked_fill(~eligible.gather(1, order), -1).cpu().numpy()
+            net, turnover, ledger = settle(picks, prices, tradeable, market["codes"], days, rules, market["lotSizes"])
+            series = torch.zeros((2, 1, len(fwd)), dtype=torch.float64, device=fwd.device)
+            series[0, 0, start:] = torch.as_tensor(net, device=fwd.device)
+            series[1, 0, start:] = torch.as_tensor(turnover, device=fwd.device)
+            portfolio = _portfolio_result(*series.unbind(), 252, slices)
+            ic = torch.empty((1, len(fwd)), dtype=torch.float32, device=fwd.device)
+            rank_ic = torch.empty_like(ic)
+            _daily_pearson(factor, fwd, ic)
+            _daily_spearman(factor, fwd, rank_ic, return_order=returns_order)
+            result = GridSearchResult(
+                ic, rank_ic, _summarize(ic, slices), _summarize(rank_ic, slices),
+                effective_start_idx=start, portfolio=portfolio, slice_names=("all",),
+                metric_names=("ic", "rank_ic", "top_k"),
+            )
+            row, = _rows(result, start, [index], formula, market["dates"])
+            row["account"] = {"initialCash": rules.initial_cash, "daily": ledger}
+            rows.append(row)
+            report(len(rows), "正在汇总整手结算")
+    return {"rows": sorted(rows, key=lambda row: row["id"]), "benchmark": _benchmark(baseline),
+            "dates": market["dates"], "baseDate": market["baseDate"]}
+
+
 def _signal_inputs(cfg, formula, raw, mask, market):
     from types import SimpleNamespace
 
@@ -532,6 +602,8 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
     raw, fwd, mask, baseline = panels or _panels(
         torch, market, formula, device, use_benchmark=cfg.get("useBenchmark", True)
     )
+    if cfg["mode"] == LOT_MODE:
+        return _evaluate_lots(cfg, formula, market, raw, fwd, mask, baseline, groups, report)
     signals = _signal_inputs(cfg, formula, raw, mask, market) if formula.signals else None
     if getattr(worker, "daily", None) is not None:
         worker.daily.bind({**raw, "fwd": fwd, "mask": mask}, market["firstRow"])

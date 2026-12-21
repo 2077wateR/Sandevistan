@@ -8,7 +8,7 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
-from .epilogue import EPILOGUE_ARGS, IDENTITY_EPILOGUE, _finish, _finish_as
+from .epilogue import EPILOGUE_ARGS, IDENTITY_EPILOGUE, _finish_as
 
 
 _ROLLING_LOCK = Lock()
@@ -69,7 +69,7 @@ def _rolling_pass(
         anchor = tl.zeros((BLOCK_N,), tl.float64)
         has_anchor = tl.zeros((BLOCK_N,), tl.int1)
         square = tl.zeros((BLOCK_N,), tl.float64)
-        previous = tl.zeros((BLOCK_N,), tl.float32)
+        previous = tl.zeros((BLOCK_N,), in_ptr.dtype.element_ty)
         last_change = tl.zeros((BLOCK_N,), tl.int64)
         if COMPENSATED:
             square_err = tl.zeros((BLOCK_N,), tl.float64)
@@ -155,7 +155,12 @@ def _rolling_pass(
             else:
                 variance = tl.fma(-total, total * inv_w, square) * inv_dof
                 uncertain |= ready & ~constant & (variance <= largest * roundoff_limit)
-            value = tl.where(constant, 0.0, _float32_sqrt(tl.maximum(variance, 0.0)))
+            variance = tl.maximum(variance, 0.0)
+            if out_ptr.dtype.element_ty == tl.float64:
+                std = libdevice.sqrt_rn(variance)
+            else:
+                std = _float32_sqrt(variance)
+            value = tl.where(constant, 0.0, std)
         else:
             if COMPENSATED:
                 value = (total + total_err) * inv_w
@@ -168,7 +173,8 @@ def _rolling_pass(
             value = tl.where((pos_inf_count > 0) & (neg_inf_count > 0), float("nan"), value)
         out = tl.where(ready, value, float("nan"))
         store_offset = offset + lag * N
-        tl.store(out_ptr + store_offset, _finish(out, epilogue[0], epilogue[1], epilogue[2]), mask=mask)
+        result = _finish_as(out, epilogue[0], epilogue[1], epilogue[2], out_ptr.dtype.element_ty)
+        tl.store(out_ptr + store_offset, result, mask=mask)
         if BOTH:
             if COMPENSATED:
                 mean = (raw_total + raw_err) * inv_w
@@ -182,7 +188,8 @@ def _rolling_pass(
                 uncertain |= ready & (scale > 0) & (mean * mean <= scale * roundoff_limit * roundoff_limit)
                 complete = ready
             mean = tl.where(complete, mean, float("nan"))
-            tl.store(mean_ptr + store_offset, _finish(mean, mean_epilogue[0], mean_epilogue[1], mean_epilogue[2]), mask=mask)
+            result = _finish_as(mean, mean_epilogue[0], mean_epilogue[1], mean_epilogue[2], mean_ptr.dtype.element_ty)
+            tl.store(mean_ptr + store_offset, result, mask=mask)
 
     if not COMPENSATED:
         return tl.sum((uncertain & mask).to(tl.int32), 0) > 0

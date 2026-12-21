@@ -36,6 +36,7 @@ import {
   type Bootstrap,
   type Summary,
   type Config,
+  type RiskFreeCurve,
   countGrid,
   when,
   metric,
@@ -62,6 +63,7 @@ export function Library({
   edit,
   copy,
   restore,
+  onCurveImported,
 }: {
   items: Saved[]
   info: Bootstrap
@@ -71,6 +73,7 @@ export function Library({
   edit: (id: string, config: Config) => void
   copy: (s: Saved) => void
   restore: (c: Config) => void
+  onCurveImported: (curve: RiskFreeCurve) => void
 }) {
   const file = useRef<HTMLInputElement>(null)
   const search = useRef<HTMLInputElement>(null)
@@ -226,6 +229,7 @@ export function Library({
           <LibraryEditor
             config={editing.config}
             info={info}
+            onCurveImported={onCurveImported}
             close={() => setEditing(null)}
             save={(config) => {
               edit(editing.id, config)

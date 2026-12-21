@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import ai_settings, assistant, devices, market, stocks, stream_store, trades
+from . import ai_settings, assistant, devices, market, risk_free, stocks, stream_store, trades
 from .engine import strategy_config, validate
 from .formula import FIELDS, FUNCTIONS, MAX_AXIS, MAX_GRID, STREAM_LIMIT
 from .gpu_metrics import GpuMetrics
@@ -85,6 +85,7 @@ def bootstrap():
     return {
         "datasets": datasets,
         "draftDatasets": [d for d in all_datasets if d.get("draft")],
+        "riskFreeCurves": risk_free.catalog(),
         "templates": EDITOR_TEMPLATES,
         "fields": FIELDS,
         "functions": FUNCTIONS,
@@ -305,6 +306,8 @@ class Handler(BaseHTTPRequestHandler):
                 upload = path == "/api/datasets"
                 size = int(self.headers.get("Content-Length", "0"))
                 limit = 16 * 1024**2 if upload else 65536
+                if path == "/api/risk-free-curves":
+                    limit = risk_free.MAX_UPLOAD
                 if path in ("/api/jobs", "/api/validate"):
                     limit = 256 * 1024
                 if path in ("/api/runs/remove", "/api/datasets/save", "/api/stocks/remove"):
@@ -312,6 +315,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0 < size <= limit:
                     raise ValueError("请求为空或超过大小限制")
                 content = self.rfile.read(size)
+                if path == "/api/risk-free-curves":
+                    return self.respond(risk_free.import_curve(content, unquote(self.headers.get("X-Filename", ""))))
                 if upload:
                     name = unquote(self.headers.get("X-Filename", ""))
                     kind = self.headers.get("X-Format", "csv").lower()

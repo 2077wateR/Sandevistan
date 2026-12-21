@@ -45,6 +45,7 @@ import {
   tone,
   colorOf,
   exportCsv,
+  exportAccount,
   paramsText,
   periodView,
   rangeLabel,
@@ -59,6 +60,20 @@ import { PeriodResults } from './PeriodResults.tsx'
 import { TableScroll } from './TableScroll.tsx'
 import { preview, useStreamQuery } from './useStream.ts'
 
+function riskFreeText(rate: NonNullable<Run['riskFree']>) {
+  if ('reason' in rate) {
+    if (rate.reason === 'market') return tr('年化无风险利率 0% · 无对应计价市场')
+    const name = rate.curveName ?? tr(rate.currency === 'CNY' ? '中债国债' : '美国国债')
+    return rate.curveName || rate.currency
+      ? tr('年化无风险利率 0% · {0}未覆盖此时段', name)
+      : tr('年化无风险利率 0% · 国债曲线未覆盖此时段')
+  }
+  const name = 'curveName' in rate ? rate.curveName : tr(rate.currency === 'CNY' ? '中债国债' : '美国国债')
+  const value = pct(rate.annualRate, false, 4)
+  return rate.tenor
+    ? tr('年化无风险利率 {0} · {1} {2} · {3}', value, name, rate.tenor, rate.date)
+    : tr('年化无风险利率 {0} · {1} · {2}', value, name, rate.date)
+}
 const main: Field[] = ['total', 'annual_return', 'sharpe', 'max_drawdown', 'win_rate', 'ic_mean', 'icir']
 const factor: Field[] = [
   'ic_mean',
@@ -545,6 +560,16 @@ export function Reports({
               ) : tab !== 'ranges' ? (
                 <span className="subtle">{tr('组合 #{0}', idLabel(row.id))}</span>
               ) : null}
+              {tab === 'days' && row.account && (
+                <button
+                  className="button compact"
+                  type="button"
+                  onClick={() => exportAccount(report, row, rangeIndex)}
+                >
+                  <Download size={15} />
+                  {tr('导出整手账户')}
+                </button>
+              )}
               {tab !== 'trades' && (
                 <button
                   className="button compact"
@@ -579,6 +604,7 @@ export function Reports({
             <span className="subtle">{tr('导出当前时段 · 全部时段请在「时段对比」中导出')}</span>
           </div>
         ) : null}
+        {run?.riskFree && <p className="subtle report-risk-free">{riskFreeText(run.riskFree)}</p>}
         {run && row && show && canFilter && (
           <div className="filters">
             <div className="arc-ui studio-control report-checks">

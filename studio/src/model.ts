@@ -4,11 +4,15 @@ import { serviceText } from './serviceText.ts'
 export type Axis = { name: string; values: number[] }
 export type Template = { name: string; code: string; axes: Axis[]; description: string; mode?: 'signals' }
 export type DateWindow = { start: string; end: string }
+export type RiskFreeCurve = DateWindow & { id: `curve-${string}`; name: string }
+export type RiskFreeCurveId = 'auto' | 'CNY' | 'USD' | RiskFreeCurve['id']
 export type Config = Omit<Template, 'description' | 'mode'> &
   DateWindow & {
     dataset: string
     extraRanges?: DateWindow[]
-    mode: 'top_k' | 'long_short' | 'signals'
+    mode: 'top_k' | 'long_short' | 'signals' | 'top_10_lots'
+    initialCash?: number
+    lotSize?: number
     longPct?: number
     shortPct?: number
     lag: 0 | 1
@@ -16,13 +20,25 @@ export type Config = Omit<Template, 'description' | 'mode'> &
     feeBps: number
     rebalance: number
     useBenchmark?: boolean
+    riskFreeCurve?: RiskFreeCurveId
   }
 // Strategies and reports saved before configurable cutoffs used the outer fifths.
 export const defaultTailPct = 20
+export const defaultInitialCash = 1_000_000
+export const defaultLotSize = 100
+// Convert editable copies of old whole-lot strategies. Saved reports keep their original mode.
+export function weightConfig(config: Config): Config {
+  if (config.mode !== 'top_10_lots') return config
+  const next: Config = { ...config, mode: 'top_k', topK: 10 }
+  delete next.initialCash
+  delete next.lotSize
+  return next
+}
 type Selection = Pick<Config, 'longPct' | 'shortPct'>
 type Execution = Selection & Pick<Config, 'mode' | 'topK' | 'rebalance'>
 
-export function editableStrategy(config: Config): Config {
+export function editableStrategy(saved: Config): Config {
+  const config = weightConfig(saved)
   if (
     (config.mode !== 'top_k' && config.mode !== 'long_short') ||
     typeof config.code !== 'string' ||
@@ -42,6 +58,7 @@ export function editableStrategy(config: Config): Config {
 
 export function portfolioLabel(cfg: Selection & Pick<Config, 'mode' | 'topK'>) {
   if (cfg.mode === 'signals') return tr('条件交易')
+  if (cfg.mode === 'top_10_lots') return tr('Top 10 整手')
   return cfg.mode === 'top_k'
     ? 'Top ' + cfg.topK
     : tr('做多前 {0}% · 做空后 {1}%', cfg.longPct ?? defaultTailPct, cfg.shortPct ?? defaultTailPct)
@@ -302,6 +319,10 @@ export type Brief = {
 export type Row = Brief & {
   curves: Record<Mode, Metric[]>
   periods: Record<string, number>
+  account?: {
+    initialCash: number
+    daily: { date: string; cash: number; equity: number; fees: number; positions: [string, number][] }[]
+  }
 }
 type ReportBase = {
   stream?: boolean
@@ -337,6 +358,10 @@ export type PeriodResult<R extends Brief = Row> = {
   dates: string[]
   baseDate: string
   benchmark: Record<'gain' | 'draw' | 'daily', number[]> | null
+  riskFree?:
+    | { annualRate: number; currency: 'CNY' | 'USD'; date: string; tenor: string }
+    | { annualRate: number; curveName: string; date: string; tenor?: string }
+    | { annualRate: 0; reason: 'market' | 'coverage'; curveName?: string; currency?: 'CNY' | 'USD' }
   rows: R[]
 }
 export type Run<R extends Brief = Row> = ReportBase &
@@ -361,6 +386,7 @@ export type Bootstrap = {
   templates: Template[]
   datasets: Dataset[]
   draftDatasets?: Dataset[]
+  riskFreeCurves?: RiskFreeCurve[]
   fields: string[]
   functions: Record<string, [string, string]>
   limit: number
@@ -472,7 +498,7 @@ export function splitRange({ start, end }: DateWindow, by: 'year' | 'quarter') {
 
 export function periodView<R extends Brief>(run: Run<R>, index: number): Run<R> {
   const part = run.extraResults?.[index - 1]
-  return part ? { ...run, ...part } : run
+  return part ? { ...run, ...part, riskFree: part.riskFree } : run
 }
 
 export const bestRow = (run: RunView) =>
@@ -573,6 +599,10 @@ export function isStale(cfg: Config, run: RunView, source?: Dataset) {
     editableStrategy(cfg).code !== editableStrategy(config).code ||
     (cfg.mode === 'top_k' && cfg.topK !== config.topK) ||
     (cfg.useBenchmark ?? true) !== (config.useBenchmark ?? true) ||
+    (cfg.riskFreeCurve ?? 'auto') !== (config.riskFreeCurve ?? 'auto') ||
+    (cfg.mode === 'top_10_lots' &&
+      ((cfg.initialCash ?? defaultInitialCash) !== (config.initialCash ?? defaultInitialCash) ||
+        (cfg.lotSize ?? defaultLotSize) !== (config.lotSize ?? defaultLotSize))) ||
     (cfg.mode === 'long_short' &&
       ((cfg.longPct ?? defaultTailPct) !== (config.longPct ?? defaultTailPct) ||
         (cfg.shortPct ?? defaultTailPct) !== (config.shortPct ?? defaultTailPct))) ||
@@ -688,6 +718,31 @@ export function periodsCsv(run: RunView) {
   ])
 }
 
+export function exportAccount(run: RunView, row: Row, rangeIndex: number) {
+  if (!row.account) return
+  const { initialCash, daily } = row.account
+  const range = dateWindows(run.config)[rangeIndex]
+  const file =
+    strategyName(run.config) + '_' + tr('整手账户') + '_' + idLabel(row.id) + '_' + range.start + '.csv'
+  const rows: (string | number | null)[][] = [
+    [
+      tr('日期'),
+      tr('股票代码'),
+      tr('持股数'),
+      tr('现金余额'),
+      tr('账户权益'),
+      tr('单位净值'),
+      tr('当日费用'),
+    ],
+  ]
+  for (const { date, cash, equity, fees, positions } of daily) {
+    for (const [code, quantity] of positions.length ? positions : [['', 0] as const]) {
+      rows.push([date, code, quantity, cash, equity, equity / initialCash, fees])
+    }
+  }
+  download(csvText(rows), file, 'text/csv;charset=utf-8')
+}
+
 export function exportCsv(run: RunView, row: Row, tab: Exclude<Tab, 'trades'>, rangeIndex = 0) {
   const range = dateWindows(run.config)[rangeIndex]
   const suffix = run.extraResults?.length ? '_' + range.start + '_' + range.end : ''
@@ -801,11 +856,17 @@ export function readStrategy(text: string): Config {
     rebalance,
     lag,
     useBenchmark,
+    riskFreeCurve,
   } = doc.config
   const issue = selectionIssue({ longPct, shortPct })
   if (issue) throw Error(issue)
   if (useBenchmark !== undefined && typeof useBenchmark !== 'boolean')
     throw Error(serviceText('对照基准设置无效'))
+  if (
+    riskFreeCurve !== undefined &&
+    (typeof riskFreeCurve !== 'string' || !/^(?:auto|CNY|USD|curve-[a-f0-9]{24})$/.test(riskFreeCurve))
+  )
+    throw Error(serviceText('年化无风险利率来源无效'))
   if (!Array.isArray(axes) || axes.some((a) => !a || !Array.isArray(a.values)))
     throw Error(tr('参数网格格式无效'))
   if (
@@ -815,7 +876,7 @@ export function readStrategy(text: string): Config {
       extraRanges.some((r) => typeof r?.start !== 'string' || typeof r?.end !== 'string'))
   )
     throw Error(tr('时段列表格式无效'))
-  return {
+  return weightConfig({
     name,
     code,
     axes: axes.map((a) => ({ name: a.name, values: a.values })),
@@ -833,7 +894,8 @@ export function readStrategy(text: string): Config {
     rebalance,
     lag,
     ...(useBenchmark !== undefined ? { useBenchmark } : {}),
-  }
+    ...(riskFreeCurve !== undefined ? { riskFreeCurve } : {}),
+  })
 }
 export type MarketIssues = Record<string, 'sync' | 'project' | 'unavailable' | 'busy'>
 export class MarketCheckError extends Error {

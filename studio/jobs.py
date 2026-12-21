@@ -17,7 +17,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from threading import Condition, Lock, Thread, Timer
 
-from . import market_check, parallel, routing, stream_store, stream_wire
+from . import market_check, parallel, risk_free, routing, stream_store, stream_wire
 from .devices import (
     MISSING_PASSWORD,
     auto_prepare,
@@ -30,6 +30,7 @@ from .devices import (
     worker_command,
 )
 from .engine import custom_selection, strategy_config, validate
+from .lot_account import MODE as LOT_MODE
 from .market import REPLICA_REQUIRED, ROOT, STATE, requested_ranges
 from .records import file_lock, remove_records
 from .streaming import Pipeline
@@ -107,6 +108,8 @@ def check_result(result, cfg, combos):
 
 
 def _prepare_report(result, identifier, node_name, *, scheduling=None, encoded=None):
+    if risk_free.apply_report(result):
+        encoded = None
     extra = {"id": identifier, "time": datetime.now(timezone.utc).isoformat(), "node": node_name}
     if scheduling is not None:
         extra["scheduling"] = scheduling
@@ -234,6 +237,8 @@ def _targets(payload, cfg, width, periods, connected=(), *, mining=False):
         raise ValueError("请仅提交一份显卡选择")
     if not isinstance(choices, list) or not choices or not all(isinstance(c, dict) for c in choices):
         raise ValueError("请选择有效的显卡")
+    if cfg.get("mode") == LOT_MODE and (len(choices) != 1 or choices[0].get("node") is not None):
+        raise ValueError("Top 10 整手请选择一张本机显卡")
     if len(choices) > width * periods:
         raise ValueError("显卡多于可分配的任务，请增加参数组合或时段，或减少显卡")
     local = [c for c in choices if c.get("node") is None]
@@ -422,6 +427,7 @@ class Scheduler:
         cfg = payload.get("config")
         formula = validate(cfg, stream=streaming)
         cfg = strategy_config(cfg, formula)
+        risk_free.require_available(cfg)
         # Signal ledgers use the per-window fingerprints and transactional
         # storage of the streaming format, including for a single combination.
         streaming = streaming or formula.signals

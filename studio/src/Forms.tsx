@@ -5,15 +5,17 @@ import { Button } from './prism/shared/arc/free/button/button'
 import { Checkbox } from './prism/shared/arc/free/checkbox/checkbox'
 import { NumberField } from './prism/shared/arc/free/number-field/number-field'
 import { Alert } from './prism/shared/arc/free/alert/alert'
+import { FileUpload } from './prism/shared/arc/free/file-upload/file-upload'
 import { Input } from './prism/shared/dashboardcn/primitives/input'
 import { SearchField } from './prism/shared/arc/free/search-field/search-field'
-import { useMemo, useRef, useState, type FormEvent } from 'react'
+import { useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   Braces,
   CalendarDays,
   Check,
   ChevronRight,
   Database,
+  FileUp,
   Grid2x2,
   Layers3,
   Plus,
@@ -22,21 +24,26 @@ import {
   Trash2,
 } from 'lucide-react'
 import {
+  api,
   type Axis,
   type Bootstrap,
   type Config,
   type Dataset,
+  type RiskFreeCurve,
+  type RiskFreeCurveId,
   type Template,
   availableDatasets,
   countGrid,
   datasetSelection,
   usableDataset,
+  weightConfig,
   parseValues,
   message,
   rangeValues,
   rangeIssue,
 } from './model.ts'
 import { PeriodEditor } from './PeriodEditor.tsx'
+import { serviceText } from './serviceText.ts'
 import { Modal, IconButton, Actions, Segmented, Empty, SelectField } from './ui.tsx'
 import { ValidatedField, validateFields } from './ValidatedField.tsx'
 
@@ -284,15 +291,32 @@ export function Settings({
   datasets: library,
   changeDatasets,
   references,
+  curves = [],
+  onCurveImported,
   datesOnly = false,
 }: Change & {
   datasets: Dataset[]
   changeDatasets?: (d: Dataset[]) => void
   references?: (id: string) => number
+  curves?: RiskFreeCurve[]
+  onCurveImported?: (curve: RiskFreeCurve) => void
   datesOnly?: boolean
 }) {
-  const [state, setState] = useState(config),
+  const [state, setState] = useState(() => weightConfig(config)),
     [error, setError] = useState('')
+  const [uploading, setUploading] = useState(false)
+  const curveInput = useId()
+  const curveHint = useId()
+  const curveRow = useRef<HTMLDivElement>(null)
+  const focusCurve = useRef(false)
+  const curveId = state.riskFreeCurve ?? 'auto'
+  const selectedCurve = curves.find((curve) => curve.id === curveId)
+  const missingCurve = curveId.startsWith('curve-') && !selectedCurve
+  useLayoutEffect(() => {
+    if (uploading || !focusCurve.current) return
+    focusCurve.current = false
+    curveRow.current?.querySelector<HTMLElement>('[role=combobox]')?.focus()
+  }, [uploading, curveId])
   const datasets = availableDatasets(library, state.dataset).filter((d) => usableDataset(d, state.mode))
   const [deleting, setDeleting] = useState<Dataset | null>(null)
   const sourceRow = useRef<HTMLDivElement>(null)
@@ -309,8 +333,30 @@ export function Settings({
   function choose(d: Dataset) {
     update(datasetSelection(d, state.topK))
   }
+  async function importCurve(file: File) {
+    if (uploading) return
+    if (!file.size || file.size > 2 * 1024 ** 2 || !/\.csv$/i.test(file.name)) {
+      warn(serviceText('请选择不超过 2 MiB 的曲线 CSV 文件'))
+      return
+    }
+    setUploading(true)
+    setError('')
+    try {
+      const curve = await api<RiskFreeCurve>('risk-free-curves', file, undefined, {
+        'X-Filename': encodeURIComponent(file.name),
+      })
+      onCurveImported?.(curve)
+      focusCurve.current = true
+      update({ riskFreeCurve: curve.id })
+    } catch (e) {
+      warn(message(e))
+    } finally {
+      setUploading(false)
+    }
+  }
   const submit = (e: FormEvent) => {
     e.preventDefault()
+    if (uploading) return
     if (!source) {
       setError(tr('请选择可用的行情数据集'))
       return
@@ -325,6 +371,7 @@ export function Settings({
       icon={datesOnly ? CalendarDays : SlidersHorizontal}
       close={close}
       style="wide period-settings"
+      busy={uploading}
     >
       <form onSubmit={submit}>
         <div className="modal-body settings">
@@ -430,6 +477,63 @@ export function Settings({
                   />
                 </div>
               </div>
+              <div className="risk-free-settings">
+                <div className="risk-free-source" ref={curveRow}>
+                  <SelectField
+                    label={tr('年化无风险利率')}
+                    aria-describedby={curveHint}
+                    value={curveId}
+                    disabled={uploading}
+                    options={[
+                      { value: 'auto', label: tr('按市场自动匹配') },
+                      { value: 'CNY', label: tr('中债国债') },
+                      { value: 'USD', label: tr('美国国债') },
+                      ...curves.map(({ id, name, start, end }) => ({
+                        value: id,
+                        label: tr('{0} · {1} 至 {2}', name, start, end),
+                      })),
+                      ...(missingCurve ? [{ value: curveId, label: tr('本机缺少所选曲线') }] : []),
+                    ]}
+                    onValueChange={(value) => update({ riskFreeCurve: value as RiskFreeCurveId })}
+                  />
+                  {onCurveImported && (
+                    <div>
+                      <label htmlFor={curveInput} className="sr-only">
+                        {tr('导入曲线 CSV')}
+                      </label>
+                      <FileUpload
+                        accept=".csv"
+                        multiple={false}
+                        disabled={uploading}
+                        value={[]}
+                        onChange={([item]) => {
+                          if (item) void importCurve(item.file)
+                        }}
+                        dropArea={{
+                          inputId: curveInput,
+                          className: 'curve-upload',
+                          content: (
+                            <Button
+                              type="button"
+                              className="arc-ui studio-control button"
+                              aria-describedby={curveHint}
+                              disabled={uploading}
+                            >
+                              <FileUp size={16} aria-hidden="true" />
+                              {tr(uploading ? '正在导入曲线' : '导入曲线 CSV')}
+                            </Button>
+                          ),
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+                <p className="subtle" id={curveHint}>
+                  {tr(
+                    '用于计算夏普比率。自定义 CSV 按日期升序，使用 date 和 annual_rate 列，或以 1M、1Y 等期限命名。0.02 表示 2%。',
+                  )}
+                </p>
+              </div>
               {!state.lag && (
                 <Alert
                   className="arc-ui studio-control studio-alert"
@@ -450,8 +554,13 @@ export function Settings({
             </p>
           )}
         </div>
-        <Actions close={close}>
-          <Button variant="primary" type="submit" className="arc-ui studio-control button primary">
+        <Actions close={close} busy={uploading}>
+          <Button
+            variant="primary"
+            type="submit"
+            className="arc-ui studio-control button primary"
+            disabled={uploading}
+          >
             <Check size={16} />
             {tr(datesOnly ? '应用区间' : '应用配置')}
           </Button>
