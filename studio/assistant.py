@@ -14,12 +14,12 @@ from time import monotonic
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from . import ai_settings
-from .engine import validate
-from .formula import FIELDS, FUNCTIONS
+from . import ai_settings, stream_store
+from .engine import portfolio_patch, validate
+from .formula import FIELDS, FUNCTIONS, MAX_AXIS, STREAM_LIMIT
 from .jobs import encode, run_path
 from .records import file_lock
-from .templates import TEMPLATES
+from .templates import ALL_TEMPLATES, DEFAULT_SELECTION, crossover_template
 
 LOCAL = Path(__file__).parent / ".local"
 MODEL = LOCAL / "bge-small-zh-v1.5"
@@ -143,12 +143,28 @@ def _context(body):
     identifier = body.get("runId")
     if not identifier:
         return None, None
+    index = body.get("rangeIndex", 0)
+    path = run_path(identifier)
     try:
-        with file_lock, gzip.open(run_path(identifier).with_suffix(".gz"), "rb") as file:
+        if path.with_suffix(".sqlite").is_file():
+            with stream_store.reader(path.with_suffix(".sqlite")) as db:
+                run = stream_store.report(db)
+                if type(index) is not int or not 0 <= index < len(run["counts"]):
+                    raise ValueError("报告中没有所选时段，请重新选择")
+                if not run["counts"][index]:
+                    return None, None
+                if index:
+                    run.update(run["extraResults"][index - 1])
+                    run["rangeIndex"] = index
+                selected = body.get("rowId")
+                if selected is None:
+                    selected = stream_store.page(db, {"window": index, "limit": 1})["rows"][0]["id"]
+                row = stream_store.detail(db, index, selected)
+                return run, row
+        with file_lock, gzip.open(path.with_suffix(".gz"), "rb") as file:
             run = json.load(file)
     except FileNotFoundError:
         return None, None
-    index = body.get("rangeIndex", 0)
     if type(index) is not int or not 0 <= index <= len(run.get("extraResults", [])):
         raise ValueError("报告中没有所选时段，请重新选择")
     if index:
@@ -182,6 +198,15 @@ def _performance(action, text, run, row):
             f"{label} {period}共 {len(run['dates'])} 个结算日。\n"
         )
     m = row["metrics"]
+    if run["config"].get("mode") == "signals" and (
+        action == "ic" or re.search("交易|平仓|胜率|盈亏比|成交", text) and action != "best"
+    ):
+        return {
+            "text": prefix + f"已平仓 {int(m['trade_count'])} 笔，交易胜率 {_pct(m['trade_win_rate'])}，"
+            f"盈亏比 {_num(m['payoff_ratio'], 2)}，期末持仓 {int(m['open_positions'])} 个。"
+            "条件交易按每只标的的买卖信号回测，不计算截面 IC。",
+            "target": "trades",
+        }
     if action == "ic":
         return {
             "text": prefix + f"平均 IC 为 {_num(m['ic_mean'])}，Rank IC 为 {_num(m['rank_ic_mean'])}，"
@@ -191,11 +216,20 @@ def _performance(action, text, run, row):
         }
     if action == "best":
         field, label = ("sharpe", "夏普比率")
-        if "回撤" in text:
+        if run["config"].get("mode") == "signals" and "胜率" in text:
+            field, label = ("trade_win_rate", "交易胜率")
+        elif "回撤" in text:
             field, label = "max_drawdown", "最大回撤"
         elif "收益" in text:
             field, label = "total", "累计收益"
-        available = [r for r in run["rows"] if r["metrics"][field] is not None]
+        rows = run["rows"]
+        if run.get("paged"):
+            with stream_store.reader(run_path(run["id"]).with_suffix(".sqlite")) as db:
+                rows = stream_store.page(db, {
+                    "field": field, "limit": 1, "window": run.get("rangeIndex", 0),
+                    "direction": "ascending" if field == "max_drawdown" else "descending",
+                })["rows"]
+        available = [r for r in rows if r["metrics"][field] is not None]
         if not available:
             return {"text": f"当前报告没有有效的{label}，请检查区间和因子输出。"}
         best = (min if field == "max_drawdown" else max)(available, key=lambda r: r["metrics"][field])
@@ -212,8 +246,10 @@ def _performance(action, text, run, row):
     gain = row["curves"]["gain"]
     peak = max(range(low + 1), key=gain.__getitem__)
     peak_date = run["dates"][peak] if gain[peak] > 0 else run["baseDate"]
+    benchmark = run.get("benchmark")
+    reference = f"，同期等权基准 {_pct(benchmark['gain'][-1])}" if benchmark else ""
     return {
-        "text": prefix + f"累计收益 {_pct(m['total'])}，同期等权基准 {_pct(run['benchmark']['gain'][-1])}。"
+        "text": prefix + f"累计收益 {_pct(m['total'])}{reference}。"
         f"年化收益 {_pct(m['annual_return'])}，夏普比率 {_num(m['sharpe'], 2)}。\n"
         f"最大回撤 {_pct(-m['max_drawdown'] if m['max_drawdown'] else m['max_drawdown'])}，从 {peak_date} 到 {run['dates'][low]}。"
         f"日均双边换手 {_pct(m['avg_turnover'])}。可提高费率做敏感性测试，检查收益对成本的依赖。",
@@ -239,9 +275,20 @@ def _edits(text, axes):
         match = re.search(pattern, text, re.IGNORECASE)
         if match:
             changes[key] = float(match[1]) if key == "feeBps" else int(match[1])
-    if "topK" in changes:
+    for key, side in (("longPct", r"做多(?:比例|前)|long\s+top"), ("shortPct", r"做空(?:比例|后)|short\s+bottom")):
+        match = re.search(
+            rf"(?:{side})\s*(?:改为|改成|设为|调整为|为|=)?\s*(\d+(?:\.\d+)?)\s*[%％]", text, re.IGNORECASE,
+        )
+        if match:
+            changes[key] = float(match[1])
+    if "longPct" in changes or "shortPct" in changes:
+        changes.pop("topK", None)
+        changes["mode"] = "long_short"
+    elif "topK" in changes:
         changes["mode"] = "top_k"
-    elif re.search(r"改成五分组|切换到多空|使用多空|五分组多空", text):
+    elif re.search(r"改成五分组|五分组多空", text):
+        changes.update(mode="long_short", longPct=20, shortPct=20)
+    elif re.search(r"切换到多空|使用多空|按比例多空", text):
         changes["mode"] = "long_short"
     dates = re.search(r"(\d{4}-\d\d-\d\d)\s*(?:至|到|~|—)\s*(\d{4}-\d\d-\d\d)", text)
     if dates:
@@ -266,8 +313,8 @@ def _edits(text, axes):
     return changes
 
 
-def _template_proposal(text, index):
-    template = TEMPLATES[index]
+def _template_proposal(text, index, mode=None):
+    template = ALL_TEMPLATES[index]
     patch = {k: template[k] for k in ("name", "code", "axes")}
     label = {2: "低波动", 4: "(?:RSI|相对强弱)", 5: "(?:价格)?动量"}.get(index)
     if label:
@@ -277,12 +324,16 @@ def _template_proposal(text, index):
                 dict(axis, values=[int(period[1])]) if i == 0 else axis
                 for i, axis in enumerate(patch["axes"])
             ]
+    if template.get("mode") == "signals":
+        patch.update(mode="signals", rebalance=1)
+    elif mode == "signals":
+        patch.update(mode="long_short")
     patch.update(_edits(text, patch["axes"]))
     return {"text": template["description"] + " 可在副本中试用，保留原策略。", "patch": patch, "new": True}
 
 
 def _grid(cfg):
-    formula = validate(cfg)
+    formula = validate(cfg, stream=True)
     if not formula.params:
         return {"text": "公式还没有网格轴。可将窗口数字改成 window，再添加同名参数。", "target": "grid"}
     axes = []
@@ -294,12 +345,12 @@ def _grid(cfg):
                 value = (keys[0] + keys[1]) / 2
         else:
             value = keys[0] * 1.5 or 1
-        value = round(value) if name in formula.static else round(value, 6)
+        value = round(value) if name in formula.period_params else round(value, 6)
         if value not in keys:
             keys = sorted([*keys, value])
         axes.append({"name": name, "values": keys})
     count = math.prod(len(a["values"]) for a in axes)
-    if count <= len(formula.combos) or count > 256:
+    if count <= len(formula.combos) or count > STREAM_LIMIT or any(len(a["values"]) > MAX_AXIS for a in axes):
         return {
             "text": "当前网格不适合整体加密，建议先减少一个维度的候选值，再在相邻窗口间补点。",
             "target": "grid",
@@ -313,6 +364,12 @@ def _grid(cfg):
 
 def local_reply(text, cfg, run, row):
     edits = _edits(text, cfg.get("axes", []))
+    cross = crossover_template(text)
+    if (cross is not None and re.search("写|生成|创建|设计|新建|做一个|来一个|create|write", text, re.IGNORECASE)
+            and not re.search("解释|检查|分析", text)):
+        return _template_proposal(text, cross, cfg.get("mode"))
+    if row and run["config"].get("mode") == "signals" and re.search("交易胜率|盈亏比|平仓笔数|成交明细", text):
+        return _performance("best" if re.search("最高|最好", text) else "analysis", text, run, row)
     if (
         not edits
         and not re.search(
@@ -348,11 +405,11 @@ def local_reply(text, cfg, run, row):
                 action = f"template{key}"
                 break
         if action.startswith("template"):
-            return _template_proposal(text, int(action[8:]))
+            return _template_proposal(text, int(action[8:]), cfg.get("mode"))
     if edits and action not in ("devices", "history", "heat", "export"):
         return {"text": "已按你的要求整理配置。应用后请重新运行，旧报告将继续保留。", "patch": edits}
     if action.startswith("template"):
-        return _template_proposal(text, int(action[8:]))
+        return _template_proposal(text, int(action[8:]), cfg.get("mode"))
     if action in ("heat", "export") and row is None:
         return {"text": "请先运行一次回测，或从记录中打开一份报告。", "target": "history"}
     if action == "heat":
@@ -361,7 +418,7 @@ def local_reply(text, cfg, run, row):
         return _performance(action, text, run, row)
     if action == "check":
         try:
-            formula = validate(cfg)
+            formula = validate(cfg, stream=True)
         except ValueError as exc:
             return {"text": f"发现问题 · {exc}。可在算子库核对可用函数和参数。", "target": "operators"}
         calls = list(
@@ -379,7 +436,7 @@ def local_reply(text, cfg, run, row):
         return _grid(cfg)
     return {
         "settings": {
-            "text": "在回测配置中选择数据集、日期、交易费用和持仓规则，支持导入本地 CSV。",
+            "text": "在回测配置中选择数据集、日期和交易费用。在因子编辑器的 portfolio 中设置持仓和调仓规则。",
             "target": "settings",
         },
         "devices": {
@@ -518,7 +575,11 @@ def model_reply(body, cfg, run, row):
     prompt = (
         f"你是量化研究操作助手，以{language}回答。指标是所选历史组合的结果，可能与当前策略不同。不要承诺收益。"
         '只回复 JSON {"text":"回复","patch":{}}，不修改时省略 patch。仅可建议修改策略字段。'
-        "code 使用受限 Python 表达式，最后赋给 score，只允许算术、比较、赋值和白名单函数。"
+        "code 使用受限 Python 表达式。选股策略先赋给 score，末行使用 portfolio = "
+        "long_top_k(score, k=10, rebalance_every=5) 或 long_short(score, long_pct=0.10, short_pct=0.15, "
+        "rebalance_every=5)。调整选股数量、比例和调仓周期时修改该行。"
+        "金叉死叉分别赋给 buy 和 sell，可用 cross_up 和 cross_down。"
+        "可选 stop_loss、take_profit 为小数，max_hold_days 为交易日，零表示禁用。"
         f"字段 {FIELDS}。函数签名 x=序列，p=整数周期，v=数值或序列。可用函数 {FUNCTIONS}。"
         "网格变量在代码中直接使用，axes 为 [{name, values:[数字]}]，不得执行代码或连接设备。"
     )
@@ -566,6 +627,8 @@ def respond(body):
     cfg = body.get("config")
     if not isinstance(cfg, dict):
         raise TypeError("缺少策略上下文")
+    # Old strategies must expose both editable cutoffs to all proposal paths.
+    cfg = DEFAULT_SELECTION | cfg
     started = monotonic()
     interactive = body.get("harness") is True
     external = body.get("useModel") is True
@@ -595,7 +658,8 @@ def respond(body):
             raise ValueError("未安装本地模型，请运行 python -m studio.setup_ai 或配置模型服务")
     answered = monotonic()
     if result.get("patch"):
-        validate(cfg | result["patch"])
+        result["patch"] = portfolio_patch(cfg, result["patch"])
+        validate(cfg | result["patch"], stream=True)
     # Only expose measured operations. The model's raw output and request
     # context are never part of the activity log.
     if body.get("includeTrace") is True:

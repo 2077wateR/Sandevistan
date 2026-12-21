@@ -9,14 +9,18 @@ file_lock = RLock()
 logger = logging.getLogger(__name__)
 
 
-def remove_records(bases: list[Path], payload: str, *, optional: tuple[str, ...] = ()):
+def remove_records(bases: list[Path], payload: str, *, optional: tuple[str, ...] = (), standalone=None):
     """Stage a validated selection on its own filesystem before discarding any file."""
     if not bases or len(set(bases)) != len(bases):
         raise ValueError("请求格式无效")
     with file_lock:
         files = []
         for base in bases:
-            for suffix in (".json", payload, *optional):
+            suffixes = (".json", payload, *optional)
+            if standalone and base.with_suffix(standalone).is_file():
+                suffixes = (standalone, *(standalone + s for s in ("-wal", "-shm")
+                                           if base.with_suffix(standalone + s).is_file()))
+            for suffix in suffixes:
                 path = base.with_suffix(suffix)
                 if suffix in optional and not path.exists():
                     continue

@@ -14,6 +14,10 @@ typedef struct { uint32_t dst, src, length; } Span;
 _Static_assert(sizeof(Item) == 88 && sizeof(Span) == 12, "Invalid cache ABI");
 
 static int cache_ready;
+/* A persistent Studio snapshot has its own directory and session lock. The
+ * optional LRU cache can be used independently by the same worker process. */
+static int in_daily, daily_mode;
+static char daily_name[48];
 static unsigned char *(*hash256)(const unsigned char *, size_t, unsigned char *);
 
 static int valid_digest(const void *data, size_t size, const unsigned char *expected) {
@@ -30,7 +34,7 @@ static void key_name(const unsigned char hash[32], char out[65]) {
     out[64] = 0;
 }
 
-/* Both stores use exactly the same namespace, age and eviction rules. */
+/* Both platforms share the same filename, age and eviction rules. */
 typedef struct { char key[65]; int64_t used; uint64_t bytes; } Stored;
 typedef struct { Stored *items; size_t n, cap; uint64_t total; } Listing;
 static int scan_store(Listing *list);
@@ -44,7 +48,7 @@ static int cache_name(const char *key) {
 }
 
 static int record_file(Listing *list, const char *key, int64_t used, uint64_t size, int expired) {
-    if ((key[0] == '.' || expired) && remove_cached(key)) return 1;
+    if ((key[0] == '.' || (expired && !in_daily)) && remove_cached(key)) return 1;
     if (list->n == list->cap) {
         list->cap = list->cap ? list->cap * 2 : 64;
         Stored *more = realloc(list->items, list->cap * sizeof(*more));
@@ -95,7 +99,8 @@ static int make_space(uint64_t wanted) {
 #include <time.h>
 #include <unistd.h>
 
-static int store = -1;
+static int store_fds[2] = {-1, -1};
+#define store store_fds[in_daily]
 
 /* Cache writes never require a fallback to a shared writable directory. */
 static int private_store(void) {
@@ -103,7 +108,7 @@ static int private_store(void) {
     if (!home || home[0] != '/') return -1;
     int flags = O_DIRECTORY | O_NOFOLLOW | O_RDONLY | O_CLOEXEC;
     int dir = open(home, flags);
-    const char *parts[] = {".cache", "sandevistan", "blocks-v1"};
+    const char *parts[] = {".cache", "sandevistan", in_daily ? daily_name : "blocks-v1"};
     for (size_t i = 0; dir >= 0 && i < 3; ++i) {
         int child = -1;
         if (!mkdirat(dir, parts[i], 0700) || errno == EEXIST)
@@ -155,6 +160,10 @@ static int open_store(void) {
     if (lib) hash256 = (unsigned char *(*)(const unsigned char *, size_t, unsigned char *))
                         dlsym(lib, "SHA256");
     if (hash256) store = private_store();
+    if (in_daily) {
+        int mode = daily_mode == 1 ? LOCK_SH : LOCK_EX;
+        return store >= 0 && !flock(store, mode | LOCK_NB);
+    }
     if (store >= 0) {
         if (flock(store, LOCK_EX) || !make_space(0)) {
             close(store);
@@ -176,7 +185,7 @@ static unsigned char *read_blob(const unsigned char hash[32], uint32_t size) {
     unsigned char *bytes = NULL;
     if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_uid == geteuid() &&
         st.st_nlink == 1 && !(st.st_mode & 077) && st.st_size == size &&
-        time(NULL) - st.st_mtime <= MAX_AGE) {
+        (in_daily || time(NULL) - st.st_mtime <= MAX_AGE)) {
         bytes = malloc(size);
         if (!bytes) fail("cannot allocate cached object");
         size_t used = 0;
@@ -188,7 +197,7 @@ static unsigned char *read_blob(const unsigned char hash[32], uint32_t size) {
         if (used != size || !valid_digest(bytes, size, hash)) {
             free(bytes);
             bytes = NULL;
-        } else {
+        } else if (!in_daily) {
             futimens(fd, NULL);
         }
     }
@@ -201,12 +210,13 @@ static int store_blob(const Item *item, const unsigned char *bytes) {
     char key[65], tmp[39];
     key_name(item->hash, key);
     snprintf(tmp, sizeof(tmp), ".part-%.32s", key);
-    if (flock(store, LOCK_EX)) return 0;
+    if (!in_daily && flock(store, LOCK_EX)) return 0;
     int saved = 0;
     struct stat st;
     int safe = fstatat(store, key, &st, AT_SYMLINK_NOFOLLOW) == 0 ?
         (S_ISREG(st.st_mode) && st.st_uid == geteuid() && st.st_nlink == 1) : errno == ENOENT;
-    if (safe && make_space((item->size + 4095u) & ~4095u)) {
+    if (safe && (in_daily || make_space((item->size + 4095u) & ~4095u))) {
+        if (in_daily) unlinkat(store, tmp, 0);
         int fd = openat(store, tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
         if (fd >= 0) {
             size_t used = 0;
@@ -220,7 +230,7 @@ static int store_blob(const Item *item, const unsigned char *bytes) {
             if (!saved) unlinkat(store, tmp, 0);
         }
     }
-    flock(store, LOCK_UN);
+    if (!in_daily) flock(store, LOCK_UN);
     return saved;
 }
 
@@ -257,7 +267,8 @@ static unsigned char *patch_blob(const Item *item, const unsigned char *base) {
 }
 
 static void cache_batch(Frame frame) {
-    if (!cache_ready || !frame.id || frame.id > MAX_ITEMS || frame.size > MAX_BATCH)
+    if (!(in_daily ? daily_mode == 2 : cache_ready) || !frame.id ||
+        frame.id > MAX_ITEMS || frame.size > MAX_BATCH)
         fail("invalid cache manifest");
     Item items[MAX_ITEMS];
     unsigned char status[MAX_ITEMS], *data[MAX_ITEMS] = {0};
@@ -269,7 +280,9 @@ static void cache_batch(Frame frame) {
     uint64_t total = 0;
     for (uint32_t i = 0; i < frame.id; ++i) {
         Item *item = &items[i];
-        if (item->op == 'P') {
+        if (in_daily) {
+            if (item->op != 'S' || item->offset || item->id) fail("invalid daily block");
+        } else if (item->op == 'P') {
             Buffer *b = buffer(item->id);
             if (item->offset > b->size || item->size > b->size - item->offset)
                 fail("cache block exceeds buffer");
@@ -283,7 +296,7 @@ static void cache_batch(Frame frame) {
 #ifdef _WIN32
         /* Warm requests never queue behind a network transfer. After a cold
          * miss, check again in case another GPU just published the object. */
-        if (!data[i] && reserved < 0) {
+        if (!in_daily && !data[i] && reserved < 0) {
             reserved = reserve_upload(items, frame.id, &slot);
             if (reserved) data[i] = read_blob(item->hash, item->size);
         }
@@ -312,7 +325,7 @@ static void cache_batch(Frame frame) {
         }
         if (item->op == 'P') {
             CUDA(cuMemcpyHtoD(buffer(item->id)->ptr + item->offset, bytes, item->size));
-        } else {
+        } else if (item->op == 'M') {
             load_kernel((Frame){'M', item->id, item->size}, bytes);
         }
         free(bytes);

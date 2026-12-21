@@ -5,14 +5,16 @@ import {
   dateWindows,
   idLabel,
   metric,
-  metricLabels,
+  reportFields,
+  reportLabel,
+  signalGrid,
   paramsText,
   rangeLabel,
   rangeText,
   type DateWindow,
   type Field,
-  type Run,
-  type Row,
+  type RunView as Run,
+  type Brief,
 } from './model.ts'
 import { SegmentedSwitch } from './prism/shared/SegmentedSwitch'
 import {
@@ -26,8 +28,18 @@ import {
 } from './prism/shared/dashboardcn/primitives/table'
 import { Pages, SelectField } from './ui.tsx'
 import { Sparkline } from './Chart.tsx'
+import { JumpToRow } from './StreamControls.tsx'
+import { preview, useStreamQuery } from './useStream.ts'
 
-const fields: Field[] = ['total', 'annual_return', 'sharpe', 'max_drawdown', 'win_rate', 'ic_mean', 'icir']
+const factorGrid: Field[] = [
+  'total',
+  'annual_return',
+  'sharpe',
+  'max_drawdown',
+  'win_rate',
+  'ic_mean',
+  'icir',
+]
 const pageSize = 10
 
 function PeriodDates({ start, end }: DateWindow) {
@@ -40,19 +52,21 @@ function PeriodDates({ start, end }: DateWindow) {
 
 type Props = {
   report: Run
-  row: Row
+  rowId: number
   index: number
   change: (index: number) => void
   select: (id: number) => void
 }
 
-export function PeriodResults({ report, row, index, change, select }: Props) {
+export function PeriodResults({ report, rowId, index, change, select }: Props) {
+  const mode = report.config.mode
+  const fields = mode === 'signals' ? signalGrid : factorGrid
   const [view, setView] = useState<'one' | 'all'>('one')
   const [field, setField] = useState<Field>('total')
   const [page, setPage] = useState(0)
   const table = useRef<HTMLDivElement>(null)
   // A combination can also be selected in the chart while the matrix is open.
-  useEffect(() => setPage(Math.floor(row.id / pageSize)), [row.id, view])
+  useEffect(() => setPage(Math.floor(rowId / pageSize)), [rowId, view])
   useEffect(() => {
     const container = table.current
     if (!container || view !== 'one' || container.scrollHeight <= container.clientHeight) return
@@ -68,13 +82,27 @@ export function PeriodResults({ report, row, index, change, select }: Props) {
   const results = [report, ...(report.extraResults ?? [])]
   const axes = report.config.axes
   const all = view === 'all'
+  const count = report.count ?? report.rows.length
+  const ids = all
+    ? Array.from({ length: Math.min(pageSize, count - page * pageSize) }, (_, i) => page * pageSize + i)
+    : [rowId]
+  const { data, error, retry } = useStreamQuery<Brief[][]>(
+    'runs/selection',
+    report.paged ? { id: report.id, ids } : null,
+    report.done,
+  )
+  const entries = (i: number) => (report.paged ? (data?.[i] ?? []) : results[i].rows)
+  // A fast lane may have saved a later period before the main one.
+  const pageRows = report.paged
+    ? [...new Map(data?.flat().map((r) => [r.id, r])).values()].sort((a, b) => a.id - b.id)
+    : report.rows.slice(page * pageSize, (page + 1) * pageSize)
   const caption = all
-    ? tr('各组合分时段的{0}', metricLabels[field])
-    : tr('组合 #{0} 各时段表现', idLabel(row.id))
+    ? tr('各组合分时段的{0}', reportLabel(field, mode))
+    : tr('组合 #{0} 各时段表现', idLabel(rowId))
   return (
     <>
       <div className="filters period-toolbar">
-        {report.rows.length > 1 && (
+        {count > 1 && (
           <SegmentedSwitch
             label={tr('时段对比方式')}
             className="period-segments"
@@ -92,13 +120,15 @@ export function PeriodResults({ report, row, index, change, select }: Props) {
             label={tr('对比指标')}
             value={field}
             onValueChange={(v) => setField(v as Field)}
-            options={Object.entries(metricLabels).map(([value, label]) => ({ value, label }))}
+            options={reportFields(mode).map((value) => ({ value, label: reportLabel(value, mode) }))}
           />
+        ) : report.paged ? (
+          <JumpToRow index={rowId} count={count} select={select} />
         ) : (
           <SelectField
             className="inline-select"
             label={tr('参数组合')}
-            value={String(row.id)}
+            value={String(rowId)}
             onValueChange={(v) => select(+v)}
             options={report.rows.map((r) => ({
               value: String(r.id),
@@ -110,6 +140,19 @@ export function PeriodResults({ report, row, index, change, select }: Props) {
           {all ? tr('点击数值查看该组合与时段的曲线') : tr('切换时段时，参数组合保持不变')}
         </span>
       </div>
+      {error && (
+        <p className="warning" role="alert">
+          {error}
+          <button className="plain" onClick={retry}>
+            {tr('重试')}
+          </button>
+        </p>
+      )}
+      {!error && report.paged && !data && (
+        <p role="status" className="table-note">
+          {tr('正在加载')}
+        </p>
+      )}
       <div
         key={view}
         ref={table}
@@ -145,7 +188,7 @@ export function PeriodResults({ report, row, index, change, select }: Props) {
                   <TableHead scope="col">{tr('设置区间')}</TableHead>
                   {fields.map((k) => (
                     <TableHead scope="col" key={k}>
-                      {metricLabels[k]}
+                      {reportLabel(k, mode)}
                     </TableHead>
                   ))}
                   <TableHead scope="col">{tr('结算日数')}</TableHead>
@@ -156,11 +199,11 @@ export function PeriodResults({ report, row, index, change, select }: Props) {
           </TableHeader>
           <TableBody>
             {all
-              ? report.rows.slice(page * pageSize, (page + 1) * pageSize).map((r) => (
+              ? pageRows.map((r) => (
                   <TableRow
                     key={r.id}
                     className="selectable"
-                    data-selected={r.id === row.id}
+                    data-selected={r.id === rowId}
                     onClick={() => select(r.id)}
                   >
                     <TableHead scope="row">
@@ -168,25 +211,27 @@ export function PeriodResults({ report, row, index, change, select }: Props) {
                         type="button"
                         className="choose"
                         title={paramsText(r.params)}
-                        aria-pressed={r.id === row.id}
+                        aria-pressed={r.id === rowId}
                       >
                         <span className="radio-dot" />#{idLabel(r.id)}
                       </button>
                     </TableHead>
-                    {results.map((part, i) => {
-                      const v = part.rows[r.id].metrics[field]
+                    {results.map((_, i) => {
+                      const item = entries(i).find((a) => a.id === r.id)
+                      if (!item) return <TableCell key={i}>—</TableCell>
+                      const v = item.metrics[field]
                       const value = metric(field, v)
                       return (
                         <TableCell key={i} className={colorOf(field, v)}>
                           <button
                             type="button"
                             className="period-cell"
-                            aria-pressed={index === i && r.id === row.id}
+                            aria-pressed={index === i && r.id === rowId}
                             aria-label={tr(
                               '组合 #{0}，{1}，{2} {3}',
                               idLabel(r.id),
                               rangeLabel(i),
-                              metricLabels[field],
+                              reportLabel(field, mode),
                               value,
                             )}
                             onClick={() => change(i)}
@@ -202,7 +247,14 @@ export function PeriodResults({ report, row, index, change, select }: Props) {
                   </TableRow>
                 ))
               : results.map((part, i) => {
-                  const r = part.rows[row.id]
+                  const r = entries(i).find((a) => a.id === rowId)
+                  if (!r)
+                    return (
+                      <TableRow key={i}>
+                        <TableHead scope="row">{rangeLabel(i)}</TableHead>
+                        <TableCell colSpan={fields.length + 3}>—</TableCell>
+                      </TableRow>
+                    )
                   const actual = tr('{0} 至 {1}', part.baseDate, part.dates.at(-1))
                   return (
                     <TableRow
@@ -237,7 +289,7 @@ export function PeriodResults({ report, row, index, change, select }: Props) {
                       ))}
                       <TableCell>{part.dates.length}</TableCell>
                       <TableCell>
-                        <Sparkline values={r.curves.gain} />
+                        <Sparkline values={preview(r)} />
                       </TableCell>
                     </TableRow>
                   )
@@ -245,11 +297,11 @@ export function PeriodResults({ report, row, index, change, select }: Props) {
           </TableBody>
         </Table>
       </div>
-      {all && <Pages count={report.rows.length} index={page} change={setPage} size={pageSize} />}
+      {all && <Pages count={count} index={page} change={setPage} size={pageSize} />}
       <p className="table-note">
         {tr(
           '各时段独立建仓和结算。导出 CSV 包含全部 {0} 组参数 × {1} 个时段的完整指标。',
-          report.rows.length,
+          count,
           ranges.length,
         )}
       </p>

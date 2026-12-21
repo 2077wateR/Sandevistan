@@ -7,7 +7,7 @@ import { Button } from './prism/shared/arc/free/button/button'
 import './prism/shared/arc/free/foundation.css'
 import type { EditorMethods } from './Editor.tsx'
 import { GridForm, OperatorList, Settings } from './Forms.tsx'
-import { countGrid, type Bootstrap, type Config } from './model.ts'
+import { countGrid, type Bootstrap, type Config, type RiskFreeCurve } from './model.ts'
 import { Actions, Loading, Modal } from './ui.tsx'
 import { useStrategyCheck } from './useStrategyCheck.ts'
 import { CodeInfo, Editor } from './Workspace.tsx'
@@ -17,11 +17,13 @@ export default function LibraryEditor({
   info,
   close,
   save,
+  onCurveImported,
 }: {
   config: Config
   info: Bootstrap
   close: () => void
   save: (config: Config) => void
+  onCurveImported: (curve: RiskFreeCurve) => void
 }) {
   const [draft, setDraft] = useState(config)
   const [tool, setTool] = useState<'grid' | 'operators' | 'settings' | null>(null)
@@ -100,7 +102,14 @@ export default function LibraryEditor({
       </Modal>
       {tool === 'grid' && <GridForm config={draft} info={info} focus={0} apply={apply} close={closeTool} />}
       {tool === 'settings' && (
-        <Settings config={draft} datasets={info.datasets} apply={apply} close={closeTool} />
+        <Settings
+          config={draft}
+          datasets={[...info.datasets, ...(info.draftDatasets ?? [])]}
+          curves={info.riskFreeCurves}
+          onCurveImported={onCurveImported}
+          apply={apply}
+          close={closeTool}
+        />
       )}
       {tool === 'operators' && (
         <OperatorList

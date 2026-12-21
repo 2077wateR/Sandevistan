@@ -555,10 +555,24 @@
     clip-path: inset(50%);
   }
 }
-.run-tools .market-name {
+.run-tools .market-btn {
+  position: relative;
+  min-inline-size: 0;
   max-inline-size: clamp(17rem, 22vw, 26rem);
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+.market-btn > svg {
+  position: absolute;
+  inset-inline-start: 14px;
+  inset-block-start: 50%;
+  transform: translateY(-50%);
+  z-index: 1;
+  pointer-events: none;
+}
+.market-name [role='combobox'] {
+  padding-inline: 36px 12px;
+  font-weight: 520;
+  font-size: 0.94rem;
+  color: var(--body);
 }
 .run-tools .run-short {
   display: none;
@@ -598,18 +612,9 @@
   }
   .run-tools .market-btn {
     flex: 1;
-    min-inline-size: 0;
-    height: auto;
-    min-height: 38px;
-    padding-block: 5px;
-  }
-  .run-tools .market-name {
     max-inline-size: none;
-    white-space: normal;
-    overflow-wrap: anywhere;
-    text-align: start;
   }
-  .run-tools .button:not(.market-btn) {
+  .run-tools .button {
     flex-shrink: 0;
   }
 }

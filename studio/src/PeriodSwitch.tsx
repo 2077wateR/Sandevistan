@@ -1,7 +1,7 @@
 import { tr } from './i18n.ts'
 import { SelectField } from './ui.tsx'
 import { CalendarDays } from 'lucide-react'
-import { dateWindows, rangeLabel, rangeText, type Run } from './model.ts'
+import { dateWindows, rangeLabel, rangeText, type RunView as Run } from './model.ts'
 import { SegmentedSwitch } from './prism/shared/SegmentedSwitch'
 
 export function PeriodSwitch({

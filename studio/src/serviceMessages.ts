@@ -1,6 +1,12 @@
+import { signalServiceMessages } from './signalMessages.ts'
+import { databaseServiceMessages } from './databaseMessages.ts'
+import { streamMessages } from './streamMessages.ts'
 import { miningServiceMessages } from './miningMessages.ts'
 // Simplified Chinese source text → [English, Korean, Japanese]. Keep placeholders in every translation.
 export const serviceMessages = {
+  ...signalServiceMessages,
+  ...databaseServiceMessages,
+  ...streamMessages,
   ...miningServiceMessages,
   // Market
   美国: ['United States', '미국', '米国'],
@@ -8,6 +14,7 @@ export const serviceMessages = {
   日本: ['Japan', '일본', '日本'],
   韩国: ['South Korea', '한국', '韓国'],
   'A 股全市场': ['China A-shares', '중국 A주 전체', '中国 A 株全銘柄'],
+  美股日线: ['US daily prices', '미국 주식 일봉', '米国株の日足'],
   模拟市场: ['Simulated market', '모의 시장', '模擬市場'],
   本地行情: ['Local prices', '로컬 시세', 'ローカル相場'],
   '亚洲市场 ETF': ['Asia ETFs', '아시아 ETF', 'アジア ETF'],
@@ -197,6 +204,47 @@ export const serviceMessages = {
     'パラメーター {0} が出力に使われていません。式に使用するか削除してください。',
   ],
   '第 {0} 行 · {1}': ['Line {0} · {1}', '{0}행 · {1}', '{0} 行目 · {1}'],
+  'portfolio 必须是最后一条语句且只能定义一次': [
+    'Define portfolio once, on the final line.',
+    'portfolio는 마지막 줄에 한 번만 정의하세요.',
+    'portfolio は最後の行に一度だけ定義してください。',
+  ],
+  'portfolio 不能用作网格参数名': [
+    'Choose a different grid parameter name. portfolio is reserved.',
+    'portfolio는 예약어입니다. 다른 그리드 매개변수 이름을 선택하세요.',
+    'portfolio は予約済みです。別のグリッドパラメーター名を入力してください。',
+  ],
+  '请在 portfolio 中传入因子或在前面定义 score': [
+    'Pass a factor to portfolio or define score above it.',
+    'portfolio에 팩터를 전달하거나 위에 score를 정의하세요.',
+    'portfolio にファクターを渡すか、その上で score を定義してください。',
+  ],
+  'portfolio 请使用 long_top_k(...) 或 long_short(...)': [
+    'Use long_top_k(...) or long_short(...) for portfolio.',
+    'portfolio에는 long_top_k(...) 또는 long_short(...)를 사용하세요.',
+    'portfolio に long_top_k(...) または long_short(...) を使用してください。',
+  ],
+  'portfolio 参数需使用对应的关键字和固定数值': [
+    'Use the supported portfolio keyword arguments with numeric literals.',
+    'portfolio에 지원되는 키워드 인수와 고정 숫자를 사용하세요.',
+    'portfolio に対応するキーワード引数と固定の数値を使用してください。',
+  ],
+  '{0} 需要参数 {1}': ['{0} requires {1}.', '{0}에 {1} 인수가 필요합니다.', '{0} に {1} 引数が必要です。'],
+  'rebalance_every 应为 1 至 252 之间的整数': [
+    'Enter an integer from 1 to 252 for rebalance_every.',
+    'rebalance_every에는 1부터 252까지의 정수를 입력하세요.',
+    'rebalance_every に 1～252 の整数を入力してください。',
+  ],
+  'k 应为 1 至 10000 之间的整数': [
+    'Enter an integer from 1 to 10000 for k.',
+    'k에는 1부터 10000까지의 정수를 입력하세요.',
+    'k に 1～10000 の整数を入力してください。',
+  ],
+  'long_pct 和 short_pct 应为 0.0001 至 0.9999 的小数，最多四位小数': [
+    'Enter fractions from 0.0001 to 0.9999 with up to four decimal places for long_pct and short_pct.',
+    'long_pct와 short_pct는 0.0001부터 0.9999까지 소수점 이하 최대 네 자리로 입력하세요.',
+    'long_pct と short_pct は 0.0001～0.9999 の小数で、小数点以下 4 桁以内にしてください。',
+  ],
   '未定义 {0} 周期，请在参数网格中添加同名参数或填写正整数': [
     'Undefined period {0}. Add it to the grid or enter a positive integer.',
     '기간에 사용할 {0} 파라미터가 없습니다. 그리드에 추가하거나 양의 정수를 입력하세요.',
@@ -290,10 +338,25 @@ export const serviceMessages = {
     '먼저 유효한 데이터 세트를 선택하세요.',
     '有効なデータセットを先に選択してください。',
   ],
-  '仅支持 Top K 或五分组多空组合': [
-    'Choose long top K or long/short quintiles.',
-    '상위 K개 매수 또는 5분위 롱숏을 선택하세요.',
-    '上位 K 銘柄ロングまたは五分位ロング・ショートを指定してください。',
+  '仅支持 Top K 多头或按比例多空': [
+    'Choose long top K or long/short by rank.',
+    '상위 K개 매수 또는 순위 비율 롱숏을 선택하세요.',
+    '上位 K 銘柄ロングまたは順位比率でロング・ショートを選択してください。',
+  ],
+  '做多和做空比例均须在 0.01% 至 99.99% 之间，最多两位小数': [
+    'Enter 0.01% to 99.99% for each side with up to two decimal places.',
+    '각 비율은 0.01%~99.99% 범위에서 소수점 둘째 자리까지 입력하세요.',
+    '各比率は 0.01% から 99.99% まで、小数点以下 2 桁以内で入力してください。',
+  ],
+  '做多和做空比例之和不能超过 100%': [
+    'Long and short shares cannot exceed 100% in total.',
+    '매수와 매도 비율의 합계는 100%를 초과할 수 없습니다.',
+    'ロングとショートの比率の合計は 100% 以下にしてください。',
+  ],
+  '计算节点未确认多空比例，请更新 Studio 后重试': [
+    'The worker did not confirm the long/short percentages. Update Studio and retry.',
+    '계산 노드가 롱숏 비율을 확인하지 않았습니다. Studio를 업데이트한 후 다시 시도하세요.',
+    '計算ノードがロングとショートの比率を確認できませんでした。Studio を更新して再試行してください。',
   ],
   持仓数: ['Holdings', '보유 종목 수', '保有銘柄数'],
   调仓周期: ['Rebalance interval', '리밸런싱 주기', 'リバランス間隔'],
@@ -307,6 +370,36 @@ export const serviceMessages = {
     'Fee per side must be between 0 and 500 bp.',
     '편도 수수료는 0~500 bp여야 합니다.',
     '片道手数料は 0 〜 500 bp で指定してください。',
+  ],
+  '请选择不超过 2 MiB 的曲线 CSV 文件': [
+    'Choose a curve CSV file up to 2 MiB',
+    '2 MiB 이하의 곡선 CSV 파일을 선택하세요',
+    '2 MiB 以下のカーブ CSV ファイルを選択してください',
+  ],
+  '曲线 CSV 格式无效，请检查表头、日期顺序和利率数值': [
+    'Invalid curve CSV. Check the header, date order, and rate values.',
+    '곡선 CSV 형식이 잘못되었습니다. 헤더, 날짜 순서, 금리 값을 확인하세요.',
+    'カーブ CSV の形式が無効です。ヘッダー、日付の順序、金利の値を確認してください。',
+  ],
+  年化无风险利率来源无效: [
+    'Invalid annual risk-free rate source',
+    '연간 무위험 수익률 출처가 잘못되었습니다',
+    '年率無リスク金利の参照元が無効です',
+  ],
+  '本机缺少所选无风险利率曲线，请重新导入 CSV 或选择其他曲线': [
+    'The chosen curve is missing locally. Import its CSV again or choose another curve.',
+    '선택한 곡선이 로컬에 없습니다. CSV를 다시 가져오거나 다른 곡선을 선택하세요.',
+    '選択したカーブがこの端末にありません。CSV を再度インポートするか、別のカーブを選択してください。',
+  ],
+  对照基准设置无效: [
+    'Invalid benchmark setting.',
+    '벤치마크 설정이 올바르지 않습니다.',
+    'ベンチマークの設定が無効です。',
+  ],
+  '返回的基准与配置不匹配，请确认工作台版本一致': [
+    'The returned benchmark does not match the configuration. Check that the Studio versions match.',
+    '반환된 벤치마크가 설정과 일치하지 않습니다. Studio 버전이 같은지 확인하세요.',
+    '返されたベンチマークが設定と一致しません。Studio のバージョンが同じか確認してください。',
   ],
   '数据缺少字段 {0}': [
     'Missing data fields: {0}',
@@ -1386,6 +1479,11 @@ export const serviceMessages = {
     'Cumulative return {0} vs. {1} for the equal-weight benchmark. Annualized return {2}, Sharpe ratio {3}.',
     '누적 수익률 {0}, 동일 기간 동일 가중 벤치마크 {1}. 연환산 수익률 {2}, 샤프 지수 {3}.',
     '累積収益率は {0}、同期間の等ウェイトベンチマークは {1} です。年率リターンは {2}、シャープレシオは {3} です。',
+  ],
+  '累计收益 {0}。年化收益 {1}，夏普比率 {2}。': [
+    'Cumulative return {0}. Annualized return {1}, Sharpe ratio {2}.',
+    '누적 수익률 {0}. 연환산 수익률 {1}, 샤프 지수 {2}.',
+    '累積収益率は {0} です。年率リターンは {1}、シャープレシオは {2} です。',
   ],
   '最大回撤 {0}，从 {1} 到 {2}。日均双边换手 {3}。可提高费率做敏感性测试，检查收益对成本的依赖。': [
     'Maximum drawdown {0}, from {1} to {2}. Average daily two-way turnover {3}. Raise fees in a sensitivity test to check how much costs affect returns.',

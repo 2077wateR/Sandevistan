@@ -58,11 +58,11 @@ Choose both dates in the calendar or use the keyboard button to type them.
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-dates-dark.png">
   <img src="./assets/studio/en-dates-light.png" alt="Main period, two annual comparisons and a preview of the 36 backtests" width="660" loading="lazy"></picture></p>
 
-For this run, go long the top fifth and short the bottom fifth. Rebalance every five trading days, charge 3 basis points per side and lag the signal by one trading day.
+Select **Long/short by rank** and set each side independently. This example keeps the default top 20% long and bottom 20% short, with equal weights within each side. Rebalance every five trading days, charge 3 basis points per side and lag the signal by one trading day.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-settings-dark.png">
-  <img src="./assets/studio/en-settings-light.png" alt="Simulated daily data, dates, long/short quintiles, rebalance frequency, fees and signal lag" width="660" loading="lazy"></picture></p>
+  <img src="./assets/studio/en-settings-light.png" alt="Simulated daily data, dates, long and short percentages, rebalance frequency, fees and signal lag" width="660" loading="lazy"></picture></p>
 
 </details>
 
@@ -99,7 +99,9 @@ Choose **Edit** to change a draft in place while keeping the current strategy op
 <a id="database"></a>
 ### Database · Inspect market data
 
-Import a CSV, search for a symbol and check its date coverage before selecting **Use for backtest**. The example file `SDV-160.csv` was generated from the simulated market for this tour.
+Filter the **Stock library** by market or source. Select stocks across pages and choose **Add to dataset** to create or update a local dataset. In **My datasets**, you can rename it, add or remove members, or delete it. Each dataset keeps its own copy of daily prices.
+
+**Add CSV** and **Add Parquet** open a form showing required fields, optional columns and a downloadable example. Choose a file, confirm its name and market, then select **Import file**. Check date coverage before selecting **Use for backtest**. The example file `SDV-160.csv` was generated from the simulated market for this tour.
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-database-mobile-dark.png">
@@ -146,29 +148,29 @@ Select two to four runs to compare them side by side. Each row shows the paramet
 <a id="compute"></a>
 ### Compute · Select GPUs
 
-Check CUDA availability, memory usage and load before choosing a GPU. This run used one **RTX 4060 Laptop GPU**. Use **Multi-GPU** to combine eligible local cards and trusted remote nodes.
+Check CUDA availability, memory usage and load, then select your GPUs. This example uses one **RTX 4060 Laptop GPU**. Selecting two or more GPUs turns on **Adaptive** scheduling. The first batch counts toward the results, and Studio assigns later batches by measured speed.
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-compute-mobile-dark.png">
   <source media="(max-width: 600px)" srcset="./assets/studio/en-compute-mobile-light.png">
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-compute-dark.png">
-  <img src="./assets/studio/en-compute-light.png" alt="Single-GPU mode with a local RTX 4060 Laptop GPU selected and no remote nodes" width="100%" loading="lazy">
+  <img src="./assets/studio/en-compute-light.png" alt="A local RTX 4060 Laptop GPU selected in Compute with no remote nodes" width="100%" loading="lazy">
 </picture>
 
 <details>
 <summary>Select compute devices and configure a remote GPU</summary>
 
-The GPU button in the top bar opens the device picker. Here **Multi-GPU** is available but only one local card is selected.
+Use the GPU picker in the top bar to combine local GPUs with GPUs on trusted remote nodes. With no GPU selected, the Run button is disabled. When there are fewer tasks than GPUs, the last GPUs selected stay on standby.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-gpu-picker-dark.png">
-  <img src="./assets/studio/en-gpu-picker-light.png" alt="Compute device picker in Multi-GPU mode with only GPU 0 selected" width="540" loading="lazy"></picture></p>
+  <img src="./assets/studio/en-gpu-picker-light.png" alt="Device picker with GPU 0 checked" width="540" loading="lazy"></picture></p>
 
-**Add remote GPU** opens the connection form. Review the [multi-GPU setup guide](./studio/README.md#本机和远程显卡一起回测) before approving a transfer. Ordinary Studio backtests on imported CSV files run locally.
+Choose **Add remote GPU**, enter the SSH details and select Linux or Windows. Studio sets up new nodes automatically. Review the [multi-GPU setup guide](./studio/README.md#本机和远程显卡一起回测) before approving a transfer. The backtest dialog shows the [market data sync status](./studio/README.md#提前同步日线行情) of each participating auto-setup node. Single- and multi-GPU runs require up-to-date copies on these nodes. You can sync missing or outdated copies from the dialog. Once all copies are ready, confirm to submit the job. Studio checks the local sync records and the workers verify the slices they read. Existing projects still require a manual data update and a separate check for multi-GPU runs. Custom, CSV, Parquet and Twelve Data backtests require local GPUs or synced auto-setup nodes even for a single GPU.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-node-dark.png">
-  <img src="./assets/studio/en-node-light.png" alt="Blank remote GPU form with SSH authentication, environment and operating system choices" width="540" loading="lazy"></picture></p>
+  <img src="./assets/studio/en-node-light.png" alt="Remote GPU form with SSH authentication and Linux or Windows selection" width="540" loading="lazy"></picture></p>
 
 </details>
 
@@ -682,6 +684,7 @@ Returns a **MarketData** object exposing data.dates, data.codes, data.close (or 
 | **top_k** | 30 | Fixed holding count in top_k mode (overridden if top_pct is supplied) |
 | **top_pct** | None | Top fraction in (0, 1] for top_k mode (e.g. 0.1 for top 10%) |
 | **quantiles** | 10 | Number of quantile buckets (≥ 2) for quantiles / long_short modes |
+| **long_pct / short_pct** | None / None | In long_short mode, set both fractions to override the outer buckets. For example, 0.10 and 0.15 select the top 10% and bottom 15%. Use positive multiples of 0.0001 with a sum of at most 1 |
 | **rebalance_every** | 1 | Rebalance cadence in bars; suspended assets lock positions cleanly without forced turnover |
 | **fee_rate** | 0.001 | One-way transaction cost rate (0.001 = 10 bps) |
 | **annual_periods** | None | Annualization periods; None inherits data.annual_periods (252 for daily) |
@@ -700,6 +703,7 @@ Returns a **MarketData** object exposing data.dates, data.codes, data.close (or 
 | :--- | :--- | :--- |
 | **mode** | "quantiles" | **quantiles** / **long_short** / **top_k** |
 | **quantiles** | 5 | Number of quantile groups (≥ 2) |
+| **long_pct / short_pct** | None / None | Same fractions as in quick_backtest. Omit both to use the outer quantile groups in long_short mode |
 | **top_k / top_pct** | None / None | Mutually exclusive selectors for top_k mode |
 | **rebalance_every** | 1 | Rebalance interval in bars |
 | **fee_rate** | 0.001 | Transaction cost rate |

@@ -332,8 +332,25 @@ def _emit_path(source, body, idx, op, x, slot, dtype):
         body.extend([f"        v{idx} = {change}", f"        {state} = {x}"])
 
 
+def _tile_states(graph):
+    """Live variables in Studio's daily recurrences, in register order."""
+    states = []
+    for i, (op, _, _) in enumerate(graph.nodes):
+        if op == "ema":
+            states.extend((f"s_{i}", f"count_{i}"))
+        elif op == "rsi":
+            states.extend((f"prev_{i}", f"count_{i}", f"gain_{i}", f"loss_{i}"))
+        elif op in ("diff1", "pct_change1"):
+            states.append(f"path_state_{i}")
+        elif op in ("ewm_mean", "ewm_var", "cummax", "ffill", "atr", "trange") or graph.timeframes:
+            raise ValueError(f"Unsupported tiled recurrence: {op}")
+    if not states:
+        raise ValueError("Missing tiled recurrence state")
+    return states
+
+
 def _generate_source(graph: LoweredFusedStage, *, online_ic: bool = False, scalar_buffer: bool = False,
-                     batch_maps: tuple[int, ...] = ()) -> str:
+                     batch_maps: tuple[int, ...] = (), carry: bool = False) -> str:
     inputs = [f"in{i}_ptr" for i in range(graph.input_count)]
     mappings = [f"in{i}_bmap" for i in batch_maps]
     outputs = (
@@ -391,7 +408,9 @@ def _generate_source(graph: LoweredFusedStage, *, online_ic: bool = False, scala
         pointers = (*inputs, *outputs, *clocks, "integer_values", "float_bits")
         decorator = (f"@triton.jit(do_not_specialize={(*dim_names, 'integer_offset', 'float_offset')!r}, "
                      f"do_not_specialize_on_alignment={pointers!r})")
-    signature = ", ".join([*inputs, *outputs, *dimensions, *scalar_args, *clocks, *mappings, f"{block}: tl.constexpr"])
+    state_args = ["state_ptr", "resume: tl.int32"] if carry else []
+    signature = ", ".join([*inputs, *outputs, *dimensions, *scalar_args, *clocks, *mappings,
+                           *state_args, f"{block}: tl.constexpr"])
     source = [
         "import triton",
         "import triton.language as tl",
@@ -496,7 +515,18 @@ def _generate_source(graph: LoweredFusedStage, *, online_ic: bool = False, scala
     else:
         base = "batch_offset + " if graph.is_batched else ""
         for pointer, out_id in zip(outputs, graph.out_ids):
-            body.append(f"{indent}tl.store({pointer} + {base}offset, v{out_id}.to(tl.float32), mask=mask)")
+            body.append(f"{indent}tl.store({pointer} + {base}offset, v{out_id}, mask=mask)")
+    if carry:
+        # First tile starts from the normal kernel seeds. Subsequent tiles
+        # resume the exact register state, including sparse warm-up counts.
+        states = _tile_states(graph)
+        base = f"pid_b.to(tl.int64) * {len(states)} + " if graph.is_batched else ""
+        source.append("    if resume != 0:")
+        for slot, name in enumerate(states):
+            ptr = f"state_ptr + ({base}{slot}) * N + offs_n"
+            ty = "tl.int32" if name.startswith("count_") else dtype
+            source.append(f"        {name} = tl.load({ptr}, mask=mask, other=0.).to({ty})")
+            body.append(f"    tl.store({ptr}, {name}, mask=mask)")
     return "\n".join([*source, *body, ""])
 
 
@@ -566,15 +596,16 @@ def _load_kernel(source: str, name: str):
 
 
 def _get_kernel(graph: LoweredFusedStage, *, online_ic: bool = False, scalar_buffer: bool = False,
-                batch_maps: tuple[int, ...] = ()) -> CompiledKernel:
+                batch_maps: tuple[int, ...] = (), carry: bool = False) -> CompiledKernel:
     suffix = ":online_ic" if online_ic else ":scalar_buffer" if scalar_buffer else ""
-    key = graph.struct_hash + suffix
+    key = graph.struct_hash + suffix + (":carry" if carry else "")
     if batch_maps:
         key += f":batch_maps:{batch_maps}"
     with _CACHE_LOCK:
         entry = _KERNEL_CACHE.get(key)
         if entry is None:
-            source = _generate_source(graph, online_ic=online_ic, scalar_buffer=scalar_buffer, batch_maps=batch_maps)
+            source = _generate_source(graph, online_ic=online_ic, scalar_buffer=scalar_buffer,
+                                      batch_maps=batch_maps, carry=carry)
             entry = CompiledKernel(_load_kernel(source, _kernel_name(graph, online_ic=online_ic,
                                                                    scalar_buffer=scalar_buffer,
                                                                    batch_maps=batch_maps)), source)

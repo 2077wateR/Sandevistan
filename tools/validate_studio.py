@@ -108,3 +108,4 @@ if __name__ == "__main__":
     args.output.write_text(json.dumps(result, allow_nan=False), encoding="utf-8")
     if args.compare:
         compare(json.loads(args.compare.read_bytes()), result)
+

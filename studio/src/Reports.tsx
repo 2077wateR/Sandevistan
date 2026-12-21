@@ -1,5 +1,4 @@
-import { strategyName, datasetName, nodeName } from './display.ts'
-import { serviceText } from './serviceText.ts'
+import { strategyName, datasetName } from './display.ts'
 import { tr, locale } from './i18n.ts'
 import {
   Table,
@@ -13,7 +12,7 @@ import {
 import { Checkbox } from './prism/shared/arc/free/checkbox/checkbox'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from './prism/shared/arc/free/tabs/tabs'
 import { Input } from './prism/shared/dashboardcn/primitives/input'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -25,14 +24,16 @@ import {
   ScanSearch,
   Table2,
   X,
-  Check,
   ChartNoAxesColumn,
 } from 'lucide-react'
 import {
+  portfolioLabel,
+  signalGrid,
+  reportFields,
+  reportLabel,
   type Row,
-  type Run,
-  type TransferStats,
-  cardName,
+  type Brief,
+  type RunView as Run,
   type Field,
   type Metric,
   type Tab,
@@ -52,10 +53,26 @@ import {
 } from './model.ts'
 import { Empty, IconButton, Pages, SelectField, Modal } from './ui.tsx'
 import { Sparkline } from './Chart.tsx'
+import { Trades } from './Trades.tsx'
 import { Sensitivity } from './Sensitivity.tsx'
 import { PeriodResults } from './PeriodResults.tsx'
 import { TableScroll } from './TableScroll.tsx'
+import { preview, useStreamQuery } from './useStream.ts'
 
+function riskFreeText(rate: NonNullable<Run['riskFree']>) {
+  if ('reason' in rate) {
+    if (rate.reason === 'market') return tr('年化无风险利率 0% · 无对应计价市场')
+    const name = rate.curveName ?? tr(rate.currency === 'CNY' ? '中债国债' : '美国国债')
+    return rate.curveName || rate.currency
+      ? tr('年化无风险利率 0% · {0}未覆盖此时段', name)
+      : tr('年化无风险利率 0% · 国债曲线未覆盖此时段')
+  }
+  const name = 'curveName' in rate ? rate.curveName : tr(rate.currency === 'CNY' ? '中债国债' : '美国国债')
+  const value = pct(rate.annualRate, false, 4)
+  return rate.tenor
+    ? tr('年化无风险利率 {0} · {1} {2} · {3}', value, name, rate.tenor, rate.date)
+    : tr('年化无风险利率 {0} · {1} · {2}', value, name, rate.date)
+}
 const main: Field[] = ['total', 'annual_return', 'sharpe', 'max_drawdown', 'win_rate', 'ic_mean', 'icir']
 const factor: Field[] = [
   'ic_mean',
@@ -83,39 +100,11 @@ const pinned: Field[] = [
 ]
 const size = 10
 
-function byteSize(bytes: number) {
-  if (bytes < 1000) return bytes + ' B'
-  if (bytes < 1e6) return (bytes / 1000).toFixed(2) + ' KB'
-  if (bytes < 1e9) return (bytes / 1e6).toFixed(2) + ' MB'
-  return (bytes / 1e9).toFixed(2) + ' GB'
-}
-
-function TransferSummary({ stats }: { stats: TransferStats }) {
-  const saved = stats.panelBytes + stats.kernelBytes - stats.panelUploaded - stats.kernelUploaded
-  return (
-    <div className="gpu-traffic">
-      <span>{tr('上传 {0} · 下载 {1}', byteSize(stats.sent), byteSize(stats.received))}</span>
-      {stats.cacheEnabled ? (
-        <>
-          <span>
-            {tr('缓存命中 {0} 次 · 增量 {1} 次 · 少传 {2}', stats.hits, stats.patches, byteSize(saved))}
-          </span>
-          <span>
-            {tr('行情与因子 {0} · 内核 {1}', byteSize(stats.panelUploaded), byteSize(stats.kernelUploaded))}
-          </span>
-          {stats.unsaved > 0 && <span>{tr('{0} 个数据块未能写入缓存', stats.unsaved)}</span>}
-        </>
-      ) : stats.cacheRequested ? (
-        <span>{tr('远端缓存不可用，已直接传输')}</span>
-      ) : null}
-    </div>
-  )
-}
-
 function Daily({ run, row }: { run: Run; row: Row }) {
   const [reverse, setReverse] = useState(true)
   const [page, setPage] = useState(0)
   const { curves: c } = row
+  const { benchmark } = run
   const indices = run.dates.map((_, i) => i)
   if (reverse) indices.reverse()
   return (
@@ -139,13 +128,12 @@ function Daily({ run, row }: { run: Run; row: Row }) {
               </TableHead>
               {[
                 tr('累计收益'),
-                tr('等权基准'),
+                ...(benchmark ? [tr('等权基准')] : []),
                 tr('当日收益'),
-                tr('基准当日'),
+                ...(benchmark ? [tr('基准当日')] : []),
                 tr('策略回撤'),
                 tr('双边换手'),
-                'IC',
-                'Rank IC',
+                ...(run.config.mode === 'signals' ? [] : ['IC', 'Rank IC']),
               ].map((title) => (
                 <TableHead scope="col" key={title}>
                   {title}
@@ -158,13 +146,17 @@ function Daily({ run, row }: { run: Run; row: Row }) {
               <TableRow key={i}>
                 <TableHead scope="row">{run.dates[i]}</TableHead>
                 <TableCell className={tone(c.gain[i])}>{pct(c.gain[i], true)}</TableCell>
-                <TableCell>{pct(run.benchmark.gain[i], true)}</TableCell>
+                {benchmark && <TableCell>{pct(benchmark.gain[i], true)}</TableCell>}
                 <TableCell className={tone(c.daily[i])}>{pct(c.daily[i], true)}</TableCell>
-                <TableCell>{pct(run.benchmark.daily[i], true)}</TableCell>
+                {benchmark && <TableCell>{pct(benchmark.daily[i], true)}</TableCell>}
                 <TableCell className={tone(c.draw[i])}>{pct(c.draw[i])}</TableCell>
                 <TableCell>{pct(c.turnover[i])}</TableCell>
-                <TableCell>{num(c.ic[i], 4)}</TableCell>
-                <TableCell>{num(c.rankIc[i], 4)}</TableCell>
+                {run.config.mode !== 'signals' && (
+                  <>
+                    <TableCell>{num(c.ic[i], 4)}</TableCell>
+                    <TableCell>{num(c.rankIc[i], 4)}</TableCell>
+                  </>
+                )}
               </TableRow>
             ))}
           </TableBody>
@@ -243,7 +235,8 @@ type GridSort = { field: string; direction: 'ascending' | 'descending' }
 
 function GridTable({
   run,
-  row,
+  rangeIndex,
+  rowId,
   select,
   isIC,
   filter,
@@ -251,37 +244,41 @@ function GridTable({
   onApply,
 }: {
   run: Run
-  row: Row
+  rangeIndex: number
+  rowId: number
   select: (id: number) => void
   isIC: boolean
   filter: { profit: boolean; ic: boolean; sharpe: string }
   reset: () => void
-  onApply: (row: Row) => void
+  onApply: (row: Brief) => void
 }) {
   const sortActions = {
     default: { Icon: ArrowUpDown, next: 'ascending', description: tr('升序排列') },
     ascending: { Icon: ArrowUp, next: 'descending', description: tr('降序排列') },
     descending: { Icon: ArrowDown, next: null, description: tr('恢复默认排序') },
   } as const
-  const cols = isIC ? factor : main
+  const signals = run.config.mode === 'signals'
+  const cols = signals ? signalGrid : isIC ? factor : main
+  const first = signals ? signalGrid : pinned
   const defaultField = isIC ? 'ic_mean' : 'sharpe'
   const [sort, setSort] = useState<GridSort | null>(null)
   const order: GridSort = sort ?? {
     field: defaultField,
     direction: 'descending',
   }
-  const [detail, setDetail] = useState<Row | null>(null)
+  const [detail, setDetail] = useState<Brief | null>(null)
   const [current, setPage] = useState(0)
+  useEffect(() => setPage(0), [filter, rangeIndex])
   const axes = run.config.axes
-  const read = (r: Row, key: string): Metric =>
+  const read = (r: Brief, key: string): Metric =>
     key === 'id' ? r.id : key.startsWith('p:') ? r.params[key.slice(2)] : r.metrics[key as Field]
-  const rows = run.rows.filter(
+  const local = run.rows.filter(
     (r) =>
       (!filter.profit || (r.metrics.total ?? 0) > 0) &&
       (!filter.ic || (r.metrics.ic_mean ?? 0) > 0) &&
       (!filter.sharpe || (r.metrics.sharpe ?? -Infinity) >= Number(filter.sharpe)),
   )
-  rows.sort((a, b) => {
+  local.sort((a, b) => {
     const l = read(a, order.field),
       r = read(b, order.field)
     if (l === r) return a.id - b.id
@@ -289,7 +286,24 @@ function GridTable({
     if (r == null) return -1
     return (l - r) * (order.direction === 'descending' ? -1 : 1)
   })
-  const page = Math.min(current, Math.max(0, Math.ceil(rows.length / size) - 1))
+  const { data, error, retry } = useStreamQuery<{ rows: Brief[]; count: number; offset: number }>(
+    'runs/page',
+    run.paged
+      ? {
+          id: run.id,
+          window: rangeIndex,
+          offset: current * size,
+          limit: size,
+          ...order,
+          ...filter,
+          sharpe: filter.sharpe ? Number(filter.sharpe) : null,
+        }
+      : null,
+    run.counts?.[rangeIndex],
+  )
+  const count = run.paged ? (data?.count ?? 0) : local.length
+  const page = data ? data.offset / size : Math.min(current, Math.max(0, Math.ceil(count / size) - 1))
+  const rows = run.paged ? (data?.rows ?? []) : local.slice(page * size, page * size + size)
   const header = (field: string, title: string) => {
     const direction = sort?.field === field ? sort.direction : undefined
     const { Icon, next, description } = sortActions[direction ?? 'default']
@@ -309,7 +323,7 @@ function GridTable({
       </TableHead>
     )
   }
-  const value = (r: Row, key: Field) => (
+  const value = (r: Brief, key: Field) => (
     <td key={key} className={colorOf(key, r.metrics[key])}>
       {metric(key, r.metrics[key])}
     </td>
@@ -343,10 +357,10 @@ function GridTable({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rows.slice(page * size, page * size + size).map((r) => (
+            {rows.map((r) => (
               <TableRow
                 key={r.id}
-                data-selected={r.id === row.id}
+                data-selected={r.id === rowId}
                 onClick={() => select(r.id)}
                 className="selectable"
               >
@@ -355,7 +369,7 @@ function GridTable({
                     type="button"
                     className="choose"
                     aria-label={tr('查看组合 {0}', idLabel(r.id))}
-                    aria-pressed={r.id === row.id}
+                    aria-pressed={r.id === rowId}
                     onClick={(e) => {
                       e.stopPropagation()
                       select(r.id)
@@ -371,7 +385,7 @@ function GridTable({
                 {cols.map((key) => value(r, key))}
                 {!isIC && (
                   <TableCell>
-                    <Sparkline values={r.curves.gain} />
+                    <Sparkline values={preview(r)} />
                   </TableCell>
                 )}
                 <TableCell>
@@ -391,14 +405,27 @@ function GridTable({
           </TableBody>
         </Table>
       </TableScroll>
-      {!rows.length ? (
+      {error ? (
+        <div className="warning" role="alert">
+          {error}
+          <button className="plain" onClick={retry}>
+            {tr('重试')}
+          </button>
+        </div>
+      ) : run.paged && !data ? (
+        <p role="status" className="table-note">
+          {tr('正在加载')}
+        </p>
+      ) : !rows.length && run.counts?.[rangeIndex] === 0 ? (
+        <Empty title={tr('此时段暂无已保存结果')} icon={ScanSearch} />
+      ) : !rows.length ? (
         <Empty title={tr('没有符合条件的组合')} icon={ScanSearch}>
           <button type="button" className="button" onClick={reset}>
             {tr('清空筛选')}
           </button>
         </Empty>
       ) : (
-        <Pages count={rows.length} index={page} size={size} change={setPage} />
+        <Pages count={count} index={page} size={size} change={setPage} />
       )}
       {detail && (
         <Modal
@@ -409,14 +436,12 @@ function GridTable({
           <div className="modal-body">
             <p className="param-summary">{paramsText(detail.params)}</p>
             <dl className="detail-grid">
-              {[...pinned, ...(Object.keys(metricLabels) as Field[]).filter((k) => !pinned.includes(k))].map(
-                (k) => (
-                  <div key={k}>
-                    <dt>{metricLabels[k]}</dt>
-                    <dd className={colorOf(k, detail.metrics[k])}>{metric(k, detail.metrics[k])}</dd>
-                  </div>
-                ),
-              )}
+              {[...first, ...reportFields(run.config.mode).filter((k) => !first.includes(k))].map((k) => (
+                <div key={k}>
+                  <dt>{reportLabel(k, run.config.mode)}</dt>
+                  <dd className={colorOf(k, detail.metrics[k])}>{metric(k, detail.metrics[k])}</dd>
+                </div>
+              ))}
             </dl>
             <p className="subtle">
               {tr(
@@ -428,13 +453,15 @@ function GridTable({
               )}
             </p>
             <p className="subtle">
-              {run.config.mode === 'long_short' ? tr('五分组多空') : 'Top ' + run.config.topK}{' '}
-              {tr(
-                '· 每 {0} 日调仓 · 单边 {1} bp · 滞后 {2} 日',
-                run.config.rebalance,
-                run.config.feeBps,
-                run.config.lag,
-              )}
+              {portfolioLabel(run.config)}{' '}
+              {signals
+                ? tr('每日检查 · 单边 {0} bp · 滞后 {1} 日', run.config.feeBps, run.config.lag)
+                : tr(
+                    '· 每 {0} 日调仓 · 单边 {1} bp · 滞后 {2} 日',
+                    run.config.rebalance,
+                    run.config.feeBps,
+                    run.config.lag,
+                  )}
             </p>
           </div>
           <div className="actions">
@@ -470,6 +497,7 @@ export function Reports({
   report,
   rangeIndex,
   changeRange,
+  rowId,
   row,
   select,
   tab,
@@ -479,29 +507,37 @@ export function Reports({
   report: Run | null
   rangeIndex: number
   changeRange: (index: number) => void
+  rowId: number
   row: Row | undefined
   select: (id: number) => void
   tab: Tab
   setTab: (tab: Tab) => void
-  onApply: (row: Row) => void
+  onApply: (row: Brief) => void
 }) {
   const [show, setShow] = useState(false)
   const run = report && periodView(report, rangeIndex)
+  const signals = run?.config.mode === 'signals'
   const [filter, setFilter] = useState(clean)
   const filters = Number(filter.ic) + Number(filter.profit) + Number(!!filter.sharpe)
   const canFilter = tab === 'grid' || tab === 'ic'
+  const partial = run?.stream && run.state !== 'done'
   return (
     <Tabs asChild value={tab} onValueChange={(value) => setTab(value as Tab)}>
-      <section className="panel reports">
+      <div>
         <div className="reports-bar">
           <div className="arc-ui studio-control report-tabs">
             <TabsList className="tabs" aria-label={tr('回测报表')}>
               <TabsTrigger value="grid">
-                {tr('网格结果')} <span className="count">{run?.rows.length ?? 0}</span>
+                {tr('网格结果')}{' '}
+                <span className="count">{run?.counts?.[rangeIndex] ?? run?.rows.length ?? 0}</span>
               </TabsTrigger>
               {!!report?.extraResults?.length && <TabsTrigger value="ranges">{tr('时段对比')}</TabsTrigger>}
               <TabsTrigger value="heat">{tr('参数热图')}</TabsTrigger>
-              <TabsTrigger value="ic">{tr('因子分析')}</TabsTrigger>
+              {signals ? (
+                <TabsTrigger value="trades">{tr('成交明细')}</TabsTrigger>
+              ) : (
+                <TabsTrigger value="ic">{tr('因子分析')}</TabsTrigger>
+              )}
               <TabsTrigger value="months">{tr('月度收益')}</TabsTrigger>
               <TabsTrigger value="days">{tr('逐日明细')}</TabsTrigger>
             </TabsList>
@@ -523,14 +559,22 @@ export function Reports({
               ) : tab !== 'ranges' ? (
                 <span className="subtle">{tr('组合 #{0}', idLabel(row.id))}</span>
               ) : null}
-              <button
-                className="button compact"
-                type="button"
-                onClick={() => exportCsv(report, row, tab, rangeIndex)}
-              >
-                <Download size={15} />
-                {tr('导出 CSV')}
-              </button>
+              {tab !== 'trades' && (
+                <button
+                  className="button compact"
+                  type="button"
+                  disabled={partial && tab !== 'days' && tab !== 'months'}
+                  title={
+                    partial && tab !== 'days' && tab !== 'months'
+                      ? tr('请在回测完成后导出全量网格')
+                      : undefined
+                  }
+                  onClick={() => exportCsv(report, row, tab, rangeIndex)}
+                >
+                  <Download size={15} />
+                  {tr('导出 CSV')}
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -549,6 +593,7 @@ export function Reports({
             <span className="subtle">{tr('导出当前时段 · 全部时段请在「时段对比」中导出')}</span>
           </div>
         ) : null}
+        {run?.riskFree && <p className="subtle report-risk-free">{riskFreeText(run.riskFree)}</p>}
         {run && row && show && canFilter && (
           <div className="filters">
             <div className="arc-ui studio-control report-checks">
@@ -557,11 +602,13 @@ export function Reports({
                 checked={filter.profit}
                 onCheckedChange={(checked) => setFilter({ ...filter, profit: checked === true })}
               />
-              <Checkbox
-                label={tr('仅正 IC')}
-                checked={filter.ic}
-                onCheckedChange={(checked) => setFilter({ ...filter, ic: checked === true })}
-              />
+              {!signals && (
+                <Checkbox
+                  label={tr('仅正 IC')}
+                  checked={filter.ic}
+                  onCheckedChange={(checked) => setFilter({ ...filter, ic: checked === true })}
+                />
+              )}
             </div>
             <label>
               {tr('最低夏普')}{' '}
@@ -580,33 +627,46 @@ export function Reports({
           </div>
         )}
         <TabsContent forceMount value={tab} className="report-body">
-          {report && run && row ? (
-            tab === 'ranges' ? (
-              <PeriodResults
-                report={report}
-                row={row}
-                index={rangeIndex}
-                change={changeRange}
-                select={select}
-              />
+          {run && canFilter ? (
+            <GridTable
+              key={tab}
+              rowId={rowId}
+              run={run}
+              rangeIndex={rangeIndex}
+              isIC={tab === 'ic'}
+              select={select}
+              filter={filter}
+              reset={() => setFilter(clean)}
+              onApply={onApply}
+            />
+          ) : report && tab === 'ranges' ? (
+            <PeriodResults
+              report={report}
+              rowId={rowId}
+              index={rangeIndex}
+              change={changeRange}
+              select={select}
+            />
+          ) : report && run && row ? (
+            tab === 'trades' ? (
+              partial ? (
+                <p className="table-note" role="status">
+                  {tr('回测完成后可查看成交明细。')}
+                </p>
+              ) : row.id === rowId ? (
+                <Trades key={rangeIndex + '-' + row.id} run={run} row={row} rangeIndex={rangeIndex} />
+              ) : (
+                <p className="table-note" role="status">
+                  {tr('正在加载')}
+                </p>
+              )
             ) : tab === 'months' ? (
               <Monthly row={row} />
             ) : tab === 'days' ? (
               <Daily key={rangeIndex + '-' + row.id} row={row} run={run} />
             ) : tab === 'heat' ? (
-              <Sensitivity run={run} row={row} select={select} />
-            ) : (
-              <GridTable
-                key={tab}
-                row={row}
-                run={run}
-                isIC={tab === 'ic'}
-                select={select}
-                filter={filter}
-                reset={() => setFilter(clean)}
-                onApply={onApply}
-              />
-            )
+              <Sensitivity run={run} row={row} select={select} rangeIndex={rangeIndex} />
+            ) : null
           ) : (
             <Empty
               title={tr('暂无报告')}
@@ -615,46 +675,7 @@ export function Reports({
             />
           )}
         </TabsContent>
-        {run && (
-          <div className="report-source">
-            <Check size={13} />{' '}
-            {tr(
-              '{0} · {1} 个标的 · {2} 至 {3} ·',
-              datasetName(run.source),
-              run.source.count.toLocaleString(locale),
-              run.baseDate,
-              run.dates.at(-1),
-            )}{' '}
-            {nodeName(run.node)} · {serviceText(run.device)}
-          </div>
-        )}
-        {run?.scheduling && (
-          <div className="gpu-routing" role="status">
-            {tr(
-              run.scheduling.dispatch === 'guided'
-                ? '动态分配 · {0} · 使用 {1}/{2} 张'
-                : '智能调度 · {0} · 使用 {1}/{2} 张',
-              serviceText(run.scheduling.reason),
-              run.scheduling.used,
-              run.scheduling.selected,
-            )}
-          </div>
-        )}
-        {run?.transfer && !run.devices && <TransferSummary stats={run.transfer} />}
-        {run?.devices && (
-          <ul className="gpu-results" aria-label={tr('本次回测显卡分工')}>
-            {run.devices.map((d, i) => (
-              <li key={i}>
-                <span>
-                  {d.node || tr('本机')} · GPU {d.ordinal} · {cardName(d.device)}
-                </span>
-                <b>{tr('{0} 次 · {1} s', d.total, d.seconds.toFixed(2))}</b>
-                {d.transfer && <TransferSummary stats={d.transfer} />}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      </div>
     </Tabs>
   )
 }

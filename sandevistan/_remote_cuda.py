@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import platform
 import re
@@ -79,7 +80,7 @@ def _worker_image(system="linux") -> bytes:
         try:
             subprocess.run([
                 "cc", "-std=c11", "-O2", "-Wall", "-Wextra", f"-I{include}",
-                str(source), "-Wl,-l:libcuda.so.1", "-ldl",
+                str(source), "-Wl,-l:libcuda.so.1", "-ldl", "-pthread",
                 "-o", str(image),
             ], check=True, capture_output=True, text=True)
         except (OSError, subprocess.CalledProcessError) as exc:
@@ -129,8 +130,44 @@ class Buffer:
     offset: int = 0
 
 
-class _Channel:
+def _read_frame(buffer, shape):
+    size = math.prod(shape) * buffer.dtype.itemsize
+    if not 0 < size <= buffer.size:
+        raise ValueError("Invalid worker download size")
+    return _FRAME.pack(ord("R"), buffer.id, size)
+
+
+class _Commands:
+    """Identical wire encoding for immediate calls and queued native batches."""
+
+    cache = None
+
+    def upload(self, buffer, array):
+        array = np.ascontiguousarray(array, dtype=buffer.dtype)
+        if not 0 < array.nbytes <= buffer.size:
+            raise ValueError("Invalid worker upload size")
+        self._write(_FRAME.pack(ord("W"), buffer.id, array.nbytes))
+        self._write(array)
+
+    def clear(self, buffer):
+        self._write(_FRAME.pack(ord("Z"), buffer.id, 0))
+
+    def launch(self, kernel, grid, args):
+        if self.cache:
+            self.cache.flush()
+        frame = bytearray(_FRAME.pack(ord("K"), kernel, len(args)))
+        frame.extend(struct.pack("<III", *grid))
+        for arg in args:
+            if isinstance(arg, Buffer):
+                frame.extend(struct.pack("<QQ", 1 + arg.offset, arg.id))
+            else:
+                frame.extend(struct.pack("<QQ", 0, arg))
+        self._write(frame)
+
+
+class _Channel(_Commands):
     def __init__(self, process, target, image, pipes=None, *, cached=False):
+        self._process = process
         self._pipes = pipes
         self._input = process.stdout.fileno()
         self._output = process.stdin.fileno()
@@ -139,6 +176,7 @@ class _Channel:
         self._target = target
         self._cache_requested = target.cache
         self.cache = None
+        self.daily = None
         self._plain_panel = self._plain_kernel = 0
         self._plain_seconds = 0.
         self.connect_seconds = 0.
@@ -159,7 +197,10 @@ class _Channel:
         self._write(struct.pack("<I", target.device))
         header = _HELLO.unpack(self._read(_HELLO.size))
         magic, self.sm, self.driver, ordinal, self.sms, self.free, self.total, name = header
-        if magic != b"SDVCUDA1" or ordinal != target.device or not 0 < self.free <= self.total:
+        self.supports_pipeline = magic == b"SDVCUDA3"
+        self.supports_bulk = magic == b"SDVCUDA2" or self.supports_pipeline
+        self.packet_sequence = 0
+        if (magic != b"SDVCUDA1" and not self.supports_bulk) or ordinal != target.device or not 0 < self.free <= self.total:
             raise RuntimeError("Invalid CUDA worker handshake")
         self.name = name.split(b"\0", 1)[0].decode("utf-8", "replace")
         if self.sm < 75 or self.sm >= 200:
@@ -196,14 +237,33 @@ class _Channel:
     def _write(self, data):
         self._transfer(data, write=True)
 
+    def abort(self):
+        """Unblock an outstanding reply when its owning job fails."""
+        if self._process.poll() is None:
+            self._process.kill()
+
+    def pipeline_stats(self):
+        if not self.packet_sequence:
+            return {}
+        # Called once after all outstanding replies have been consumed.
+        self._write(_FRAME.pack(ord("T"), 0, 0))
+        keys = ("asyncPackets", "prefetchHits", "asyncBatches", "gpuQueuedAhead",
+                "syncFallbackBatches", "inlinePackets")
+        return dict(zip(keys, struct.unpack("<6Q", self._read(48)), strict=True))
+
     def _read(self, length):
         data = bytearray(length)
         self._transfer(data, write=False)
         return data
 
     def device_uuid(self):
+        # This mandatory, fixed-size exchange runs on an idle channel at
+        # connection/reuse. It also gives Studio a round trip without a ping.
+        started = perf_counter()
         self._write(_FRAME.pack(ord("U"), 0, 0))
-        return str(UUID(bytes=bytes(self._read(16))))
+        identity = self._read(16)
+        self.round_trip_seconds = perf_counter() - started
+        return str(UUID(bytes=bytes(identity)))
 
     def _start_cache(self):
         # Lazy negotiation lets Studio confirm the hardware UUID before any
@@ -226,6 +286,8 @@ class _Channel:
             "syncSeconds": self._plain_seconds, "uploadSeconds": self._plain_seconds,
             "hits": 0, "patches": 0, "misses": 0, "unsaved": 0, "lookupSeconds": 0., "manifests": 0,
         }
+        if self.daily is not None:
+            stats.update(self.daily.stats)
         return dict(stats, cacheRequested=self._target.cache, cacheEnabled=self.cache is not None,
                     sent=self.sent, received=self.received, connectSeconds=self.connect_seconds)
 
@@ -249,14 +311,23 @@ class _Channel:
         self.allocated += buffer.size
         return buffer
 
-    def upload(self, buffer, array):
-        array = np.ascontiguousarray(array, dtype=buffer.dtype)
-        if not 0 < array.nbytes <= buffer.size:
-            raise ValueError("Invalid worker upload size")
-        self._write(_FRAME.pack(ord("W"), buffer.id, array.nbytes))
-        self._write(array)
+    def upload_tile(self, buffer, tensor):
+        """Send a temporary score block without persisting it in the panel cache."""
+        started = perf_counter()
+        self.upload(buffer, tensor.detach().cpu().numpy())
+        elapsed = perf_counter() - started
+        if self.cache:
+            for name in ("panelBytes", "panelUploaded"):
+                self.cache.stats[name] += tensor.nbytes
+            for name in ("syncSeconds", "uploadSeconds"):
+                self.cache.stats[name] += elapsed
+        else:
+            self._plain_panel += tensor.nbytes
+            self._plain_seconds += elapsed
 
     def upload_panel(self, buffer, tensor):
+        if self.daily is not None and self.daily.load(buffer, tensor):
+            return
         if cache := self._start_cache():
             cache.panel(buffer, tensor)
             return
@@ -271,9 +342,6 @@ class _Channel:
         self._plain_panel += buffer.size
         self._plain_seconds += perf_counter() - started
 
-    def clear(self, buffer):
-        self._write(_FRAME.pack(ord("Z"), buffer.id, 0))
-
     def download(self, buffer, shape):
         return self.download_many([(buffer, shape)])[0]
 
@@ -285,18 +353,18 @@ class _Channel:
         # writes each result before consuming the next frame.
         if not 1 <= len(requests) <= 32:
             raise ValueError("Invalid number of worker downloads")
-        frames, results = [], []
-        for buffer, shape in requests:
-            result = np.empty(shape, dtype=buffer.dtype)
-            if not 0 < result.nbytes <= buffer.size:
-                raise ValueError("Invalid worker download size")
-            frames.append(_FRAME.pack(ord("R"), buffer.id, result.nbytes))
-            results.append(result)
+        frames = [_read_frame(*request) for request in requests]
         self._write(b"".join(frames))
-        for frame, result in zip(frames, results, strict=True):
+        return self.read_results(requests, frames)
+
+    def read_results(self, requests, frames):
+        results = []
+        for (buffer, shape), frame in zip(requests, frames, strict=True):
             if self._read(len(frame)) != frame:
                 raise RuntimeError("Invalid CUDA worker response")
+            result = np.empty(shape, dtype=buffer.dtype)
             self._transfer(result, write=False)
+            results.append(result)
         return results
 
     def module(self, cubin, name, warps, shared):
@@ -315,18 +383,6 @@ class _Channel:
             self._plain_kernel += len(cubin)
             self._plain_seconds += perf_counter() - started
         return index
-
-    def launch(self, kernel, grid, args):
-        if self.cache:
-            self.cache.flush()
-        frame = bytearray(_FRAME.pack(ord("K"), kernel, len(args)))
-        frame.extend(struct.pack("<III", *grid))
-        for arg in args:
-            if isinstance(arg, Buffer):
-                frame.extend(struct.pack("<QQ", 1 + arg.offset, arg.id))
-            else:
-                frame.extend(struct.pack("<QQ", 0, arg))
-        self._write(frame)
 
     def finish(self):
         self._write(_FRAME.pack(ord("Q"), 0, 0))

@@ -1,9 +1,58 @@
+import { signalMessages } from './signalMessages.ts'
+import { databaseMessages } from './databaseMessages.ts'
+import { streamMessages } from './streamMessages.ts'
 import { assistantMessages } from './assistantMessages.ts'
 import { miningMessages } from './miningMessages.ts'
 // Simplified Chinese source text → [English, Korean, Japanese]. Keep placeholders in every translation.
 export const messages = {
+  ...signalMessages,
+  ...databaseMessages,
+  ...streamMessages,
   ...assistantMessages,
   ...miningMessages,
+  中债国债: ['ChinaBond government bonds', '중국 국채', '中国国債'],
+  美国国债: ['U.S. Treasury', '미국 국채', '米国債'],
+  年化无风险利率: ['Annual risk-free rate', '연간 무위험 수익률', '年率無リスク金利'],
+  按市场自动匹配: ['Automatic by market', '시장별 자동 선택', '市場に応じて自動選択'],
+  本机缺少所选曲线: [
+    'Selected curve missing locally',
+    '선택한 곡선이 로컬에 없음',
+    '選択したカーブがこの端末にありません',
+  ],
+  '导入曲线 CSV': ['Import curve CSV', '곡선 CSV 가져오기', 'カーブ CSV をインポート'],
+  正在导入曲线: ['Importing curve', '곡선 가져오는 중', 'カーブをインポート中'],
+  '{0} · {1} 至 {2}': ['{0} · {1} to {2}', '{0} · {1} ~ {2}', '{0} · {1}～{2}'],
+  '用于计算夏普比率。自定义 CSV 按日期升序，使用 date 和 annual_rate 列，或以 1M、1Y 等期限命名。0.02 表示 2%。':
+    [
+      'Used for Sharpe. Sort your CSV by date and supply annual_rate or tenor columns like 1M and 1Y. Enter 0.02 for 2%.',
+      '샤프 비율에 사용합니다. CSV를 날짜 오름차순으로 정렬하고 date와 annual_rate 또는 1M, 1Y 등의 만기 열을 사용하세요. 0.02는 2%입니다.',
+      'シャープレシオに使用します。CSV を日付の昇順に並べ、date と annual_rate または 1M、1Y などの期間列を指定してください。0.02 は 2% です。',
+    ],
+  '年化无风险利率 {0} · {1} · {2}': [
+    'Annual risk-free rate {0} · {1} · {2}',
+    '연간 무위험 수익률 {0} · {1} · {2}',
+    '年率無リスク金利 {0} · {1} · {2}',
+  ],
+  '年化无风险利率 0% · {0}未覆盖此时段': [
+    'Annual risk-free rate 0% · {0} has no coverage for this window',
+    '연간 무위험 수익률 0% · {0}에서 해당 기간을 지원하지 않음',
+    '年率無リスク金利 0% · {0} にこの期間のデータなし',
+  ],
+  '年化无风险利率 {0} · {1} {2} · {3}': [
+    'Annual risk-free rate {0} · {1} {2} · {3}',
+    '연간 무위험 수익률 {0} · {1} {2} · {3}',
+    '年率無リスク金利 {0} · {1} {2} · {3}',
+  ],
+  '年化无风险利率 0% · 无对应计价市场': [
+    'Annual risk-free rate 0% · Currency market unavailable',
+    '연간 무위험 수익률 0% · 해당 통화 시장 없음',
+    '年率無リスク金利 0% · 対応する通貨市場なし',
+  ],
+  '年化无风险利率 0% · 国债曲线未覆盖此时段': [
+    'Annual risk-free rate 0% · No yield curve coverage for this window',
+    '연간 무위험 수익률 0% · 해당 기간의 국채 수익률 곡선 없음',
+    '年率無リスク金利 0% · この期間の国債利回りデータなし',
+  ],
   // App
   策略工作台: ['Workbench', '전략 작업실', 'ワークスペース'],
   策略库: ['Strategies', '전략 보관함', '戦略一覧'],
@@ -28,7 +77,6 @@ export const messages = {
     'このテーマは現在のページにのみ適用されます。',
   ],
   本机: ['Local', '로컬', 'ローカル'],
-  '已选择 {0} · {1}': ['Selected {0} · {1}', '선택한 장치 {0} · {1}', '{0} · {1} を選択しました'],
   已移除回测记录: [
     'Backtest removed from history',
     '백테스트 기록을 삭제했습니다',
@@ -44,10 +92,10 @@ export const messages = {
     '로컬 시세 사본을 삭제했습니다',
     'ローカルの相場データを削除しました',
   ],
-  '自动准备需要本机 CUDA 显卡处理行情，请改用远端已有项目。': [
-    'Automatic setup needs a local CUDA GPU to process prices. Use an existing remote project.',
-    '자동 준비에는 시세 데이터를 처리할 로컬 CUDA GPU가 필요합니다. 원격 노드의 기존 프로젝트를 사용하세요.',
-    '自動セットアップには相場データを処理するローカルの CUDA GPU が必要です。リモートの既存プロジェクトを使用してください。',
+  '自动准备需要本机有可用的 CUDA 显卡来处理行情。': [
+    'Automatic setup requires a local CUDA GPU to process market data.',
+    '자동 준비에는 시세 데이터를 처리할 수 있는 로컬 CUDA GPU가 필요합니다.',
+    '自動セットアップには相場データを処理できるローカルの CUDA GPU が必要です。',
   ],
   正在校验策略: ['Checking strategy', '전략 확인 중', '戦略を確認中'],
   '需要可用的 CUDA 显卡': [
@@ -97,11 +145,6 @@ export const messages = {
   导航菜单: ['Navigation menu', '탐색 메뉴', 'ナビゲーションメニュー'],
   '下次回测 · ': ['Next run · ', '다음 백테스트 · ', '次回の実行 · '],
   单卡执行: ['Single GPU', '단일 GPU', '単一 GPU'],
-  '动态分配 · 已选 {0} 张': [
-    'Dynamic scheduling · {0} GPUs selected',
-    '동적 할당 · GPU {0}개 선택됨',
-    '動的割り当て · GPU {0} 基を選択中',
-  ],
   '仅 {0} 份任务，另有 {1} 张待命': [
     'Only {0} task{0:s}. {1} more GPU{1:s} on standby.',
     '작업이 {0}개뿐이라 GPU {1}개는 대기합니다.',
@@ -217,7 +260,7 @@ export const messages = {
   未保存: ['Unsaved', '미저장', '未保存'],
   已保存: ['Saved', '저장됨', '保存済み'],
   撤销修改: ['Undo changes', '변경 취소', '変更を元に戻す'],
-  选择行情: ['Choose data', '시세 선택', '相場データを選択'],
+  选择股票池: ['Select stock universe', '종목군 선택', '銘柄ユニバースを選択'],
   日线: ['Daily', '일봉', '日足'],
   至: ['to', '~', '〜'],
   '{0} 个回测时段': ['{0} backtest periods', '백테스트 기간 {0}개', 'バックテスト期間 {0} 件'],
@@ -261,10 +304,10 @@ export const messages = {
     '연간 252거래일을 기준으로 복리 환산한 연간 수익률입니다.',
     '年間 252 取引日として期間リターンを複利で年率換算します。',
   ],
-  '日均收益 ÷ 日收益标准差 × √252。无风险利率按 0 计算。': [
-    'Mean daily return ÷ daily standard deviation × √252, assuming a risk-free rate of zero.',
-    '일평균 수익률 ÷ 일별 수익률 표준편차 × √252. 무위험 수익률은 0으로 가정합니다.',
-    '日次リターンの平均 ÷ 日次リターンの標準偏差 × √252。無リスク金利は 0 とします。',
+  '日均超额收益 ÷ 日收益标准差 × √252。无风险利率从年化利率折算为日利率。': [
+    'Mean daily excess return ÷ daily return standard deviation × √252. The annual risk-free rate is converted to a daily rate.',
+    '일평균 초과 수익률 ÷ 일별 수익률 표준편차 × √252. 연간 무위험 수익률을 일일 수익률로 환산합니다.',
+    '日次超過リターンの平均 ÷ 日次リターンの標準偏差 × √252。無リスク金利は年率から日次に換算します。',
   ],
   '净值从历史高点到之后低点的最大跌幅，含初始净值 1。': [
     'Largest decline from a peak to a later low, including the initial portfolio value of 1.',
@@ -409,7 +452,12 @@ export const messages = {
     '{0} · {1} ~ {2} · 결제일 {3}일',
     '{0} · {1} 〜 {2} · 決済日数 {3} 日',
   ],
-  五分组多空: ['Long/short quintiles', '5분위 롱숏', '五分位ロング・ショート'],
+  按比例多空: ['Long/short by rank', '순위 비율 롱숏', '順位比率でロング・ショート'],
+  '做多前 {0}% · 做空后 {1}%': [
+    'Long top {0}% · Short bottom {1}%',
+    '상위 {0}% 매수 · 하위 {1}% 매도',
+    '上位 {0}% ロング · 下位 {1}% ショート',
+  ],
   '· 每 {0} 日调仓 · 单边 {1} bp · 滞后 {2} 日': [
     '· Rebalance every {0} day{0:s} · {1} bp per side · Lag {2} day{2:s}',
     '· {0}일마다 리밸런싱 · 편도 {1} bp · 시차 {2}일',
@@ -444,21 +492,6 @@ export const messages = {
     'Results for every parameter set will appear here after your first backtest.',
     '첫 백테스트를 완료하면 모든 파라미터 조합의 결과가 여기에 표시됩니다.',
     '最初のバックテストが完了すると、全組み合わせの結果がここに表示されます。',
-  ],
-  '{0} · {1} 个标的 · {2} 至 {3} ·': [
-    '{0} · {1} instrument{1:s} · {2} to {3} ·',
-    '{0} · {1}개 종목 · {2} ~ {3} ·',
-    '{0} · {1} 銘柄 · {2} 〜 {3} ·',
-  ],
-  '智能调度 · {0} · 使用 {1}/{2} 张': [
-    'Smart scheduling · {0} · {1}/{2} GPUs used',
-    '스마트 스케줄링 · {0} · GPU {1}/{2}개 사용',
-    '自動スケジューリング · {0} · GPU {1}/{2} 基を使用',
-  ],
-  '动态分配 · {0} · 使用 {1}/{2} 张': [
-    'Dynamic scheduling · {0} · {1}/{2} GPUs used',
-    '동적 할당 · {0} · GPU {1}/{2}개 사용',
-    '動的割り当て · {0} · GPU {1}/{2} 基を使用',
   ],
   '{0} 次 · {1} s': ['{0} run{0:s} · {1} s', '{0}회 · {1}초', '{0} 回 · {1} 秒'],
   本次回测显卡分工: [
@@ -646,10 +679,7 @@ export const messages = {
     'このブラウザー内の戦略の下書き {0} 件がこのデータを使用しています。再実行するには、もう一度読み込むか別のデータを選んでください。',
   ],
   个标的: ['instruments', '개 종목', '銘柄'],
-  本机行情: ['Local data', '로컬 시세', 'ローカル相場'],
-  历史版本: ['Previous versions', '이전 버전', '旧バージョン'],
   行情数据集: ['Market datasets', '시세 데이터 세트', '相場データセット'],
-  '{0}（历史版本）': ['{0} (previous version)', '{0} (이전 버전)', '{0}（旧バージョン）'],
   当前策略: ['Current strategy', '현재 전략', '現在の戦略'],
   用于回测: ['Use for backtest', '백테스트에 사용', 'テストに使用'],
   返回工作台: ['Back to workbench', '작업실로 돌아가기', 'ワークスペースに戻る'],
@@ -691,7 +721,6 @@ export const messages = {
   标的: ['Instrument', '종목', '銘柄'],
   市场: ['Market', '시장', '市場'],
   数据时间段: ['Data range', '데이터 기간', 'データ期間'],
-  '近 60 日走势': ['60-day trend', '최근 60일 추이', '直近 60 日の推移'],
   收盘价: ['Close', '종가', '終値'],
   日涨跌幅: ['Daily change', '일간 등락률', '前日比'],
   成交量: ['Volume', '거래량', '出来高'],
@@ -820,8 +849,13 @@ export const messages = {
     '{0} · {1} 〜 {2} · {3} 日',
   ],
   'Top K 多头': ['Long top K', '상위 K개 매수', '上位 K 銘柄ロング'],
-  持仓规则: ['Holding rule', '보유 규칙', '保有ルール'],
-  '最高 20% − 最低 20%': ['Top 20% − bottom 20%', '상위 20% − 하위 20%', '上位 20% − 下位 20%'],
+  '做多比例（%）': ['Long share (%)', '매수 비율(%)', 'ロング比率（%）'],
+  '做空比例（%）': ['Short share (%)', '매도 비율(%)', 'ショート比率（%）'],
+  '按因子排名做多前 {0}%、做空后 {1}%。两侧各自等权，选股比例之和不能超过 100%。': [
+    'Go long the top {0}% and short the bottom {1}% by score. Each side is equal-weighted. The two shares cannot exceed 100% in total.',
+    '팩터 점수 상위 {0}%를 매수하고 하위 {1}%를 매도합니다. 각 그룹은 동일가중이며 비율 합계는 100% 이하여야 합니다.',
+    '因子スコアの上位 {0}% をロング、下位 {1}% をショートします。各グループは等ウェイトで、選択比率の合計は 100% 以下です。',
+  ],
   持仓数量: ['Holdings', '보유 종목 수', '保有銘柄数'],
   '调仓周期（交易日）': [
     'Rebalance every (trading days)',
@@ -953,9 +987,25 @@ export const messages = {
   显存使用比例: ['VRAM usage', 'VRAM 사용률', 'VRAM 使用率'],
   负载: ['Load', '부하', '負荷'],
   温度: ['Temperature', '온도', '温度'],
+  实时: ['Live', '실시간', 'ライブ'],
+  正在采样: ['Sampling', '측정 중', '測定中'],
+  监控重试中: ['Reconnecting', '다시 연결 중', '再接続中'],
+  监控不可用: ['No readings', '측정값 없음', '測定値なし'],
+  '回测 GPU 监控': ['Backtest GPU monitoring', '백테스트 GPU 모니터링', 'バックテスト GPU モニタリング'],
+  采样时刻: ['Sample time', '측정 시각', '測定時刻'],
+  '{0} · 按时间查看采样': [
+    '{0} · Explore samples by time',
+    '{0} · 시간별 측정값 탐색',
+    '{0} · 時刻別に測定値を確認',
+  ],
+  请重新检测: ['Detect again', '다시 감지하세요', '再検出してください'],
+  '检测成功后，计算资源页可见时会通过 SSH 每秒读取一次显存、负载和温度。': [
+    'After detection, Studio reads VRAM usage, load and temperature over SSH every second while the Compute page is visible.',
+    '감지 후 컴퓨팅 자원 페이지가 표시되는 동안 SSH를 통해 매초 VRAM 사용량, 부하 및 온도를 읽습니다.',
+    '検出後、計算リソースページの表示中は SSH 経由で VRAM 使用量、負荷、温度を毎秒取得します。',
+  ],
   'CUDA 已识别': ['CUDA detected', 'CUDA 인식됨', 'CUDA 検出済み'],
   选择显卡: ['Select GPU', 'GPU 선택', 'GPU を選択'],
-  已选用: ['Selected', '선택됨', '選択中'],
   刷新本机: ['Refresh local', '로컬 새로고침', 'ローカルを更新'],
   '添加远程 GPU': ['Add remote GPU', '원격 GPU 추가', 'リモート GPU を追加'],
   本机显卡: ['Local GPUs', '로컬 GPU', 'ローカル GPU'],
@@ -965,6 +1015,7 @@ export const messages = {
   密码登录: ['Password', '비밀번호 로그인', 'パスワード'],
   密码已保存: ['Password saved', '비밀번호 저장됨', 'パスワード保存済み'],
   未验证: ['Unverified', '미확인', '未確認'],
+  '已检测到 {0} 张显卡': ['{0} GPU{0:s} detected', 'GPU {0}개 감지됨', 'GPU {0} 基を検出'],
   'SSH 已连接 · {0} 张显卡': [
     'SSH connected · {0} GPU{0:s}',
     'SSH 연결됨 · GPU {0}개',
@@ -1026,36 +1077,16 @@ export const messages = {
   确认检测远端显卡: ['Confirm remote GPU check', '원격 GPU 감지 확인', 'リモート GPU の検出を確認'],
 
   // GpuPicker
-  计算模式: ['Compute mode', '연산 모드', '計算モード'],
-  单卡: ['Single GPU', '단일 GPU', '単一 GPU'],
-  多卡并行: ['Multi-GPU', '다중 GPU 병렬', '複数 GPU 並列'],
-  '切换到多卡并行，可同时使用本机和远程显卡': [
-    'Use multi-GPU mode to combine local and remote GPUs.',
-    '다중 GPU 모드에서 로컬과 원격 GPU를 함께 사용할 수 있습니다.',
-    '複数 GPU モードではローカルとリモートの GPU を併用できます。',
-  ],
   '已选 {0} 张': ['{0} selected', '{0}개 선택됨', '{0} 基を選択中'],
-  '按显卡速度动态分配 {0} 份任务': [
-    'Dynamically assign {0} task{0:s} by GPU speed',
-    'GPU 속도에 따라 작업 {0}개를 동적으로 할당',
-    'GPU の速度に応じて {0} 件のタスクを動的に割り当て',
-  ],
-  '勾选本机或已检测的远程显卡，一起回测': [
-    'Select local or detected remote GPUs to run together',
-    '함께 실행할 로컬 GPU 또는 감지된 원격 GPU를 선택하세요',
-    '併用するローカル GPU または検出済みのリモート GPU を選択してください',
-  ],
   '本次只有 {0} 份任务，后选的 {1} 张待命': [
     'Only {0} task{0:s}. The last {1} selected GPU{1:s} will stay idle.',
     '작업이 {0}개뿐이라 나중에 선택한 GPU {1}개는 대기합니다.',
     'タスクは {0} 件のみのため、最後に選択した GPU {1} 基は待機します。',
   ],
   全选可用: ['Select all available', '사용 가능 전체 선택', '利用可能なすべてを選択'],
-  加入并行: ['Add GPU', '병렬 실행에 추가', '並列実行に追加'],
   待命: ['Standby', '대기', '待機'],
   已选: ['Selected', '선택됨', '選択中'],
   同一卡已选: ['Already selected', '이미 선택한 GPU', '選択済みの GPU'],
-  显存未知: ['Unknown VRAM', 'VRAM 정보 없음', 'VRAM 不明'],
   '暂无可用设备，请检测显卡。': [
     'No devices available. Check for GPUs.',
     '사용 가능한 장치가 없습니다. GPU를 감지하세요.',
@@ -1077,16 +1108,6 @@ export const messages = {
   动态分配: ['Dynamic', '동적 할당', '動的割り当て'],
   本次计算设备: ['Devices for this run', '이번 실행에 사용할 장치', '今回の計算デバイス'],
   本次运行选项: ['Run options', '실행 옵션', '実行オプション'],
-  '各卡完成一批后，按实际处理速度继续领取任务。': [
-    'As each GPU completes a batch, its speed determines how much work it gets next.',
-    '각 GPU가 배치를 완료하면 실제 처리 속도에 따라 다음 작업량이 결정됩니다.',
-    '各 GPU がバッチを完了するたびに、実際の処理速度に応じて次の作業量を決めます。',
-  ],
-  '预计本机更快时，跳过远端连接和上传。': [
-    'If local execution looks faster, Studio skips remote connections and uploads.',
-    '로컬 실행이 더 빠를 것으로 예상되면 원격 연결과 업로드를 건너뜁니다.',
-    'ローカルの方が速いと予測される場合は、リモート接続とアップロードを省略します。',
-  ],
   '在远端缓存行情和 CUDA 内核': [
     'Cache market data and CUDA kernels remotely',
     '시세 데이터와 CUDA 커널을 원격에 캐시',
@@ -1191,7 +1212,6 @@ export const messages = {
     '운영체제가 보호하며 Studio를 다시 시작해도 사용할 수 있습니다.',
     'OS によって保護され、Studio の再起動後も使用できます。',
   ],
-  回测环境: ['Backtest environment', '백테스트 환경', 'バックテスト環境'],
   远端项目目录: ['Remote project folder', '원격 프로젝트 폴더', 'リモートのプロジェクトフォルダー'],
   '例如 /home/user/Sandevistan 或 D:\\Sandevistan': [
     'e.g. /home/user/Sandevistan or D:\\Sandevistan',
@@ -1205,7 +1225,7 @@ export const messages = {
   ],
   远端系统: ['Remote OS', '원격 운영체제', 'リモート OS'],
   'Linux 节点无需预装项目。': [
-    'Linux nodes need no project preinstallation.',
+    'You don’t need to install Studio on the Linux host.',
     'Linux 노드에는 프로젝트를 미리 설치할 필요가 없습니다.',
     'Linux ノードにプロジェクトを事前インストールする必要はありません。',
   ],
@@ -1221,7 +1241,7 @@ export const messages = {
       'ネイティブ Windows x64 では OpenSSH を有効にし、既定のシェルを cmd.exe に設定し、PowerShell 5.1 を用意してください。WSL やリモートの Python は不要です。',
     ],
   '确认回测后，本机 GPU 准备行情，远端用户目录按需保存运行包。': [
-    'After you confirm the backtest, the local GPU prepares the data. The runtime is saved in the remote user folder as needed.',
+    'After you confirm the backtest, your local GPU prepares the data. Studio copies the runtime to the remote home directory as needed.',
     '백테스트를 확인하면 로컬 GPU가 시세를 준비하고 필요에 따라 원격 사용자 폴더에 실행 패키지를 저장합니다.',
     'バックテストの確認後にローカル GPU が相場データを準備し、必要に応じてリモートのユーザーフォルダーに実行パッケージを保存します。',
   ],
@@ -1240,20 +1260,10 @@ export const messages = {
   编辑远程节点: ['Edit remote node', '원격 노드 편집', 'リモートノードを編集'],
 
   // ProbeNotice
-  '检测未写入文件。确认回测后，工作台会在远端用户目录校验并按需创建运行包。': [
-    'Detection wrote no files. Once you confirm the backtest, Studio will verify the runtime in the remote user folder and create it if needed.',
-    '감지 중 파일을 쓰지 않았습니다. 백테스트를 확인하면 원격 사용자 폴더에서 실행 패키지를 검증하고 필요하면 생성합니다.',
-    '検出時にはファイルを書き込んでいません。バックテストの確認後にリモートのユーザーフォルダーで実行パッケージを確認し、必要に応じて作成します。',
-  ],
   实时监控暂不可用: [
     'Live monitoring unavailable',
     '실시간 모니터링 사용 불가',
     'リアルタイム監視は利用できません',
-  ],
-  回测时自动准备运行包: [
-    'Runtime will be prepared automatically',
-    '백테스트 시 실행 패키지 자동 준비',
-    '実行時にパッケージを自動準備',
   ],
   回测环境尚未就绪: [
     'Backtest environment not ready',
@@ -1548,10 +1558,10 @@ export const messages = {
     '현재 전략의 데이터 세트를 사용할 수 없습니다. 다시 가져오거나 다른 데이터를 선택하세요.',
     'この戦略のデータセットを利用できません。再度読み込むか、別のデータを選択してください。',
   ],
-  '轻量运行包最多支持 8192 个标的，请改用已有项目。': [
-    'The lightweight runtime supports up to 8,192 instruments. Use an existing project.',
-    '경량 실행 패키지는 최대 8,192개 종목을 지원합니다. 기존 프로젝트를 사용하세요.',
-    '軽量実行パッケージの上限は 8,192 銘柄です。既存プロジェクトを使用してください。',
+  '轻量运行包最多支持 8192 个标的，请缩小股票池。': [
+    'The lightweight runtime supports up to 8,192 instruments. Select a smaller universe.',
+    '경량 실행 패키지는 최대 8,192개 종목을 지원합니다. 종목 수를 줄이세요.',
+    '軽量実行パッケージの上限は 8,192 銘柄です。対象銘柄を減らしてください。',
   ],
   '持仓数量超出行情标的数量，请调低至 {0} 以内。': [
     'Holdings exceed the available instruments. Reduce the count to {0} or fewer.',

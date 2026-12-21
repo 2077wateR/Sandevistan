@@ -162,7 +162,9 @@ class _Parents:
 class TransferCache:
     def __init__(self, channel, target):
         self.channel = channel
-        self.parents = _Parents(target)
+        # Studio snapshots supply their own committed parent per field and
+        # block position. Keep those separate from the expiring tensor cache.
+        self.parents = _Parents(target) if target is not None else None
         self.pending = []
         self.size = 0
         self.stats = {
@@ -181,11 +183,13 @@ class TransferCache:
         }
 
     def close(self):
-        self.parents.close()
+        if self.parents is not None:
+            self.parents.close()
         self.pending.clear()
 
     def _queue(self, obj):
-        self.parents.find(obj)
+        if self.parents is not None:
+            self.parents.find(obj)
         if self.size + obj.footprint > _LIMIT or len(self.pending) >= 256:
             self.flush()
         self.size += obj.footprint
@@ -231,7 +235,7 @@ class TransferCache:
         start = perf_counter()
         channel = self.channel
         channel._write(
-            _FRAME.pack(ord("B"), len(self.pending), self.size)
+            _FRAME.pack(ord("B" if self.parents is not None else "Y"), len(self.pending), self.size)
             + b"".join(obj.header() for obj in self.pending)
         )
         status = channel._read(len(self.pending))
@@ -240,7 +244,7 @@ class TransferCache:
         stats["manifests"] += 1
         uploaded = 0
         for obj, flag in zip(self.pending, status, strict=True):
-            kind = "panel" if obj.op == ord("P") else "kernel"
+            kind = "kernel" if obj.op == ord("M") else "panel"
             stats[kind + "Bytes"] += len(obj.data)
             if flag == 0:
                 channel._write(obj.data)
@@ -266,7 +270,7 @@ class TransferCache:
         stats["syncSeconds"] += end - start
         if uploaded:
             stats["uploadSeconds"] += end - ready
-        if not unsaved:
+        if not unsaved and self.parents is not None:
             self.parents.remember(self.pending)
         self.pending.clear()
         self.size = 0

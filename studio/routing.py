@@ -108,7 +108,31 @@ def _assign(costs, windows, width):
             elapsed[i] + (startup if elapsed[i] == 0 else 0) + first[j] + increments[i]
             for i, (startup, first, _) in enumerate(costs)
         ]
-        for _ in range(width):
+        # For a large grid, find the common finish time in the arithmetic
+        # progressions of per-card completion times. Only the tied tail needs
+        # individual assignments. This estimate does not dispatch GPU work.
+        if len(costs) == 1:
+            counts[0] = width
+            elapsed[0] = finishes[0] + (width - 1) * increments[0]
+            continue
+        if width > 1024:
+            low = min(finishes)
+            high = min(t + (width - 1) * dt for t, dt in zip(finishes, increments))
+            for _ in range(56):
+                mid = (low + high) * .5
+                if mid == high or mid == low:
+                    break
+                before = [max(0, math.ceil((mid - t) / dt)) for t, dt in zip(finishes, increments)]
+                if sum(before) >= width:
+                    high = mid
+                else:
+                    low = mid
+                    counts[:] = before
+            for i, assigned in enumerate(counts):
+                if assigned:
+                    elapsed[i] = finishes[i] + (assigned - 1) * increments[i]
+                    finishes[i] += assigned * increments[i]
+        for _ in range(width - sum(counts)):
             rank = min(range(len(costs)), key=finishes.__getitem__)
             elapsed[rank] = finishes[rank]
             finishes[rank] += increments[rank]
@@ -119,15 +143,20 @@ def _assign(costs, windows, width):
 def schedule(directory, cfg, formula, targets, policy):
     """Only estimate remote admission when the controller has the data locally.
 
-    'manual' remains an explicit API compatibility mode. The Studio UI always
-    requests automatic scheduling. 'guided' forces the confirmed devices into
-    the live queue, including for small jobs and reproducible benchmarks.
+    Streaming jobs measure every confirmed device on real work. Only older
+    non-streaming clients use historical estimates to decide admission.
     """
     if policy == "manual":
         return targets, None
     if policy not in ("auto", "guided") or len(targets) < 2:
         raise ValueError("智能调度需要多张显卡和有效的调度方式")
     remote = sum(node is not None for node, _ in targets)
+    if formula.stream:
+        return targets, {
+            "mode": policy, "live": True, "dispatch": "guided",
+            "selected": len(targets), "used": len(targets), "remote": remote, "measured": 0,
+            "reason": "按实测速度分配，收尾时减少慢卡任务" if policy == "auto" else "全部显卡持续领取任务",
+        }
     if (
         policy == "auto" and 0 < remote < len(targets)
         and all(node is None or "package" in req for node, req in targets)
@@ -237,11 +266,15 @@ def observe(directory, targets, result):
     cfg = result["config"]
     if cfg["dataset"] not in ("daily", "demo") or any(n and "package" not in r for n, r in targets):
         return
-    records = _load(directory)
     lanes = result.get("devices", [result])
-    if len(lanes) != len(targets):
+    # The historical model estimates a cold launch. Live scheduling already
+    # measured this group, including hits, without extrapolating to other jobs.
+    if len(lanes) != len(targets) or any(lane.get("reuse", {}).get("workerReused") for lane in lanes):
         return
+    records = _load(directory)
     for lane, target in zip(lanes, targets):
+        if lane.get("reclaimed"):
+            continue
         node, _ = target
         duration = _value(lane, "workSeconds", None)
         cells = _value(lane, "workCells", None)

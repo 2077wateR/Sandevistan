@@ -121,6 +121,17 @@
 * {
   box-sizing: border-box;
 }
+/* Hide native scrollbars without changing overflow or scroll input. */
+:root,
+body,
+:root body * {
+  scrollbar-width: none;
+}
+@supports not (scrollbar-width: none) {
+  ::-webkit-scrollbar {
+    display: none;
+  }
+}
 body,
 h1,
 h2,
@@ -413,7 +424,6 @@ kbd,
 .fine,
 .page-foot,
 .table-note,
-.report-source,
 .gpu-head p,
 .node-line p,
 .operator-list span {
@@ -575,7 +585,7 @@ nav a[aria-current]::after {
 }
 .device-btn svg,
 .work-name h1 svg,
-.market-btn svg:last-child {
+.market-btn svg {
   color: var(--muted);
 }
 .ai-btn {
@@ -655,7 +665,7 @@ nav a[aria-current]::after {
 .run-tools .button:not(.primary) > svg {
   color: var(--muted);
 }
-.run-tools .button span:not(.config-btn span, .run-btn span, .market-name) {
+.run-tools .button span:not(.config-btn span, .run-btn span) {
   color: var(--hint);
   font-weight: 420;
 }
@@ -781,9 +791,6 @@ nav a[aria-current]::after {
 .editor .cm-content {
   caret-color: var(--accent);
   padding: 11px 0;
-}
-.editor .cm-scroller {
-  scrollbar-width: thin;
 }
 .editor .cm-line {
   padding: 0 18px 0 10px;
@@ -1172,11 +1179,15 @@ nav a[aria-current]::after {
   gap: 13px;
   border-bottom: 1px solid var(--rule);
 }
+.report-risk-free {
+  margin: 0;
+  padding: 8px 20px;
+  overflow-wrap: break-word;
+}
 .tabs {
   align-self: stretch;
   gap: 27px;
   overflow: auto;
-  scrollbar-width: none;
 }
 .tabs button {
   display: flex;
@@ -1223,12 +1234,9 @@ nav a[aria-current]::after {
 .table-navigation .icon-btn:disabled {
   opacity: 0.38;
 }
-.table-frame {
-  --foreground: var(--text);
-  --radius-pill: 10px;
-}
-.table-frame[data-overflow] .table-scroll {
-  padding-block-end: 10px;
+/* Prism ScrollArea draws a separate track over the table. */
+.table-frame > [data-axis] {
+  display: none;
 }
 .table-frame[data-overflow] tr > :first-child {
   box-shadow:
@@ -1238,11 +1246,7 @@ nav a[aria-current]::after {
 .table-scroll {
   max-width: 100%;
   overflow: auto;
-  scrollbar-width: thin;
   outline-offset: -2px;
-}
-.table-frame .table-scroll {
-  scrollbar-width: none;
 }
 .table-scroll > [data-slot='table-container'] {
   width: min-content;
@@ -1364,14 +1368,6 @@ td .plain {
   padding: 12px 20px;
   font-size: 0.88rem;
   color: var(--muted);
-}
-.report-source {
-  border-top: 1px solid var(--soft);
-  padding: 10px 20px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.82rem;
 }
 .heatmap td {
   padding: 4px 5px;
@@ -1568,7 +1564,6 @@ td .plain {
   max-height: calc(100% - 44px);
   max-height: calc(100dvh - 44px);
   overscroll-behavior: contain;
-  scrollbar-width: thin;
 }
 .modal[open],
 .modal form {
@@ -1658,7 +1653,6 @@ td .plain {
   gap: 17px;
   overflow: auto;
   min-height: 0;
-  scrollbar-width: thin;
   overscroll-behavior: contain;
 }
 .modal-body > * {
@@ -1694,7 +1688,6 @@ td .plain {
   max-height: 36vh;
   overflow: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
   list-style: none;
 }
 .delete-dataset-info,
@@ -1916,6 +1909,33 @@ textarea:user-invalid {
 .source-row {
   align-items: flex-end;
 }
+.risk-free-settings {
+  display: grid;
+  gap: 6px;
+}
+.risk-free-source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+.risk-free-source > .studio-select {
+  flex: 1 1 225px;
+  min-width: 0;
+}
+.curve-upload[data-dragging] {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.risk-free-settings > p {
+  margin: 0;
+}
+.backtest-options {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
+}
+.benchmark-option {
+  align-self: end;
+}
 .settings details {
   margin-top: -6px;
   font-size: 0.88rem;
@@ -2091,8 +2111,7 @@ kbd {
 }
 .gpu-head,
 .gpu-stats,
-.gpu-stats span,
-.node-line,
+.gpu-stats > span,
 .strategy-actions {
   display: flex;
   align-items: center;
@@ -2127,7 +2146,7 @@ kbd {
   flex-wrap: wrap;
   gap: 16px;
 }
-.gpu-stats span {
+.gpu-stats > span {
   gap: 6px;
 }
 meter {
@@ -2154,28 +2173,55 @@ meter::-moz-meter-bar {
   background: var(--chart);
   border-radius: 99px;
 }
+.remote-node {
+  container: remote-node / inline-size;
+  margin-inline: 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.remote-node + .remote-node {
+  margin-block-start: var(--gap);
+}
 .node-line {
-  padding: 12px 20px;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--subtle);
+  border-radius: 4px;
+}
+.node-line:not(:last-child) {
+  border-block-end: 1px solid var(--rule);
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
 }
 .node-line > svg {
   color: var(--accent);
 }
-.node-line > div {
+.node-line > div:first-of-type {
   overflow-wrap: anywhere;
-  min-width: 0;
+}
+.node-details {
+  display: grid;
+  gap: 12px;
+  padding: 12px 16px 16px;
+}
+.node-details .cards {
+  padding: 0;
+  gap: 12px;
 }
 .remote-node .probe-notice.arc-ui {
   --surface: var(--subtle);
   --border: inherit;
   --text-secondary: var(--body);
   --warning: var(--alert);
-  --info: var(--accent);
+  --info: var(--online);
   --radius-control: 4px;
   --shadow-resting: none;
   --text-sm: 0.93rem;
   --text-xs: 0.86rem;
-  margin: 0 20px 12px;
   overflow-wrap: anywhere;
   line-height: 1.6;
 }
@@ -2190,18 +2236,42 @@ meter::-moz-meter-bar {
   margin-top: 8px;
 }
 .memory + .gpu-stats {
-  margin-top: 14px;
+  /* Reserve the meter and both margins while the reading is unavailable. */
+  margin-top: 27px;
 }
 @media (pointer: coarse) {
-  .remote-node :is(.button, .icon-btn) {
+  .remote-node :is(.button, .studio-control.icon-btn) {
     min-width: 44px;
     min-height: 44px;
   }
 }
-.remote-node + .remote-node {
-  margin-top: 13px;
-  padding-top: 13px;
-  border-top: 1px solid var(--soft);
+@container remote-node (max-width: 660px) {
+  .node-line {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: 9px;
+    padding: 12px;
+  }
+  .node-line .row {
+    grid-column: 1 / -1;
+    margin-inline-start: 0;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+  .node-line .row [role='status'] {
+    margin-inline-end: auto;
+  }
+  .node-details {
+    padding: 10px;
+  }
+}
+@container remote-node (max-width: 410px) {
+  .node-line .row [role='status'] {
+    flex-basis: 100%;
+  }
+  .node-line .row .button {
+    flex: 1;
+  }
 }
 .page-foot {
   display: flex;
@@ -2406,9 +2476,6 @@ meter::-moz-meter-bar {
 }
 .drawer-layer::backdrop {
   background: #02071166;
-}
-.assistant-backdrop {
-  flex: 1;
 }
 .modal.drawer {
   display: flex;
@@ -2828,9 +2895,6 @@ meter::-moz-meter-bar {
   .titlebar h1 {
     font-size: 1.4rem;
   }
-  .market-btn svg:last-child {
-    display: none;
-  }
   .run-tools .button {
     font-size: 0.85rem;
     padding-inline: 10px;
@@ -3025,11 +3089,6 @@ meter::-moz-meter-bar {
   }
   .run-tools .market-btn {
     grid-column: 1 / -1;
-    justify-content: flex-start;
-  }
-  .market-btn svg:last-child {
-    display: block;
-    margin-inline-start: auto;
   }
   .code-info .divider,
   .lang {
@@ -3314,10 +3373,6 @@ meter::-moz-meter-bar {
   .pages {
     padding-inline: 12px;
   }
-  .report-source {
-    padding: 10px 13px;
-    font-size: 0.77rem;
-  }
   .code-info .lang {
     font-size: 0.79rem;
   }
@@ -3351,9 +3406,6 @@ meter::-moz-meter-bar {
     gap: 9px;
     flex-wrap: wrap;
   }
-  .gpu-head > div:nth-child(2) {
-    flex: 1;
-  }
   .gpu-head p {
     font-size: 0.76rem;
   }
@@ -3361,26 +3413,8 @@ meter::-moz-meter-bar {
     gap: 8px;
     font-size: 0.83rem;
   }
-  .node-line {
-    padding-inline: 13px;
-    align-items: flex-start;
-  }
-  .node-line > div:first-of-type {
-    flex: 1 1 calc(100% - 36px);
-  }
-  .remote-node .probe-notice.arc-ui {
+  .remote-node {
     margin-inline: 12px;
-  }
-  .node-line .row {
-    width: 100%;
-    gap: 7px;
-    flex-wrap: wrap;
-  }
-  .node-line .row [role='status'] {
-    flex-basis: 100%;
-  }
-  .node-line .row .button {
-    flex: 1;
   }
   .history-table tr > :first-child {
     max-width: min(48vw, 185px);
@@ -3604,4 +3638,23 @@ meter::-moz-meter-bar {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }
+}
+
+.trade-filters {
+  gap: 10px;
+}
+.trade-summary {
+  container-type: inline-size;
+}
+.trade-filters .search.studio-control {
+  flex: 1 1 175px;
+  max-inline-size: 320px;
+  min-width: 0;
+}
+.trade-metrics dt {
+  min-height: 22px;
+  white-space: normal;
+}
+.trade-metrics {
+  border-bottom: 1px solid var(--rule);
 }

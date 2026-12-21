@@ -1,11 +1,11 @@
 """Schedule a Cartesian grid across selected local GPUs and native SSH workers."""
 
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, nullcontext
 import math
 import socket
-from threading import Event, Lock
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
+from threading import Event, Lock
 
 import numpy as np
 import torch
@@ -15,13 +15,23 @@ from ._device_model import MIB
 from ._remote_cuda import connect
 from ._remote_plan import build_program, split_plan
 from .backtest import PortfolioConfig, _portfolio_result
-from .cluster import LazyParamChunker, _extract_field_block, _load_device_data, _positive_int
+from .cluster import (
+    LazyParamChunker,
+    _extract_field_block,
+    _load_device_data,
+    _positive_int,
+)
 from .eval import GridSearchResult, SliceMetrics, _summarize
 from .lookback import _read_periods, infer_lookback
 from .partition import _period_inputs
 from .runtime import (
-    _PORTFOLIO_METRICS, _configure_grid_portfolio, _grid_online_mode, _grid_plan, _grid_search,
-    _online_ic_stage, resolve_cluster_micro_batch,
+    _PORTFOLIO_METRICS,
+    _configure_grid_portfolio,
+    _grid_online_mode,
+    _grid_plan,
+    _grid_search,
+    _online_ic_stage,
+    resolve_cluster_micro_batch,
 )
 
 
@@ -53,7 +63,7 @@ def _grid_start(expr, plan, axes, warmup, windows):
     return warmup
 
 
-def _summaries(outputs, device, portfolio, start, aligned):
+def _summaries(outputs, device, portfolio, start, aligned, *, reduction_rows=None):
     # Reduction on the worker avoids O(T) traffic for long IC histories.
     # Short windows and portfolio series use the regular grid reducers.
     target = device if portfolio is not None else "cpu"
@@ -61,7 +71,7 @@ def _summaries(outputs, device, portfolio, start, aligned):
 
     def slices(metric):
         if metric in daily:
-            return _summarize(daily[metric], aligned)
+            return _summarize(daily[metric], aligned, reduction_rows=reduction_rows)
         if (packed := daily.get(metric + "_summary")) is not None:
             values = packed.view(-1, len(aligned), 5)
             return {name: SliceMetrics(*values[:, index].unbind(-1)) for index, name in enumerate(aligned)}
@@ -74,7 +84,7 @@ def _summaries(outputs, device, portfolio, start, aligned):
         net = gross.new_zeros((len(gross), start + gross.shape[1]))
         turnover = torch.zeros_like(net)
         net[:, start:], turnover[:, start:] = gross, daily["turnover"]
-        stats = _portfolio_result(net, turnover, portfolio.annual_periods, aligned)
+        stats = _portfolio_result(net, turnover, portfolio.annual_periods, aligned, reduction_rows=reduction_rows)
     return GridSearchResult(
         daily.get("ic"), daily.get("rank_ic"),
         slices("ic"), slices("rank_ic"),

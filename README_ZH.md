@@ -58,11 +58,11 @@
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-dates-dark.png">
   <img src="./assets/studio/zh-dates-light.png" alt="主时段、两个年度对比时段和 36 次回测预览" width="660" loading="lazy"></picture></p>
 
-本例采用五分组多空，做多排名前 20% 的标的、做空后 20%。每 5 个交易日调仓，单边费率 3 bp，信号滞后 1 个交易日。
+在**组合构建**中选择**按比例多空**，分别填写做多和做空的选股比例。本例沿用五分组的默认值，做多因子排名前 20% 的标的，做空后 20%。两侧各自等权，每 5 个交易日调仓，单边费率 3 bp，信号滞后 1 个交易日。
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-settings-dark.png">
-  <img src="./assets/studio/zh-settings-light.png" alt="模拟日线、回测区间、五分组多空、调仓周期、单边费率与信号滞后" width="660" loading="lazy"></picture></p>
+  <img src="./assets/studio/zh-settings-light.png" alt="模拟日线、回测区间、做多和做空比例、调仓周期、单边费率与信号滞后" width="660" loading="lazy"></picture></p>
 
 </details>
 
@@ -99,7 +99,9 @@
 <a id="database"></a>
 ### 数据库 · 检查行情
 
-导入 CSV 后，搜索标的、检查日线覆盖范围，再点击**用于回测**。图中的 `SDV-160.csv` 是为演示导入流程从模拟市场生成的文件。
+在**个股库**按 A 股、美股等市场或行情来源筛选，跨页勾选后点**添加到数据集**，可选已有数据集或新建。在**我的数据集**中可以重命名、增删个股或删除整份数据集。每份自建数据集都保留独立日线副本。
+
+点**添加 CSV** 或**添加 Parquet**，在窗口里查看[字段格式](./studio/README.md#导入-csv-和-parquet)并下载示例。选择文件，确认名称和市场后点**提交导入**。检查日线覆盖范围，再点**用于回测**。图中的 `SDV-160.csv` 是为演示导入流程从模拟市场生成的文件。
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-database-mobile-dark.png">
@@ -146,29 +148,29 @@
 <a id="compute"></a>
 ### 计算资源 · 选择显卡
 
-先检查 CUDA 可用状态、显存占用和负载，再选择显卡。本例使用一张本机 **RTX 4060 Laptop GPU**。切换到**多卡并行**可组合使用符合条件的本机显卡与可信远程节点。
+先检查 CUDA 可用状态、显存占用和负载，再勾选显卡。本例只选中本机的 **RTX 4060 Laptop GPU**，按单卡执行。勾选两张及以上自动启用**智能多卡**，首批结果计入报告，后续任务按实测速度分配。
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-compute-mobile-dark.png">
   <source media="(max-width: 600px)" srcset="./assets/studio/zh-compute-mobile-light.png">
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-compute-dark.png">
-  <img src="./assets/studio/zh-compute-light.png" alt="单卡模式下选中本机 RTX 4060 Laptop GPU，未添加远程节点" width="100%" loading="lazy">
+  <img src="./assets/studio/zh-compute-light.png" alt="计算资源页勾选了本机 RTX 4060 Laptop GPU，未添加远程节点" width="100%" loading="lazy">
 </picture>
 
 <details>
 <summary>选择计算设备与添加远程 GPU</summary>
 
-点击顶栏的显卡按钮即可选择计算设备。图中已切换到**多卡并行**模式，只勾选了一张本机显卡。
+点击顶栏的显卡按钮，可以一起勾选本机和可信远程节点的显卡。未选显卡时无法运行回测。任务数少于已选显卡数时，后选的显卡待命。
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-gpu-picker-dark.png">
-  <img src="./assets/studio/zh-gpu-picker-light.png" alt="选择计算设备窗口，多卡并行模式下只勾选了本机 GPU 0" width="540" loading="lazy"></picture></p>
+  <img src="./assets/studio/zh-gpu-picker-light.png" alt="选择计算设备窗口，已勾选本机 GPU 0" width="540" loading="lazy"></picture></p>
 
-点击**添加远程 GPU**填写连接信息。确认传输前请阅读[多卡并行指南](./studio/README.md#本机和远程显卡一起回测)。Studio 使用导入 CSV 的普通回测只在本机运行。
+点击**添加远程 GPU**，填写 SSH 连接信息并选择 Linux 或 Windows。新节点统一使用自动准备。确认传输前请阅读[多卡并行指南](./studio/README.md#本机和远程显卡一起回测)。回测确认框显示各参与节点的[行情预同步](./studio/README.md#提前同步日线行情)状态。使用自动准备节点时，远程单卡和多卡都需要当前版本的行情。缺失或过期时可在弹窗中同步，全部就绪后才能确认运行。提交时只核对本机同步记录，计算时由节点校验实际读取的行情切片。已有项目节点需手动更新行情目录，多卡回测时会单独核验。自建、CSV、Parquet 和 Twelve Data 行情即使只选一张卡，也须使用本机显卡或已同步的自动准备节点。
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-node-dark.png">
-  <img src="./assets/studio/zh-node-light.png" alt="添加远程 GPU 的空白表单，包括 SSH 认证、回测环境与远程系统选项" width="540" loading="lazy"></picture></p>
+  <img src="./assets/studio/zh-node-light.png" alt="添加远程 GPU 表单，可选择 SSH 认证方式和远端系统 Linux 或 Windows" width="540" loading="lazy"></picture></p>
 
 </details>
 
@@ -678,10 +680,11 @@ cluster_zoo = sdv.cluster_eval_factors(
 | **start / end** | None | 回测起止日期；start 为 None 时自动按 lookback 跳过预热期并从首个有效截面开仓 |
 | **end_mode** | "settled" | 屏蔽截止日后结算的收益。设为 "signal" 保留按信号日归属的标签 |
 | **return_mode** | "daily" | 逐行计收益。多期标签要求 "rebalance" 且 rebalance_every 等于 fwd_horizon |
-| **mode** | "top_k" | 组合构建模式：<br>• **top_k**：等权做多得分最高的前 top_k 只（或前 top_pct 比例）<br>• **quantiles**：等分 quantiles 组并额外输出多空对冲 Q_top − Q_01<br>• **long_short**：按 quantiles 仅输出多空组合 |
+| **mode** | "top_k" | 组合构建模式：<br>• **top_k**：等权做多得分最高的前 top_k 只（或前 top_pct 比例）<br>• **quantiles**：等分 quantiles 组并额外输出多空对冲 Q_top − Q_01<br>• **long_short**：仅输出多空组合，默认取最高组和最低组 |
 | **top_k** | 30 | top_k 模式下的持股数量（传入 top_pct 时会被替代） |
 | **top_pct** | None | top_k 模式下的头部选股比例，范围 (0, 1]（如 0.1 表示前 10%） |
 | **quantiles** | 10 | quantiles / long_short 模式下的分层组数（≥ 2） |
+| **long_pct / short_pct** | None / None | long_short 模式下可同时指定两端的选股比例，覆盖默认分组。例如 0.10 和 0.15 表示做多前 10%、做空后 15%。两值均为正，步长 0.0001，合计不超过 1 |
 | **rebalance_every** | 1 | 调仓周期（每 k 根 Bar 调仓一次）；停牌期间自动锁仓不强行换手 |
 | **fee_rate** | 0.001 | 单边换手费率（0.001 即千分之一） |
 | **annual_periods** | None | 年化周期数；None 自动继承 data.annual_periods（日线默认 252） |
@@ -700,6 +703,7 @@ cluster_zoo = sdv.cluster_eval_factors(
 | :--- | :--- | :--- |
 | **mode** | "quantiles" | 可选 **quantiles** / **long_short** / **top_k** |
 | **quantiles** | 5 | 分层组数（≥ 2） |
+| **long_pct / short_pct** | None / None | long_short 模式下同时指定做多和做空比例，用法与 quick_backtest 相同。省略时按 quantiles 取首尾两组 |
 | **top_k / top_pct** | None / None | 仅在 top_k 模式下二选一使用 |
 | **rebalance_every** | 1 | 调仓间隔 Bar 数 |
 | **fee_rate** | 0.001 | 换手交易费率 |

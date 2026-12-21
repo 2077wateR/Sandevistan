@@ -80,6 +80,8 @@ def session(package):
     except (OSError, RuntimeError) as exc:
         # Never reflect arbitrary SSH stderr or authentication prompts to the UI.
         reason = str(exc)
+        if "daily snapshot" in reason or "daily panel" in reason or "daily slice" in reason:
+            raise ValueError("远端行情切片校验失败，请重新同步") from None
         if "Cannot build" in reason or "cross-compile" in reason:
             if platform == "windows" and "MinGW" in reason:
                 raise ValueError("编译 Windows 运行包失败，请检查本机 MinGW-w64 x86-64 GCC 和 binutils") from None
@@ -92,43 +94,153 @@ def session(package):
         raise ValueError(f"远端运行包启动或执行失败，请检查 SSH、{folder}的写入与执行权限和 NVIDIA 驱动") from None
 
 
-def run_batch(worker, expr, vectors, indices, fwd, mask, start, portfolio):
-    """Return daily curves as well as summaries, including single fixed formulas."""
+def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, signals=None,
+                prefetch=None, stats=None):
+    """Stream ordered replies while preparing at most one further assignment."""
+    import numpy as np
+
+    from sandevistan._remote_batch import BatchQueue, ScoreGroups, ScoreRows
     from sandevistan._remote_grid import _summaries
-    from sandevistan._remote_plan import (
-        UnsupportedRemoteStage,
-        build_program,
-        split_plan,
-    )
-    from sandevistan.runtime import _grid_plan, compute_grid
 
-    plan, config, prepared = _grid_plan(expr, None)
-    metrics = ("ic", "rank_ic", portfolio.mode)
-    data = SimpleNamespace(fwd_ret=fwd.contiguous(), tradable_mask=mask.contiguous())
+    queue = BatchQueue(resident, pipeline=True)
     aligned = {"all": (start, len(fwd))}
+    if signals is None:
+        data = SimpleNamespace(fwd_ret=fwd.contiguous(), tradable_mask=mask.contiguous())
+        metrics = ("ic", "rank_ic", portfolio.mode)
+    else:
+        data = signals
+        metrics = ("signals",)
 
-    def programs():
+    def enqueue(assignment):
+        if resident.order_ids:
+            hits, misses = [], []
+            for task in assignment:
+                (hits if len(task[1]) == 1 and task[1][0] in resident.order_ids else misses).append(task)
+            if hits:
+                # Lower only one representative. It supplies this request's
+                # period, sizes, cutoffs and fee-independent portfolio kernel.
+                programs = _programs(resident, *hits[0], data, metrics, start, portfolio, replay=True)
+                built = next(programs, None)
+                if built is not None:
+                    (program, _, outputs), _, _ = built
+                    keys = [ids[0] for _, ids, _ in hits]
+                    stats["factorHits"] += len(keys)
+                    for first in range(0, len(keys), program.capacity):
+                        part = ScoreRows(keys[first:first + program.capacity], 1)
+                        yield from queue.submit(program, part, {program.order_keys: part}, outputs)
+                    assignment = misses
+        scores = ScoreGroups(queue)
+        for expr, indices, vectors in assignment:
+            for built, group, params in _programs(
+                resident, expr, indices, vectors, data, metrics, start, portfolio,
+            ):
+                program, bindings, outputs = built
+                rules = bindings.pop("rules", None)
+                values = {buf: params[slot.name] for slot, buf in bindings.items()}
+                if rules is not None:
+                    values[rules] = signals.rules(group)
+                if program.order_keys is not None:
+                    values[program.order_keys] = group
+                yield from scores.add(program, group, values, outputs)
+                if program.order_keys is not None:
+                    # IDs are unique within a window. Only a fully committed
+                    # job can hand its session to the next request.
+                    resident.order_ids.update(group)
+                    stats["factorStores"] += len(group)
+        yield from scores.finish()
+
+    def responses():
+        assignment = tasks
         try:
-            split = split_plan(plan, prepared, config, metrics, portfolio, single=len(indices) == 1)
-        except UnsupportedRemoteStage:
-            # Materialize unsupported factors one at a time on the controller GPU.
-            # Portfolio simulation and both daily IC series still run on the worker.
-            for pos, index in enumerate(indices):
-                params = {key: [values[pos]] for key, values in vectors.items()}
-                factor = compute_grid(expr, params)[0]
-                yield ([], {plan.root_gids[0]: factor}), [index], params
-        else:
-            yield split, indices, vectors
+            while assignment:
+                yield from enqueue(assignment)
+                yield from queue.dispatch(prefetch=prefetch is not None)
+                if queue.flight is None:
+                    break
+                assignment = prefetch()
+            yield from queue.flush()
+        finally:
+            queue.close()
 
-    for split, group, params in programs():
-        program, bindings, outputs = build_program(
-            worker, plan, prepared, split, config, data, metrics, start, portfolio,
-            False, aligned, daily=True,
+    for part, result in responses():
+        if signals is not None:
+            import torch
+
+            from sandevistan.signals import _summarize
+
+            yield part, _summarize(torch.as_tensor(result["totals"], device=fwd.device), fwd.shape[1])
+            continue
+        if start:
+            for key in ("ic", "rank_ic"):
+                full = np.full((len(part), len(fwd)), np.nan, dtype=result[key].dtype)
+                full[:, start:] = result[key]
+                result[key] = full
+        yield part, _summaries(result, fwd.device, portfolio, start, aligned,
+                               reduction_rows=getattr(part, "reduction_rows", None))
+
+
+def _programs(resident, expr, indices, vectors, data, metrics, start, portfolio,
+              *, replay=False):
+    import torch
+
+    from sandevistan._grid_tiles import PARAM_BATCH
+    from sandevistan._remote_plan import UnsupportedRemoteStage, split_plan
+    from sandevistan._remote_tiles import build_tiled_program
+    from sandevistan.runtime import _grid_plan
+
+    plan, config, prepared = _grid_plan(expr, None, storage_dtype=torch.float64)
+    worker = resident.worker
+    daily = getattr(worker, "daily", None)
+    signals = metrics == ("signals",)
+    single = len(indices) == 1 or (signals and not plan.param_slots)
+
+    def build(split, *, optimize_scores=False, slots=0, controller=None):
+        return build_tiled_program(
+            resident, plan, prepared, split, config, data, start, portfolio,
+            optimize_scores=optimize_scores, order_slots=slots, controller=controller,
         )
-        program.prepare(len(group), None)
-        for first in range(0, len(group), program.capacity):
-            part = group[first : first + program.capacity]
-            values = {buf: params[slot.name][first : first + len(part)] for slot, buf in bindings.items()}
-            result = program.run(len(part), values, outputs)
-            yield part, _summaries(result, fwd.device, portfolio, start, aligned)
-        worker.reset()
+
+    try:
+        remote = split_plan(plan, prepared, config, metrics, portfolio, single=single, native_inputs=True)
+    except UnsupportedRemoteStage:
+        remote = None
+    if remote is not None:
+        optimize_scores = not signals and worker.supports_pipeline
+        slots = resident.order_slots if optimize_scores and not plan.param_slots and single else 0
+        built = build(remote, optimize_scores=optimize_scores, slots=slots)
+        if replay:
+            if resident.replay_orders(built[0]):
+                yield built, indices, vectors
+            return
+        if slots and not resident.fits(built[0], PARAM_BATCH):
+            resident.order_slots = 0
+            built = build(remote, optimize_scores=optimize_scores)
+        fits = resident.fits(built[0], len(indices))
+        if not fits and optimize_scores:
+            # The optional rank caches must never displace the actual computation.
+            built = build(remote)
+            fits = resident.fits(built[0])
+        if fits:
+            if daily is not None:
+                daily.stats["remoteFactors"] += len(indices)
+            yield built, indices, vectors
+            return
+    if replay:
+        return
+    if daily is not None:
+        daily.stats["localFactors"] += len(indices)
+    # Prefer moving just fixed preprocessing to the controller. This keeps
+    # parameter vectors together, including their original summary reductions.
+    if plan.param_slots and plan.root_gids[0] in plan.batched_gids:
+        try:
+            split = split_plan(plan, prepared, config, metrics, portfolio, single=single,
+                               storage_dtype=torch.float64)
+        except UnsupportedRemoteStage:
+            pass
+        else:
+            yield build(split), indices, vectors
+            return
+    # A controller-only operation still executes on the same FP64 tiles.
+    # Keep just the current score tile on either side of the connection.
+    params = vectors or {"combination": indices}
+    yield build(([], {}), controller=params), indices, vectors

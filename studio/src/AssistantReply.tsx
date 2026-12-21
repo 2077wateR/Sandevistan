@@ -28,6 +28,8 @@ function Preview({
     name: tr('策略'),
     dataset: tr('数据集'),
     topK: tr('持仓数量'),
+    longPct: tr('做多比例（%）'),
+    shortPct: tr('做空比例（%）'),
     rebalance: tr('调仓周期（天）'),
     feeBps: tr('单边费率（bp）'),
     lag: tr('信号滞后'),
@@ -37,8 +39,9 @@ function Preview({
   }
   function value(key: string, raw: unknown) {
     if (key === 'mode') {
+      if (raw === 'signals') return tr('条件交易')
       if (raw === 'top_k') return tr('Top K 多头')
-      if (raw === 'long_short') return tr('五分组多空')
+      if (raw === 'long_short') return tr('按比例多空')
     }
     return key === 'name' && local ? templateName(String(raw)) : String(raw)
   }
@@ -118,6 +121,7 @@ function ProposalAction({ turn, expired, act }: { turn: Turn; expired: boolean; 
     grid: tr('编辑参数网格'),
     settings: tr('打开回测配置'),
     ic: tr('查看因子分析'),
+    trades: tr('成交明细'),
   }
   return (
     <Button
@@ -168,7 +172,7 @@ export const AssistantReply = memo(function AssistantReply({
     r && (turn.model && !r.trace?.planned && !r.tool && !turn.task ? r.text : localAnswer(r.text))
   const expired =
     (!!r?.patch && JSON.stringify(config) !== JSON.stringify(turn.config)) ||
-    (['select', 'ic', 'draw', 'export', 'heat'].includes(r?.target ?? '') &&
+    (['select', 'ic', 'trades', 'draw', 'export', 'heat'].includes(r?.target ?? '') &&
       (runId !== turn.runId || rangeIndex !== turn.rangeIndex))
   return (
     <div className="exchange">

@@ -1,4 +1,4 @@
-import { tr } from './i18n.ts'
+import { tr, listSeparator } from './i18n.ts'
 import { useState } from 'react'
 import { ChartCandlestick, Download } from 'lucide-react'
 import { download, type Dataset } from './model.ts'
@@ -43,7 +43,8 @@ export function DailyPrices({
   const bars = period === 'all' ? item.bars : item.bars.slice(-Number(period))
   const current = bars[bars.length - 1]
   const end = bars.length - (page - 1) * pageSize
-  const columns = priceFields(source)
+  const individual = item.fields ? { ...source, fields: item.fields } : source
+  const columns = priceFields(individual)
   const label = instrumentLabel(item, source)
   const caption = tr('{0} 日线明细', item.code)
   return (
@@ -56,6 +57,9 @@ export function DailyPrices({
       <div className="db-detail-body">
         <div className="db-detail-heading">
           {item.name && <p>{item.name}</p>}
+          {!!item.aliases?.length && (
+            <p className="subtle">{tr('曾用代码 {0}', item.aliases.join(listSeparator()))}</p>
+          )}
           {item.benchmark && <p className="subtle">{tr('跟踪基准　{0}', item.benchmark)}</p>}
           <div className="db-history-tools">
             {options.length > 1 && (
@@ -74,7 +78,7 @@ export function DailyPrices({
               type="button"
               className="button compact"
               onClick={() =>
-                download(marketCsv(source, [item]), item.code + '-daily.csv', 'text/csv;charset=utf-8')
+                download(marketCsv(individual, [item]), item.code + '-daily.csv', 'text/csv;charset=utf-8')
               }
             >
               <Download size={15} />

@@ -1,5 +1,15 @@
 """Runnable examples for the editor and the assistant."""
 
+import re
+
+from .formula import DEFAULT_REBALANCE
+
+DEFAULT_TOP_K = 50
+DEFAULT_SELECTION = {"longPct": 20, "shortPct": 20}
+DEFAULT_PORTFOLIO = (
+    f"portfolio = long_short(score, long_pct=0.20, short_pct=0.20, rebalance_every={DEFAULT_REBALANCE})"
+)
+
 
 def example(name, description, code, **axes):
     return {
@@ -85,14 +95,59 @@ score = cs_rank(delay(momentum, skip))""",
 ]
 
 
+SIGNAL_TEMPLATES = [
+    example(
+        "双均线金叉死叉",
+        "快线上穿慢线且 RSI 低于 70 时买入，下穿时卖出。含止损、止盈与持仓期限。",
+        """# 金叉买入，死叉卖出
+a = rolling_mean(close, fast)
+b = rolling_mean(close, slow)
+buy = cross_up(a, b) & (rsi(close, 14) < 70)
+sell = cross_down(a, b)
+
+stop_loss = loss
+take_profit = 0.15
+max_hold_days = 30""",
+        fast=[5, 10],
+        slow=[20, 40],
+        loss=[0.05, 0.08],
+    ) | {"mode": "signals"},
+    example(
+        "MACD 金叉死叉",
+        "MACD 柱值上穿零轴时买入，下穿零轴时卖出。",
+        """# MACD 柱值
+hist = macd(close, fast, slow, signal)
+buy = cross_up(hist, 0)
+sell = cross_down(hist, 0)""",
+        fast=[8, 12],
+        slow=[24, 26],
+        signal=[7, 9],
+    ) | {"mode": "signals"},
+]
+
+
+ALL_TEMPLATES = TEMPLATES + SIGNAL_TEMPLATES
+EDITOR_TEMPLATES = [dict(t, code=t["code"] + "\n\n" + DEFAULT_PORTFOLIO) for t in TEMPLATES] + SIGNAL_TEMPLATES
+CROSS_PATTERN = r"金[叉插]|死[叉插]|均线交叉|上穿.*下穿|golden cross|death cross|(?:moving average|macd) crossover"
+CROSS_TEMPLATES = (
+    (rf"(?:macd.*(?:{CROSS_PATTERN})|(?:{CROSS_PATTERN}).*macd|macd crossover)", len(TEMPLATES) + 1),
+    (CROSS_PATTERN, len(TEMPLATES)),
+)
+
+
+def crossover_template(text):
+    return next((i for pattern, i in CROSS_TEMPLATES if re.search(pattern, text, re.IGNORECASE)), None)
+
+
 def default_config(dataset="daily"):
     return {k: v for k, v in TEMPLATES[0].items() if k != "description"} | {
         "dataset": dataset,
         "start": "2024-01-02",
         "end": "2025-12-31",
-        "topK": 50,
+        "topK": DEFAULT_TOP_K,
         "mode": "long_short",
+        **DEFAULT_SELECTION,
         "feeBps": 3,
-        "rebalance": 5,
+        "rebalance": DEFAULT_REBALANCE,
         "lag": 1,
     }

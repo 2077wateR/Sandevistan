@@ -109,6 +109,8 @@ export function miningPayload(draft: MiningDraft, gpu: GPU, version: string, ext
     end,
     mode,
     topK,
+    longPct: settings.longPct,
+    shortPct: settings.shortPct,
     rebalance,
     feeBps,
     goal: goal.trim(),

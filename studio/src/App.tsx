@@ -1,4 +1,4 @@
-import { strategyName, datasetName, templateName } from './display.ts'
+import { strategyName, datasetLabel, datasetName, templateName } from './display.ts'
 import { serviceText } from './serviceText.ts'
 import { tr, getLocale, languages, setLanguage, subscribeLanguage, type Locale } from './i18n.ts'
 import Toast from './prism/shared/arc/free/toast/toast'
@@ -43,13 +43,15 @@ import {
   api,
   type Bootstrap,
   type Config,
+  type Dataset,
   type Devices,
   type DialogName,
   type GPU,
   type Job,
   type NodeConfig,
   type Page,
-  type Run,
+  type RiskFreeCurve,
+  type RunView as Run,
   type Saved,
   type Summary,
   type Tab,
@@ -60,7 +62,9 @@ import {
   countGrid,
   dataIssue,
   datasetSelection,
+  strategyDatasets,
   dateWindows,
+  editableStrategy,
   exportCsv,
   isStale,
   keyOf,
@@ -70,6 +74,7 @@ import {
   message,
   errorText,
   periodView,
+  rangeIssue,
   rangeText,
 } from './model.ts'
 import { Empty, IconButton, Loading, Modal, Actions, Segmented, SelectField } from './ui.tsx'
@@ -79,10 +84,15 @@ import { Reports } from './Reports.tsx'
 import { PeriodSwitch } from './PeriodSwitch.tsx'
 import { Editor, StudioEditor, WorkHeading } from './Workspace.tsx'
 import { useStrategyCheck } from './useStrategyCheck.ts'
+import { RunMarketStatus } from './MarketSync.tsx'
+import { useMarketSync } from './useMarketSync.ts'
+import { useDetail } from './useStream.ts'
+import { Checkpoint, JobProgress } from './StreamControls.tsx'
 import type { Turn } from './assistantChats.ts'
 import type { EditorMethods } from './Editor.tsx'
 import { getStorage, setStorage } from './storage.ts'
 
+const BacktestGpu = lazy(() => import('./BacktestGpu.tsx').then((m) => ({ default: m.BacktestGpu })))
 const GridForm = lazy(() => import('./Forms.tsx').then((m) => ({ default: m.GridForm })))
 const NameForm = lazy(() => import('./Forms.tsx').then((m) => ({ default: m.NameForm })))
 const OperatorList = lazy(() => import('./Forms.tsx').then((m) => ({ default: m.OperatorList })))
@@ -116,7 +126,7 @@ function currentPage(): Page {
 }
 const draft = (config: Config, runId?: string): Saved => ({
   id: crypto.randomUUID(),
-  config,
+  config: editableStrategy(config),
   runId,
   updated: Date.now(),
 })
@@ -127,7 +137,11 @@ function initialize(info: Bootstrap) {
     const available = new Set(info.history.map((s) => s.id))
     return {
       ...previous,
-      list: previous.list.map((s) => (s.runId && !available.has(s.runId) ? { ...s, runId: undefined } : s)),
+      list: previous.list.map((s) => ({
+        ...s,
+        config: editableStrategy(s.config),
+        runId: s.runId && available.has(s.runId) ? s.runId : undefined,
+      })),
     }
   }
   // A fresh browser should not adopt an automatically generated research candidate as its draft.
@@ -216,7 +230,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
   const [store, save] = useState(() => initialize(initial))
   const [stored, setStored] = useState(true)
   const active = store.list.find((s) => s.id === store.id)!
-  const cfg = active.config
+  const draftConfig = active.config
   const [undo, setUndo] = useState<Config | null>(null)
   const [modal, open] = useState<DialogName | null>(null)
   const [axisIndex, focusAxis] = useState(0)
@@ -224,30 +238,67 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
   const [probes, setProbes] = useState<Record<string, GPU[]>>({})
   const [hardware, local] = useState<Devices | null>(null),
     [refreshing, refresh] = useState(false)
-  const [deviceKey, setKey] = useState(() => getStorage('sdv-local-card', ''))
-  // null keeps the legacy single-device mode. An empty list is an explicit
-  // deselection. Never restore an SSH choice from browser storage.
+  // Only an uninitialized selection may default to the first available local GPU.
+  // An empty list is deliberate. Never restore SSH targets from storage.
   const [pool, setPool] = useState<string[] | null>(() => {
     const saved = getStorage<unknown>('sdv-local-pool', null)
-    return Array.isArray(saved)
-      ? [...new Set(saved.filter((k) => typeof k === 'string' && k.startsWith('local:')))]
-      : null
+    if (Array.isArray(saved))
+      return [...new Set(saved.filter((k) => typeof k === 'string' && k.startsWith('local:')))]
+    const legacy = getStorage<unknown>('sdv-local-card', null)
+    return typeof legacy === 'string' && legacy.startsWith('local:') ? [legacy] : null
   })
   useEffect(() => {
-    setStorage('sdv-local-pool', pool?.filter((k) => k.startsWith('local:')) ?? null)
+    if (pool !== null)
+      setStorage(
+        'sdv-local-pool',
+        pool.filter((k) => k.startsWith('local:')),
+      )
   }, [pool])
   const [job, setJob] = useState<Job | null>(initial.job)
   const [starting, setStarting] = useState(false)
   const [transferOptions, setTransferOptions] = useState(noTransferOptions)
-  const [report, setRun] = useState<Run | null>(null)
+  const [snapshot, setRun] = useState<Run | null>(null)
+  const [pending] = useState(() => getStorage<{ job: string; strategy: string } | null>('sdv-job', null))
+  const owner = useRef(pending)
+  const [resumeId, setResumeId] = useState<string>()
+  const live =
+    job?.stream && (active.runId === job.id || !owner.current || owner.current.strategy === store.id)
+      ? job
+      : null
+  const reportId = live && live.done > 0 ? live.id : active.runId
+  const openWindows = live?.counts?.filter((n) => n > 0).length ?? 0
+  const report =
+    snapshot?.id !== reportId
+      ? null
+      : live && snapshot?.id === live.id
+        ? { ...snapshot, counts: live.counts ?? snapshot.counts, done: live.done, state: 'running' as const }
+        : snapshot
   const [rangeIndex, setRangeIndex] = useState(0)
   const run = report && periodView(report, rangeIndex)
   const [rowId, setRowId] = useState(0)
+  const chosen = useRef(false)
+  const selectRow = (id: number) => {
+    chosen.current = true
+    setRowId(id)
+  }
+  const selectRange = (index: number) => {
+    chosen.current = true
+    setRangeIndex(index)
+  }
   const [tab, setTab] = useState<Tab>('grid')
   const [mode, setMode] = useState<ChartMode>('gain')
-  const check = useStrategyCheck(cfg)
+  const dataset =
+    info.datasets.find((d) => d.id === draftConfig.dataset) ??
+    info.draftDatasets?.find((d) => d.id === draftConfig.dataset)
+  const check = useStrategyCheck(draftConfig, dataset?.revision)
   const validation = check?.error ?? null
   const checked = check?.result ?? null
+  const strategy = checked?.strategy
+  const cfg = useMemo(
+    () => (strategy ? { ...draftConfig, ...strategy } : draftConfig),
+    [draftConfig, strategy],
+  )
+  const source = strategyDatasets(info, cfg.mode).find((d) => d.id === cfg.dataset)
   const [notice, notify] = useState<{ text: string; bad: boolean; copyId?: string } | null>(null)
   const copied =
     notice?.copyId && page === 'library' ? store.list.find((s) => s.id === notice.copyId) : undefined
@@ -334,7 +385,10 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     refresh(true)
     try {
       const reply = await api<Devices>('devices', force ? {} : undefined)
-      if (index === deviceRequest.current) local(reply)
+      if (index !== deviceRequest.current) return
+      local(reply)
+      const first = reply.cards.find((gpu) => gpu.available)
+      if (first) setPool((keys) => keys ?? [keyOf({ gpu: first })])
     } catch (e) {
       if (index === deviceRequest.current) local({ cards: [], error: errorText(e), cuda: null })
     } finally {
@@ -345,7 +399,8 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     void getCards()
   }, [getCards])
   useEffect(() => {
-    if (page !== 'devices' && modal !== 'devices') return
+    // The inventory page samples sensors separately, without changing GPU selection.
+    if (page === 'devices' || modal !== 'devices') return
     void getCards()
     const tid = setInterval(() => {
       if (document.visibilityState === 'visible') void getCards()
@@ -361,46 +416,34 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     ],
     [hardware, probes, info.nodes],
   )
-  const single =
-    choices.find((d) => keyOf(d) === deviceKey) ??
-    (deviceKey && !deviceKey.startsWith('local:') ? undefined : choices.find((c) => !c.node))
   const byKey = new Map(choices.map((c) => [keyOf(c), c]))
-  const selected = pool === null ? (single ? [single] : []) : pool.flatMap((key) => byKey.get(key) ?? [])
+  const selected = (pool ?? []).flatMap((key) => byKey.get(key) ?? [])
   const tasks = countGrid(cfg.axes) * dateWindows(cfg).length
   const participating = selected.slice(0, tasks)
   const hasRemote = participating.some((c) => c.node)
   const usePackage = participating.some((c) => c.node && c.gpu.usePackage)
+  const syncView = modal === 'run' && hasRemote
+  const sync = useMarketSync(
+    syncView ? 'run' : page === 'devices' ? 'devices' : null,
+    info,
+    cfg.dataset,
+    participating,
+  )
+  const runOptions = syncView
+    ? {
+        ...transferOptions,
+        replicas: sync.loading ? undefined : sync.replicas,
+      }
+    : transferOptions
+  const waitingForCopy = syncView && sync.blocked
   const localData = participating.some((c) => !c.node || c.gpu.usePackage)
   const staleCards = pool !== null && pool.length !== selected.length
-  const chooseSingle = (c: Choice) => {
-    setKey(keyOf(c))
-    if (!c.node) setStorage('sdv-local-card', keyOf(c))
-  }
   const picker: Picker = {
-    parallel: pool !== null,
     choices,
     selected,
     tasks,
-    changeMode(parallel) {
-      if (parallel) setPool(selected.map(keyOf))
-      else {
-        if (selected.length) chooseSingle(selected[0])
-        else setKey('')
-        setPool(null)
-      }
-    },
     replace(cards) {
       setPool(distinctCards(cards).map(keyOf))
-    },
-    choose(c) {
-      if (pool !== null) {
-        const key = keyOf(c)
-        setPool(pool.includes(key) ? pool.filter((k) => k !== key) : [...pool, key])
-        return
-      }
-      chooseSingle(c)
-      close()
-      toast(tr('已选择 {0} · {1}', c.node?.name ?? tr('本机'), cardName(c.gpu.name)))
     },
   }
   const updateProbes = (id: string, cards: GPU[]) => {
@@ -426,13 +469,32 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     update(data, true)
     close()
   }
+  const selectDataset = (item: Dataset, periods: 'keep' | 'all') => {
+    if (cfg.dataset === item.id && cfg.topK <= item.count && !rangeIssue(cfg, item)) return
+    const selection = datasetSelection(item, cfg.topK)
+    if (periods === 'keep' && !rangeIssue(cfg, item)) {
+      update({ dataset: item.id, topK: selection.topK }, true)
+    } else {
+      update(selection, true)
+      toast(tr('已选用{0}，回测区间已切换为全部交易日', datasetName(item)))
+    }
+  }
   const create = (config: Config, runId?: string) => {
     const item = draft(config, runId)
     save((s) => ({ id: item.id, list: [item, ...s.list] }))
     setUndo(null)
     go('work')
   }
-  const fromTemplate = (t: Template) => create({ ...cfg, name: t.name, code: t.code, axes: t.axes })
+  const fromTemplate = (t: Template, data?: Dataset) =>
+    create({
+      ...cfg,
+      ...(data ? datasetSelection(data, cfg.topK) : {}),
+      name: t.name,
+      code: t.code,
+      axes: t.axes,
+      mode: t.mode ?? info.defaults.mode,
+      rebalance: t.mode === 'signals' ? 1 : info.defaults.rebalance,
+    })
   const duplicate = (source: Saved) => {
     const names = new Set(store.list.map((item) => strategyName(item.config)))
     const base = tr('{0} · 副本', strategyName(source.config).slice(0, 48))
@@ -449,7 +511,9 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
   }
   const openSummary = (summary: Summary) => {
     const match = store.list.find(
-      (s) => s.runId === summary.id && JSON.stringify(s.config) === JSON.stringify(summary.config),
+      (s) =>
+        s.runId === summary.id &&
+        JSON.stringify(s.config) === JSON.stringify(editableStrategy(summary.config)),
     )
     if (match) pick(match)
     else create(summary.config, summary.id)
@@ -465,12 +529,28 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     )
     setProbes(Object.fromEntries(valid.map((n) => [n.id, probes[n.id] ?? []])))
     const keep = (key: string) => key.startsWith('local:') || valid.some((n) => key.startsWith(n.id + ':'))
-    if (!keep(deviceKey)) setKey('')
     setPool((keys) => keys?.filter(keep) ?? null)
     setInfo((i) => ({ ...i, nodes }))
     close()
   }
   const updateHistory = (history: Summary[]) => setInfo((i) => ({ ...i, history }))
+  const library = useMemo(
+    () => [...info.datasets, ...(info.draftDatasets ?? [])],
+    [info.datasets, info.draftDatasets],
+  )
+  function changeDatasets(next: Dataset[]) {
+    setInfo((prev) => ({
+      ...prev,
+      datasets: next.filter((d) => !d.draft),
+      draftDatasets: next.filter((d) => d.draft),
+    }))
+  }
+  function addRiskFreeCurve(curve: RiskFreeCurve) {
+    setInfo((prev) => ({
+      ...prev,
+      riskFreeCurves: [...(prev.riskFreeCurves ?? []).filter((item) => item.id !== curve.id), curve],
+    }))
+  }
   const datasetReferences = (id: string) => store.list.filter((s) => s.config.dataset === id).length
   const removeSummaries = async (ids: string[]) => {
     const history = await api<Summary[]>('runs/remove', ids.length === 1 ? { id: ids[0] } : { ids })
@@ -483,32 +563,45 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     toast(ids.length === 1 ? tr('已移除回测记录') : tr('已删除 {0} 条回测记录', ids.length))
   }
   useEffect(() => {
-    const controller = new AbortController()
+    chosen.current = false
     setRun(null)
     setRangeIndex(0)
     setRowId(0)
     setMode('gain')
     setTab('grid')
-    if (active.runId) {
-      api<Run>('runs/' + active.runId, undefined, controller.signal)
+  }, [reportId, store.id])
+  const streaming = live?.id === reportId && !!live
+  useEffect(() => {
+    const controller = new AbortController()
+    if (reportId && (!streaming || openWindows)) {
+      api<Run>('runs/' + reportId, undefined, controller.signal, { 'X-Studio-View': 'summary' })
         .then((report) => {
           if (controller.signal.aborted) return
           setRun(report)
-          setRowId(bestRow(report).id)
-          if (report.extraResults?.length) setTab('ranges')
+          if (!chosen.current) {
+            setRowId(report.bestId ?? (report.rows.length ? bestRow(report).id : 0))
+            if (report.state !== 'paused' && !streaming && report.extraResults?.length) setTab('ranges')
+          }
         })
         .catch((e) => {
           if (!controller.signal.aborted) fail(e)
         })
     }
     return () => controller.abort()
-  }, [active.runId, store.id, fail])
-  const row = run?.rows.find((r) => r.id === rowId)
-  const source = info.datasets.find((d) => d.id === cfg.dataset)
+  }, [reportId, store.id, streaming, openWindows, fail])
+  const { row, loading: loadingRow, error: rowError, retry: retryRow } = useDetail(run, rangeIndex, rowId)
   const inputIssue =
     usePackage && hardware && !hardware.cards.some((g) => g.available)
-      ? tr('自动准备需要本机 CUDA 显卡处理行情，请改用远端已有项目。')
-      : dataIssue(cfg, source, checked, hasRemote, usePackage, localData || !hasRemote)
+      ? tr('自动准备需要本机有可用的 CUDA 显卡来处理行情。')
+      : dataIssue(
+          cfg,
+          source,
+          checked,
+          hasRemote,
+          usePackage,
+          localData || !hasRemote,
+          participating.every((c) => !c.node || c.gpu.usePackage),
+        )
   const disabled = starting
     ? tr('正在提交任务')
     : !hardware
@@ -516,10 +609,10 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
       : staleCards
         ? tr('已选显卡不可用，请重新选择')
         : !participating.length
-          ? tr('需要可用的 CUDA 显卡')
+          ? choices.length
+            ? tr('请选择可用显卡')
+            : tr('需要可用的 CUDA 显卡')
           : inputIssue || (validation ?? tr('正在校验策略'))
-  const [pending] = useState(() => getStorage<{ job: string; strategy: string } | null>('sdv-job', null))
-  const owner = useRef(pending)
   useEffect(() => {
     if (!pending || pending.job === initial.job?.id) return
     // A job may have finished while the tab was closed or reloading.
@@ -532,28 +625,43 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     owner.current = null
     setStorage('sdv-job', null)
   }, [pending, initial])
-  async function submit(confirmed = false) {
-    if (job || starting) return
+  async function submit(confirmed = false, resume?: string) {
+    if (job || starting || (confirmed && waitingForCopy)) return
+    if (
+      resume &&
+      (!report || report.id !== resume || isStale(cfg, report, source) || cfg.name !== report.config.name)
+    )
+      return
     if (!participating.length || disabled) {
       toast(disabled || tr('请选择可用显卡'), true)
       return
     }
     if ((hasRemote || selected.length > 1) && !confirmed) {
+      setResumeId(resume)
       setTransferOptions(noTransferOptions)
       open('run')
       return
     }
     setStarting(true)
-    close()
+    if (!syncView) close()
     try {
-      const task = await api<Job>(
-        'jobs',
-        jobPayload(cfg, participating, confirmed ? transferOptions : undefined),
-      )
+      const task = await api<Job>('jobs', {
+        ...jobPayload(
+          resume && report ? report.config : cfg,
+          participating,
+          confirmed ? runOptions : undefined,
+        ),
+        ...(info.streamLimit ? { stream: true, resume } : {}),
+      })
+      if (syncView) close()
       owner.current = { job: task.id, strategy: store.id }
       setStorage('sdv-job', owner.current)
       setJob(task)
     } catch (e) {
+      if (syncView) {
+        if (sync.rejectMarket(e)) return
+        close()
+      }
       fail(e)
     } finally {
       setStarting(false)
@@ -567,19 +675,34 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
       fail(e)
     }
   }
+  const pause = async () => {
+    if (!job?.stream) return
+    try {
+      await api<Job>('jobs/pause', { id: job.id })
+      setJob((current) => (current?.id === job.id ? { ...current, pausing: true } : current))
+    } catch (e) {
+      fail(e)
+    }
+  }
   useEffect(() => {
     if (!job?.id) return
     let stop = false,
       tid: number,
       failures = 0
+    const controller = new AbortController()
     const poll = async () => {
       try {
-        const next = await api<Job>('jobs/' + job.id)
+        const started = performance.now()
+        const next = await api<Job>('jobs/' + job.id, undefined, controller.signal, {
+          'X-Studio-Wait': '1',
+        })
         if (stop) return
         failures = 0
         if (next.state === 'running') {
           setJob(next)
-          tid = window.setTimeout(poll, 450)
+          // The server wakes on completion. Keep older servers and immediate
+          // responses at the same bounded polling rate.
+          tid = window.setTimeout(poll, Math.max(0, 450 - (performance.now() - started)))
           return
         }
         if (next.kind === 'mining') {
@@ -588,7 +711,11 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
           setJob(null)
           return
         }
-        if (next.state === 'done') {
+        if (
+          next.state === 'done' ||
+          next.state === 'paused' ||
+          (next.stream && next.state === 'error' && next.done > 0)
+        ) {
           const state = owner.current
           if (state && state.job === next.id) {
             save((s) => ({
@@ -596,15 +723,19 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
               list: s.list.map((x) => (x.id === state.strategy ? { ...x, runId: next.id } : x)),
             }))
           }
-          toast(tr('{0} · {1} 次回测已完成', templateName(next.name), next.total))
+          if (next.state === 'done') toast(tr('{0} · {1} 次回测已完成', templateName(next.name), next.total))
+          else toast(serviceText(next.message), next.state === 'error')
           api<Summary[]>('runs').then(updateHistory).catch(fail)
-        } else toast(serviceText(next.message), next.state === 'error')
+        } else {
+          toast(serviceText(next.message), next.state === 'error')
+          if (next.stream) api<Summary[]>('runs').then(updateHistory).catch(fail)
+        }
         setJob(null)
         owner.current = null
         setStorage('sdv-job', null)
       } catch (e) {
         if (!stop) {
-          if (job.kind === 'mining' && ++failures <= 3) {
+          if ((job.kind === 'mining' || job.stream) && ++failures <= 3) {
             tid = window.setTimeout(poll, failures * 800)
             return
           }
@@ -613,9 +744,10 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
         }
       }
     }
-    tid = window.setTimeout(poll, 150)
+    void poll()
     return () => {
       stop = true
+      controller.abort()
       clearTimeout(tid)
     }
   }, [job?.id, toast, fail])
@@ -643,10 +775,15 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
         setRowId(t.rowId ?? 0)
         setMode('draw')
         break
+      case 'trades':
+        setRowId(t.rowId ?? 0)
+        setTab('trades')
+        requestAnimationFrame(() => document.querySelector('.reports')?.scrollIntoView({ block: 'nearest' }))
+        break
       case 'ic':
         setRowId(t.rowId ?? 0)
-        setMode('ic')
-        setTab('ic')
+        setMode(run?.config.mode === 'signals' ? 'gain' : 'ic')
+        setTab(run?.config.mode === 'signals' ? 'trades' : 'ic')
         break
       case 'select':
         setRowId(a.rowId!)
@@ -740,10 +877,10 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
                   ? tr('检测显卡…')
                   : staleCards
                     ? tr('重新选择显卡')
-                    : picker.parallel
-                      ? tr('{0} 张已选', selected.length)
-                      : single
-                        ? cardName(single.gpu.name)
+                    : selected.length === 1
+                      ? cardName(selected[0].gpu.name)
+                      : choices.length
+                        ? tr('{0} 张已选', selected.length)
                         : tr('无可用 GPU')}
               </span>
               <ChevronDown size={13} />
@@ -792,6 +929,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
               config={cfg}
               info={info}
               open={openDialog}
+              selectMarket={(item) => selectDataset(item, 'keep')}
               saved={stored}
               job={job}
               cancel={cancel}
@@ -800,12 +938,23 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
               rangeDays={hasRemote && !localData ? undefined : checked?.rangeDays}
               undo={undo ? () => update({ extraRanges: undefined, ...undo }) : undefined}
             />
-            {picker.parallel && selected.length > 0 && !staleCards && (
+            <Checkpoint
+              job={job}
+              report={report}
+              pause={pause}
+              resume={() => void submit(false, report?.id)}
+              disabled={disabled}
+              stale={!!report && (isStale(cfg, report, source) || cfg.name !== report.config.name)}
+              restore={() => report && apply({ extraRanges: undefined, ...report.config })}
+            />
+            {selected.length > 0 && !staleCards && (
               <div className="gpu-work-summary">
                 <Gpu size={16} />
                 <strong>
                   {job && tr('下次回测 · ')}
-                  {participating.length > 1 ? tr('动态分配 · 已选 {0} 张', selected.length) : tr('单卡执行')}
+                  {participating.length > 1
+                    ? tr('智能多卡') + ' · ' + tr('已选 {0} 张', selected.length)
+                    : tr('单卡执行')}
                 </strong>
                 <span>
                   {participating
@@ -830,7 +979,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
                 <CircleAlert size={16} />
                 {staleCards
                   ? tr('部分已选显卡不可用。')
-                  : picker.parallel
+                  : choices.length
                     ? tr('请勾选至少一张可用显卡。')
                     : hardware.error
                       ? serviceText(hardware.error)
@@ -849,9 +998,15 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
               <div className="warning" role="alert">
                 <CircleAlert size={16} />
                 {inputIssue}
-                <button type="button" className="plain" onClick={() => open('settings')}>
-                  {tr('调整配置')} <ArrowRight size={14} />
-                </button>
+                {source && cfg.mode === 'top_k' && cfg.topK > source.count ? (
+                  <button type="button" className="plain" onClick={() => handle.current?.focus()}>
+                    {tr('因子编辑器')} <ArrowRight size={14} />
+                  </button>
+                ) : (
+                  <button type="button" className="plain" onClick={() => open('settings')}>
+                    {tr('调整配置')} <ArrowRight size={14} />
+                  </button>
+                )}
               </div>
             )}
             <div className="workspace">
@@ -868,35 +1023,51 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
               <Performance
                 run={run}
                 rangeIndex={rangeIndex}
-                changeRange={setRangeIndex}
+                changeRange={selectRange}
+                rowId={rowId}
                 row={row}
-                stale={!!run && isStale(cfg, run)}
+                stale={!!run && isStale(cfg, run, source)}
                 mode={mode}
                 change={setMode}
-                select={setRowId}
+                select={selectRow}
                 expand={() => open('chart')}
                 job={job}
+                loading={loadingRow}
+                error={rowError}
+                retry={retryRow}
                 revert={() => run && apply({ extraRanges: undefined, ...run.config })}
               />
             </div>
-            <Reports
-              key={run?.id}
-              report={report}
-              rangeIndex={rangeIndex}
-              changeRange={setRangeIndex}
-              row={row}
-              select={setRowId}
-              tab={tab}
-              setTab={setTab}
-              onApply={(r) =>
-                run &&
-                create({
-                  ...run.config,
-                  name: tr('{0} · 组合 {1}', strategyName(run.config), r.id + 1).slice(0, 60),
-                  axes: Object.entries(r.params).map(([name, v]) => ({ name, values: [v] })),
-                })
-              }
-            />
+            <section className="panel reports" aria-label={tr('回测报表')}>
+              <Reports
+                key={run?.id}
+                report={report}
+                rangeIndex={rangeIndex}
+                changeRange={selectRange}
+                rowId={rowId}
+                row={row}
+                select={selectRow}
+                tab={tab}
+                setTab={(value) => {
+                  chosen.current = true
+                  setTab(value)
+                }}
+                onApply={(r) =>
+                  run &&
+                  create({
+                    ...run.config,
+                    name: tr('{0} · 组合 {1}', strategyName(run.config), r.id + 1).slice(0, 60),
+                    axes: Object.entries(r.params).map(([name, v]) => ({ name, values: [v] })),
+                  })
+                }
+              />
+              {job && job.kind !== 'mining' && <JobProgress job={job} />}
+              {(job || reportId) && (
+                <Suspense fallback={null}>
+                  <BacktestGpu job={job} run={run} reportId={reportId} />
+                </Suspense>
+              )}
+            </section>
           </>
         )}
         <Suspense fallback={<Loading label={tr('正在打开页面')} />}>
@@ -904,6 +1075,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
             <Library
               items={store.list}
               info={info}
+              onCurveImported={addRiskFreeCurve}
               edit={(id, config) => update(config, true, id)}
               create={() => open('new')}
               template={() => open('templates')}
@@ -914,24 +1086,18 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
           )}
           {page === 'database' && (
             <DatabasePage
-              datasets={info.datasets}
+              datasets={library}
               current={cfg.dataset}
               references={datasetReferences}
               removed={(datasets) => {
-                setInfo((prev) => ({ ...prev, datasets }))
+                changeDatasets(datasets)
                 toast(tr('已删除本机行情副本'))
               }}
-              imported={(item) =>
-                setInfo((prev) => ({
-                  ...prev,
-                  datasets: [...prev.datasets.filter((d) => d.id !== item.id), item],
-                }))
-              }
+              imported={(item) => changeDatasets([...library.filter((d) => d.id !== item.id), item])}
               onUse={(item) => {
-                if (cfg.dataset !== item.id) {
-                  apply(datasetSelection(item, cfg.topK))
-                  toast(tr('已选用{0}，回测区间已切换为全部交易日', datasetName(item)))
-                }
+                const entry = info.templates.find((t) => t.mode === 'signals')
+                if (item.draft && cfg.mode !== 'signals' && entry) return fromTemplate(entry, item)
+                selectDataset(item, 'all')
                 go('work')
               }}
             />
@@ -940,6 +1106,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
           {page === 'devices' && (
             <DevicePage
               local={hardware}
+              sync={sync}
               nodes={info.nodes}
               picker={picker}
               refresh={() => getCards(true)}
@@ -991,7 +1158,10 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
                 ...cfg,
                 ...p,
                 axes: [],
-                code: tr('# 在下方编写因子，最后一行输出 score') + '\nscore = cs_rank(pct_change(close, 20))',
+                code:
+                  cfg.mode === 'signals'
+                    ? 'a = rolling_mean(close, 5)\nb = rolling_mean(close, 20)\nbuy = cross_up(a, b)\nsell = cross_down(a, b)'
+                    : 'score = cs_rank(pct_change(close, 20))\n\nportfolio = long_top_k(score, k=10, rebalance_every=5)',
               })
             }
             close={close}
@@ -1011,8 +1181,10 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
           <Settings
             config={cfg}
             apply={apply}
-            datasets={info.datasets}
-            changeDatasets={(datasets) => setInfo((i) => ({ ...i, datasets }))}
+            datasets={library}
+            changeDatasets={changeDatasets}
+            curves={info.riskFreeCurves}
+            onCurveImported={addRiskFreeCurve}
             references={datasetReferences}
             datesOnly={modal === 'dates'}
             close={close}
@@ -1072,7 +1244,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
           icon={PanelTop}
           close={close}
         >
-          <PeriodSwitch run={run} index={rangeIndex} change={setRangeIndex} />
+          <PeriodSwitch run={run} index={rangeIndex} change={selectRange} />
           <MetricsStrip row={row} />
           <Plot run={run} row={row} mode={mode} change={setMode} />
         </Modal>
@@ -1108,7 +1280,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
         </Modal>
       )}
       {modal === 'run' && (
-        <Modal title={tr('确认运行回测')} close={close} icon={Play}>
+        <Modal title={tr('确认运行回测')} close={close} icon={Play} busy={starting}>
           <div className="modal-body">
             <p>
               {tr(
@@ -1118,16 +1290,19 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
                 dateWindows(cfg).length,
               )}
             </p>
+            {syncView && <RunMarketStatus control={sync} checking={starting} />}
             <ul>
               {dateWindows(cfg).map((r) => (
                 <li key={rangeText(r)}>{rangeText(r)}</li>
               ))}
             </ul>
             <RunTargets
+              statusFor={sync.statusFor}
+              disabled={starting}
               cards={participating}
               tasks={tasks}
-              source={source && datasetName(source)}
-              options={transferOptions}
+              source={source && datasetLabel(source, strategyDatasets(info, cfg.mode))}
+              options={runOptions}
               change={setTransferOptions}
             />
             {selected.length > participating.length && (
@@ -1139,14 +1314,14 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
                 )}
               </p>
             )}
-            {disabled && <p className="error-text">{disabled}</p>}
+            {disabled && !starting && <p className="error-text">{disabled}</p>}
           </div>
-          <Actions close={close}>
+          <Actions close={close} busy={starting}>
             <button
               type="button"
-              disabled={!!disabled || !!job}
+              disabled={!!disabled || !!job || waitingForCopy}
               className="button primary"
-              onClick={() => submit(true)}
+              onClick={() => submit(true, resumeId)}
             >
               {tr('确认运行')}
             </button>
@@ -1180,6 +1355,14 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
             <p>
               {tr('使用行情字段、算子和算术运算组合因子。支持多行赋值，使用')} <code>score = ...</code>{' '}
               {tr('输出分数。参数值在网格中填写，未参与输出的参数需移除。')}
+            </p>
+            <p>
+              {tr('条件交易用 buy 和 sell 分别输出买入和卖出条件。可用 &、|、~ 组合条件，比较式需加括号。')}
+            </p>
+            <p>
+              {tr(
+                'stop_loss 和 take_profit 按价格涨跌幅填写，max_hold_days 按交易日填写。设为 0 或省略即可关闭。',
+              )}
             </p>
             <p>
               <kbd>Ctrl</kbd> + <kbd>Enter</kbd> {tr('运行回测')}　<kbd>Ctrl</kbd> + <kbd>Space</kbd>{' '}

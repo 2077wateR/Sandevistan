@@ -1,0 +1,100 @@
+.db-import-options {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 14px;
+  align-items: end;
+}
+.db-import-options > *,
+.db-import-options input {
+  min-width: 0;
+}
+.db-drop > button {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  width: 100%;
+  padding: 17px;
+  gap: 13px;
+  border: 1px dashed var(--input-border);
+  background: var(--subtle);
+  border-radius: 5px;
+  color: var(--text);
+}
+.db-drop > button > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.db-drop > button > svg,
+.db-schema a {
+  color: var(--accent);
+}
+.db-drop > button small {
+  display: block;
+  color: var(--muted);
+  margin-top: 3px;
+  font-size: 0.85rem;
+}
+.db-drop > button:is(:hover, :focus-visible),
+.db-drop[data-dragging] > button {
+  background: var(--weak);
+  border-color: var(--accent);
+}
+.db-schema {
+  border-top: 1px solid var(--rule);
+  padding-top: 13px;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.db-schema > div,
+.db-schema a {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.db-schema > div {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.db-schema :is(h3, code, dt) {
+  color: var(--text);
+}
+.db-schema dl {
+  display: grid;
+  grid-template-columns: fit-content(25%) minmax(0, 1fr);
+  gap: 8px 16px;
+  margin-block: 10px;
+  line-height: 1.7;
+}
+.db-schema dd {
+  margin: 0;
+}
+.db-schema code {
+  font: 0.88rem/1.6 var(--mono);
+  overflow-wrap: anywhere;
+}
+.db-example {
+  margin-block: 10px;
+  background: var(--subtle);
+  border-left: 2px solid var(--accent);
+  padding: 7px 12px;
+}
+.source-row:has(> .studio-select) {
+  flex-wrap: wrap;
+}
+.source-row:has(> .studio-select) .studio-select {
+  flex: 1 1 190px;
+}
+@media (max-width: 520px) {
+  .db-import-options {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .db-schema dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
+  }
+  .db-schema dt:not(:first-child) {
+    margin-top: 8px;
+  }
+}

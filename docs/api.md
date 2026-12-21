@@ -26,6 +26,26 @@ This reference groups the names exported by `import sandevistan as sdv`. The lin
 | [`cluster_grid_search`, `cluster_eval_factors`, `ClusterGridResult`](../sandevistan/cluster.py) | 在 Ray GPU Actor 上运行参数轴或因子构造函数，可将摘要写入 `.npy`。 / Distribute Cartesian grids or named builders to Ray GPU actors, with optional `.npy` summary output. |
 | [`quick_backtest`, `StrategyReport`](../sandevistan/easy.py) | 从 `MarketData` 和分数做组合回测，用 `.show(csv_path=...)` 查看并导出汇总 CSV，或用 `.to_dataframe()` 导出日序列（需 pandas）。 / Backtest a score against `MarketData`. Use `.show(csv_path=...)` to print and export the summary, or `.to_dataframe()` for the time series (pandas required). |
 | [`backtest`, `PortfolioConfig`, `BacktestResult`, `BacktestMetrics`](../sandevistan/backtest.py) | 从对齐的分数、收益标签和可交易掩码运行底层组合回测。 / Run the lower-level portfolio simulator from aligned scores, forward returns, and an optional tradability mask. |
+| [`signal_backtest`, `SignalResult`](../sandevistan/signals.py) | 在 CUDA 上逐标的回测买卖信号、风控规则和成交事件。 / Simulate per-instrument signals, exit rules and fills on CUDA. |
+
+### 条件交易 · Signal trading
+
+```python
+import torch
+import sandevistan as sdv
+
+close = torch.tensor([9., 10., 11., 12., 9.5, 9., 10.], device="cuda")[:, None]
+buy, sell = sdv.compute((sdv.cross_up(close, 10), sdv.cross_down(close, 10)))
+run = sdv.signal_backtest(buy, sell, close, fee_rate=0.0003, lag=1)
+print(run.events[0, :, 0].tolist())  # [0, 0, 0, 1, 0, 2]
+print(run.trades["trade_count"].item())  # 1
+```
+
+`close` 和可选布尔掩码 `tradable_mask` 的形状为 `[T,N]`。买卖信号形状相同，取 `[T,N]` 或 `[P,T,N]`，有限正值触发。每只标的初始资金等额，空仓只买入，持仓只卖出。冲突时卖出优先。默认 `lag=1`，按次日收盘成交，最后一个收盘价只结算。止损 `stop_loss`、止盈 `take_profit` 按相对入场价格的小数幅度设置，`max_hold_days` 按交易日计。三项默认关闭。详见 [Studio 执行口径](../studio/README.md#条件交易与成交明细)。
+
+Use CUDA tensors for all panels. Each instrument starts with the same cash and compounds independently. Supply matching entry and exit signals (finite, positive values trigger) on panels of shape `[T,N]` or `[P,T,N]` and prices of shape `[T,N]`. An exit overrides a simultaneous entry. An unavailable order is skipped on entry and carried forward on exit. Signals and price stops execute at the next close by default. The final close only marks the account. The optional holding limit counts rows since the fill and takes effect without an extra lag.
+
+`run.portfolio` 保留批次维度，`run.trades` 提供 `trade_count`、`trade_win_rate`、`payoff_ratio`、`avg_hold_days` 和 `open_positions`。前四项只统计已平仓交易。 / The portfolio always retains its batch dimension. Trade statistics exclude open lots except for the open count. Undefined ratios are NaN. Events have shape `[P,T-start-1,N]` and codes 0 (none), 1 (buy), 2 (sell), 3 (stop loss), 4 (take profit), 5 (expiry). Use `capture_events=False` to omit them.
 
 ### 参数与结果 · Parameters and results
 
@@ -47,6 +67,16 @@ Pass one `RemoteGPU` or a nonempty sequence to `remote_gpu`. The controller comp
 对允许保留输入的 Linux、WSL 或原生 Windows 远端可设置 `RemoteGPU(..., cache=True)`，按内容复用行情和内核并增量同步。指定 `scheduling="auto"` 后，工作量较小时可能只使用本机。第一张本机显卡的 `worker_stats` 中可查看 `scheduling`，各远端项的 `transfer` 记录传输量和缓存统计。详见[缓存和调度说明](remote-grid.md#可选的远端缓存和智能调度)。
 
 Use `RemoteGPU(..., cache=True)` only on trusted Linux, WSL or native Windows targets that may retain inputs and kernels. Use `scheduling="auto"` for cost-based selection before SSH. The first local entry in `worker_stats` records the scheduling decision. Each participating remote entry includes transfer and reuse statistics.
+
+### 多空选股比例 · Long and short selection
+
+在 `backtest`、`quick_backtest` 或 `PortfolioConfig` 中设置 `mode="long_short", long_pct=0.10, short_pct=0.15`，即可做多前 10%、做空后 15%。Python 接口要求同时传入两个正数，步长为 0.0001，合计不超过 1。省略两者时仍按 `quantiles` 取最高和最低两组。Studio 填写百分数 10 和 15，默认各 20%。
+
+Pass `mode="long_short", long_pct=0.10, short_pct=0.15` to `backtest`, `quick_backtest` or `PortfolioConfig` to go long the top 10% and short the bottom 15%. Supply both as positive multiples of 0.0001 that sum to at most 1, or omit both to use the outer quantile groups. Studio accepts 10 and 15 for this example and defaults to 20 on each side.
+
+每次调仓按有限因子值且可交易的标的数计算。多头数量向下取整，有候选时至少取一只。空头数量向上取整且不超过剩余数量。两侧独立等权，停牌仓位继续锁定。仅一只候选时只选入多头。
+
+At each rebalance, count tradable names with finite scores. Round the long count down, selecting at least one when available. Round the short count up and cap it at the remaining count. Each side is equally weighted after reserving its locked positions. A single eligible name goes to the long side only.
 
 ### 时间与收益口径 · Timing and returns
 
@@ -101,7 +131,7 @@ The operators below are package exports defined in the linked IR module. The Alp
 | --- | --- |
 | Expressions / 表达式 | `Expr`, `Param`, `param`, `ALPHA101` |
 | Elementwise / 逐元素 | `abs`, `exp`, `log`, `sqrt`, `sign`, `power`, `signedpower`, `minimum`, `maximum`, `where`, `eq`, `ne`, `gt`, `ge`, `lt`, `le`, `logical_and`, `logical_or`, `logical_not` |
-| Time series / 时序变换 | `delay`, `shift`, `diff`, `pct_change`, `ffill`, `cummax`, `drawdown` |
+| Time series / 时序变换 | `delay`, `shift`, `diff`, `pct_change`, `cross_up`, `cross_down`, `ffill`, `cummax`, `drawdown` |
 | Rolling / 滚动窗口 | `rolling_sum`, `rolling_mean`, `rolling_min`, `rolling_max`, `rolling_std`, `rolling_prod`, `rolling_cov`, `rolling_corr`, `ts_argmin`, `ts_argmax`, `ts_rank`, `decay_linear` |
 | Stateful indicators / 有状态指标 | `ema`, `ewm_mean`, `ewm_var`, `ewm_std`, `rsi`, `macd`, `trange`, `atr`, `bbands` |
 | Cross-section / 截面 | `cs_rank`, `cs_zscore`, `cs_demean`, `cs_scale`, `cs_winsorize`, `cs_neutralize` |

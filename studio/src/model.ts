@@ -2,19 +2,67 @@ import { tr, locale, listSeparator } from './i18n.ts'
 import { strategyName } from './display.ts'
 import { serviceText } from './serviceText.ts'
 export type Axis = { name: string; values: number[] }
-export type Template = { name: string; code: string; axes: Axis[]; description: string }
+export type Template = { name: string; code: string; axes: Axis[]; description: string; mode?: 'signals' }
 export type DateWindow = { start: string; end: string }
-export type Config = Omit<Template, 'description'> &
+export type RiskFreeCurve = DateWindow & { id: `curve-${string}`; name: string }
+export type RiskFreeCurveId = 'auto' | 'CNY' | 'USD' | RiskFreeCurve['id']
+export type Config = Omit<Template, 'description' | 'mode'> &
   DateWindow & {
     dataset: string
     extraRanges?: DateWindow[]
-    mode: 'top_k' | 'long_short'
+    mode: 'top_k' | 'long_short' | 'signals'
+    longPct?: number
+    shortPct?: number
     lag: 0 | 1
     topK: number
     feeBps: number
     rebalance: number
+    useBenchmark?: boolean
+    riskFreeCurve?: RiskFreeCurveId
   }
+// Strategies and reports saved before configurable cutoffs used the outer fifths.
+export const defaultTailPct = 20
+type Selection = Pick<Config, 'longPct' | 'shortPct'>
+type Execution = Selection & Pick<Config, 'mode' | 'topK' | 'rebalance'>
+
+export function editableStrategy(config: Config): Config {
+  if (
+    (config.mode !== 'top_k' && config.mode !== 'long_short') ||
+    typeof config.code !== 'string' ||
+    !config.code.trim() ||
+    /(?:^|;)[ \t]*portfolio\s*=/m.test(config.code) ||
+    config.axes.some((axis) => axis.name === 'portfolio') ||
+    config.code.split('\n').length >= 32
+  )
+    return config
+  const args =
+    config.mode === 'top_k'
+      ? `long_top_k(k=${config.topK}`
+      : `long_short(long_pct=${((config.longPct ?? defaultTailPct) / 100).toFixed(4)}, short_pct=${((config.shortPct ?? defaultTailPct) / 100).toFixed(4)}`
+  const code = `${config.code.trimEnd()}\n\nportfolio = ${args}, rebalance_every=${config.rebalance})`
+  return code.length <= 4096 ? { ...config, code } : config
+}
+
+export function portfolioLabel(cfg: Selection & Pick<Config, 'mode' | 'topK'>) {
+  if (cfg.mode === 'signals') return tr('条件交易')
+  return cfg.mode === 'top_k'
+    ? 'Top ' + cfg.topK
+    : tr('做多前 {0}% · 做空后 {1}%', cfg.longPct ?? defaultTailPct, cfg.shortPct ?? defaultTailPct)
+}
+export function selectionIssue({ longPct = defaultTailPct, shortPct = defaultTailPct }: Selection) {
+  if (
+    [longPct, shortPct].some(
+      (n) => !Number.isFinite(n) || n < 0.01 || n > 99.99 || Number(n.toFixed(2)) !== n,
+    )
+  )
+    return serviceText('做多和做空比例均须在 0.01% 至 99.99% 之间，最多两位小数')
+  return Math.round(longPct * 100) + Math.round(shortPct * 100) > 10000
+    ? serviceText('做多和做空比例之和不能超过 100%')
+    : ''
+}
+export type MarketGroup = 'CN' | 'US' | 'HK' | 'ETF' | 'other'
 export type Dataset = {
+  group?: MarketGroup
   id: string
   name: string
   start: string
@@ -24,6 +72,26 @@ export type Dataset = {
   fields: string[]
   rows?: number
   provider?: string
+  asOf?: string
+  supersedes?: string[]
+  format?: 'csv' | 'parquet'
+  custom?: boolean
+  draft?: boolean
+  revision?: string
+}
+// Pinned strategies continue to use their exact input instead of silently
+// switching to the new universe or trading calendar.
+export function availableDatasets(datasets: Dataset[], selected?: string) {
+  const replaced = new Set(datasets.flatMap((d) => (d.provider && !d.draft ? (d.supersedes ?? []) : [])))
+  return datasets.filter((d) => !d.provider || !replaced.has(d.id) || d.id === selected)
+}
+export const singleInstrument = (d: Dataset) => d.count === 1 && d.days >= 3 && d.fields.includes('close')
+export const usableDataset = (d: Dataset, mode: Config['mode']) =>
+  !d.draft || (mode === 'signals' && singleInstrument(d))
+export function strategyDatasets(info: Bootstrap, mode: Config['mode']) {
+  return mode === 'signals'
+    ? [...info.datasets, ...(info.draftDatasets ?? []).filter(singleInstrument)]
+    : info.datasets
 }
 export function datasetSelection(d: Dataset, topK: number): Partial<Config> {
   return { dataset: d.id, start: d.start, end: d.end, extraRanges: undefined, topK: Math.min(topK, d.count) }
@@ -39,6 +107,7 @@ export type GPU = {
   utilization?: number
   driver?: string
   capability: string
+  monitorId?: string
   probeWarning?: string
   projectIssue?: string
   usePackage?: boolean
@@ -65,11 +134,27 @@ export const confirmPlatform = (node: NodeConfig) =>
   autoPrepare(node) && nodePlatform(node) === 'windows' ? { confirmPlatform: 'windows' } : {}
 export type Devices = { cards: GPU[]; cuda: string | null; error: string | null }
 export type Choice = { gpu: GPU; node?: NodeConfig }
+// Jobs started by other clients can still report either scheduling policy.
+type MultiPolicy = 'auto' | 'guided'
+export const policyName = (mode: MultiPolicy) => (mode === 'auto' ? tr('智能多卡') : tr('强制多卡'))
 export type DeviceWork = {
   node: string | null
   ordinal: number
   done: number
   total: number
+  phase?: 'starting' | 'probe' | 'running' | 'retired' | 'idle'
+  probeCount?: number
+  probeSeconds?: number
+  readySeconds?: number
+  samples?: number
+  rate?: number
+}
+export function deviceSpeed(d: DeviceWork) {
+  if (d.phase === 'starting') return serviceText('正在校验或创建远端运行包')
+  if (d.phase === 'probe') return tr('首批实测中 · {0} 组', d.probeCount ?? 0)
+  if (d.rate === undefined) return ''
+  const speed = tr('{0} 组/秒', d.rate.toLocaleString(locale, { maximumFractionDigits: d.rate < 1 ? 3 : 1 }))
+  return d.phase === 'retired' ? speed + ' · ' + tr('已停止派发') : speed
 }
 export type TransferStats = {
   sent: number
@@ -84,8 +169,17 @@ export type TransferStats = {
   patches: number
   misses: number
   unsaved: number
+  residentBytes?: number
+  residentPrograms?: number
+  dailyBytes?: number
+  dailyVersion?: string
+  remoteFactors?: number
+  localFactors?: number
 }
 type Routing = {
+  mode?: MultiPolicy
+  live?: boolean
+  probe?: number
   dispatch?: 'guided' | 'single'
   reason: string
   selected: number
@@ -101,6 +195,7 @@ export type DeviceResult = DeviceWork & {
 }
 export type Job = {
   kind?: 'mining'
+  startedAt?: number
   revision?: number
   calls?: number
   id: string
@@ -108,7 +203,11 @@ export type Job = {
   done: number
   total: number
   message: string
-  state: 'running' | 'cancelled' | 'done' | 'error'
+  state: 'running' | 'cancelled' | 'done' | 'error' | 'paused'
+  stream?: boolean
+  pausing?: boolean
+  restored?: number
+  counts?: number[]
   devices?: (DeviceWork & { message: string })[]
   scheduling?: Routing
 }
@@ -138,6 +237,21 @@ export const metricLabels = {
   get avg_turnover() {
     return tr('日均换手率')
   },
+  get trade_count() {
+    return tr('平仓笔数')
+  },
+  get trade_win_rate() {
+    return tr('交易胜率')
+  },
+  get payoff_ratio() {
+    return tr('盈亏比')
+  },
+  get avg_hold_days() {
+    return tr('平均持仓天数')
+  },
+  get open_positions() {
+    return tr('期末持仓数')
+  },
   get ic_mean() {
     return tr('平均 IC')
   },
@@ -165,15 +279,43 @@ export const metricLabels = {
 }
 export type Field = keyof typeof metricLabels
 export type Metrics = Record<Field, Metric>
+export const signalFields: Field[] = [
+  'trade_count',
+  'trade_win_rate',
+  'payoff_ratio',
+  'avg_hold_days',
+  'open_positions',
+]
+export const signalGrid: Field[] = ['total', 'annual_return', 'sharpe', 'max_drawdown', ...signalFields]
+export function reportFields(mode: Config['mode']) {
+  const fields = Object.keys(metricLabels) as Field[]
+  if (mode !== 'signals') return fields.filter((k) => !signalFields.includes(k))
+  return fields.filter((k) => !k.includes('ic') && !['valid_days', 'rank_valid_days'].includes(k))
+}
+export function reportLabel(field: Field, mode: Config['mode']) {
+  return field === 'win_rate' && mode === 'signals' ? tr('日胜率') : metricLabels[field]
+}
 export type Mode = 'gain' | 'draw' | 'daily' | 'ic' | 'rankIc' | 'turnover'
-export type Row = {
+export type Brief = {
   id: number
   params: Record<string, number>
   metrics: Metrics
+  preview?: Metric[]
+}
+export type Row = Brief & {
   curves: Record<Mode, Metric[]>
   periods: Record<string, number>
 }
 type ReportBase = {
+  stream?: boolean
+  state?: 'paused' | 'running' | 'done'
+  paged?: boolean
+  done?: number
+  total?: number
+  counts?: number[]
+  restored?: number
+  count?: number
+  bestId?: number | null
   mining?: {
     engine?: string
     studyId: string
@@ -194,17 +336,22 @@ type ReportBase = {
   transfer?: TransferStats
 }
 export type Summary = ReportBase & { best: Metrics; params: Record<string, number>; count: number }
-export type PeriodResult = {
+export type PeriodResult<R extends Brief = Row> = {
   dates: string[]
   baseDate: string
-  benchmark: Record<'gain' | 'draw' | 'daily', number[]>
-  rows: Row[]
+  benchmark: Record<'gain' | 'draw' | 'daily', number[]> | null
+  riskFree?:
+    | { annualRate: number; currency: 'CNY' | 'USD'; date: string; tenor: string }
+    | { annualRate: number; curveName: string; date: string; tenor?: string }
+    | { annualRate: 0; reason: 'market' | 'coverage'; curveName?: string; currency?: 'CNY' | 'USD' }
+  rows: R[]
 }
-export type Run = ReportBase &
-  PeriodResult & {
+export type Run<R extends Brief = Row> = ReportBase &
+  PeriodResult<R> & {
     ordinal: number
-    extraResults?: (DateWindow & PeriodResult)[]
+    extraResults?: (DateWindow & PeriodResult<R>)[]
   }
+export type RunView = Run<Row | Brief>
 export type AiOptions = {
   local: boolean
   source: 'none' | 'env' | 'saved'
@@ -220,9 +367,13 @@ export type Bootstrap = {
   nodes: NodeConfig[]
   templates: Template[]
   datasets: Dataset[]
+  draftDatasets?: Dataset[]
+  riskFreeCurves?: RiskFreeCurve[]
   fields: string[]
   functions: Record<string, [string, string]>
   limit: number
+  streamLimit?: number
+  axisLimit?: number
   history: Summary[]
   job: Job | null
   ai: AiOptions
@@ -231,6 +382,7 @@ export type Check = {
   count: number
   warmup: number
   fields: string[]
+  strategy?: Execution
   rangeIssue?: string
   rangeDays?: number[]
 }
@@ -254,7 +406,7 @@ export type DialogName =
   | 'more'
   | 'devices'
   | 'data'
-export type Tab = 'grid' | 'ranges' | 'heat' | 'ic' | 'months' | 'days'
+export type Tab = 'grid' | 'ranges' | 'heat' | 'ic' | 'trades' | 'months' | 'days'
 export type Proposal = {
   text: string
   tool?: import('./mining.ts').ChatTool
@@ -281,6 +433,7 @@ export type Proposal = {
     | 'grid'
     | 'settings'
     | 'ic'
+    | 'trades'
   rowId?: number
   patch?: Partial<Config>
   new?: boolean
@@ -325,12 +478,12 @@ export function splitRange({ start, end }: DateWindow, by: 'year' | 'quarter') {
   return result
 }
 
-export function periodView(run: Run, index: number): Run {
+export function periodView<R extends Brief>(run: Run<R>, index: number): Run<R> {
   const part = run.extraResults?.[index - 1]
-  return part ? { ...run, ...part } : run
+  return part ? { ...run, ...part, riskFree: part.riskFree } : run
 }
 
-export const bestRow = (run: Run) =>
+export const bestRow = (run: RunView) =>
   run.rows.reduce((a, b) => ((b.metrics.sharpe ?? -Infinity) > (a.metrics.sharpe ?? -Infinity) ? b : a))
 export const num = (value: Metric, digits = 2) =>
   value === null || !Number.isFinite(value) ? '—' : value.toFixed(digits)
@@ -338,9 +491,15 @@ export function pct(v: Metric, sign = false, digits = 2) {
   return v == null || !Number.isFinite(v) ? '—' : (sign && v > 0 ? '+' : '') + (v * 100).toFixed(digits) + '%'
 }
 export function metric(field: Field, value: Metric) {
-  if (value === null) return '—'
+  if (value == null || !Number.isFinite(value)) return '—'
+  if (field === 'avg_hold_days') return num(value, 2)
+  if (field === 'open_positions' || field === 'trade_count') return num(value, 0)
   if (field === 'max_drawdown') return pct(-value)
-  if (['win_rate', 'avg_turnover', 'annual_vol', 'ic_win_rate', 'rank_ic_win_rate'].includes(field))
+  if (
+    ['win_rate', 'trade_win_rate', 'avg_turnover', 'annual_vol', 'ic_win_rate', 'rank_ic_win_rate'].includes(
+      field,
+    )
+  )
     return pct(value)
   if (field === 'total' || field === 'annual_return') return pct(value, true)
   return num(value, field.includes('days') ? 0 : field.includes('ic') ? 4 : 2)
@@ -375,7 +534,14 @@ export function distinctCards(cards: Choice[]) {
   })
 }
 
-export type TransferOptions = { cache: boolean }
+export function byteSize(bytes: number) {
+  if (bytes < 1000) return bytes + ' B'
+  if (bytes < 1e6) return (bytes / 1000).toFixed(2) + ' KB'
+  if (bytes < 1e9) return (bytes / 1e6).toFixed(2) + ' MB'
+  return (bytes / 1e9).toFixed(2) + ' GB'
+}
+
+export type TransferOptions = { cache: boolean; replicas?: Record<string, string> }
 export const noTransferOptions: TransferOptions = { cache: false }
 
 export function jobPayload(config: Config, cards: Choice[], options = noTransferOptions) {
@@ -391,11 +557,14 @@ export function jobPayload(config: Config, cards: Choice[], options = noTransfer
           ...confirmPlatform(node),
           ...(gpu.usePackage ? { confirmPackage: config.dataset } : {}),
           ...(gpu.usePackage && options.cache ? { confirmCache: config.dataset } : {}),
+          ...(gpu.usePackage && options.replicas?.[node.id]
+            ? { confirmReplica: options.replicas[node.id] }
+            : {}),
         }
       : {}),
   }))
   if (devices.length === 1) return { config, ...devices[0] }
-  return { config, devices, scheduling: 'auto' }
+  return { config, devices, scheduling: 'auto' as const }
 }
 export const paramsText = (p: Record<string, number>) =>
   Object.entries(p)
@@ -403,11 +572,19 @@ export const paramsText = (p: Record<string, number>) =>
     .join('  ·  ') || tr('固定因子')
 export const errorText = (e: unknown) => (e instanceof Error ? e.message : tr('操作失败，请重试'))
 export const message = (e: unknown) => serviceText(errorText(e))
-export function isStale(cfg: Config, run: Run) {
+export function isStale(cfg: Config, run: RunView, source?: Dataset) {
   const { config } = run
-  const settings = ['code', 'dataset', 'start', 'end', 'mode', 'topK', 'rebalance', 'feeBps', 'lag'] as const
+  const settings = ['dataset', 'start', 'end', 'mode', 'rebalance', 'feeBps', 'lag'] as const
   return (
+    run.source?.revision !== source?.revision ||
     settings.some((key) => cfg[key] !== config[key]) ||
+    editableStrategy(cfg).code !== editableStrategy(config).code ||
+    (cfg.mode === 'top_k' && cfg.topK !== config.topK) ||
+    (cfg.useBenchmark ?? true) !== (config.useBenchmark ?? true) ||
+    (cfg.riskFreeCurve ?? 'auto') !== (config.riskFreeCurve ?? 'auto') ||
+    (cfg.mode === 'long_short' &&
+      ((cfg.longPct ?? defaultTailPct) !== (config.longPct ?? defaultTailPct) ||
+        (cfg.shortPct ?? defaultTailPct) !== (config.shortPct ?? defaultTailPct))) ||
     (cfg.extraRanges?.length ?? 0) !== (config.extraRanges?.length ?? 0) ||
     cfg.extraRanges?.some((r, i) => {
       const saved = config.extraRanges?.[i]
@@ -423,12 +600,13 @@ export function dataIssue(
   remote: boolean,
   usePackage = false,
   needsLocalData = !remote || usePackage,
+  allowReplica = false,
 ) {
-  if (remote && cfg.dataset.startsWith('csv-'))
-    return tr('导入的 CSV 只保存在本机，请选择本机显卡或其他行情。')
+  if (remote && cfg.dataset.startsWith('csv-') && !allowReplica)
+    return tr('CSV、Parquet、下载行情和自建数据集仅支持本机显卡或已同步的自动准备节点。')
   if (!needsLocalData) return ''
   if (!source) return tr('当前策略引用的数据集不可用，请重新导入或选择其他行情。')
-  if (usePackage && source.count > 8192) return tr('轻量运行包最多支持 8192 个标的，请改用已有项目。')
+  if (usePackage && source.count > 8192) return tr('轻量运行包最多支持 8192 个标的，请缩小股票池。')
   const dates = rangeIssue(cfg, source)
   if (dates) return dates
   if (cfg.mode === 'top_k' && cfg.topK > source.count)
@@ -462,11 +640,11 @@ export function parseValues(raw: string) {
   if (values.length !== new Set(values).size) throw Error(tr('请移除重复的参数值'))
   return values
 }
-export function rangeValues(begin: string, end: string, step: string) {
+export function rangeValues(begin: string, end: string, step: string, limit = 256) {
   if (![begin, end, step].every((s) => s.trim() && Number.isFinite(+s)) || +step <= 0 || +begin > +end)
     throw Error(tr('结束值应不小于起始值，步长应为正数'))
   const count = Math.floor((+end - +begin) / +step + 1e-9) + 1
-  if (count > 256) throw Error(tr('范围超过 256 个值'))
+  if (count > limit) throw Error(tr('单个参数最多支持 {0} 个取值', limit))
   const values = Array.from({ length: count }, (_, i) => Number((+begin + i * +step).toPrecision(12)))
   if (values.some((n) => Math.abs(n) > 1e12)) throw Error(tr('参数值绝对值不能超过 10¹²'))
   if (new Set(values).size !== count) throw Error(tr('步长过小，候选值重复'))
@@ -487,8 +665,8 @@ export function csvText(rows: (string | number | null)[][]) {
       .join('\r\n')
   )
 }
-export function periodsCsv(run: Run) {
-  const fields = Object.keys(metricLabels) as Field[]
+export function periodsCsv(run: RunView) {
+  const fields = reportFields(run.config.mode)
   const axes = run.config.axes.map((a) => a.name)
   return csvText([
     [
@@ -519,45 +697,60 @@ export function periodsCsv(run: Run) {
   ])
 }
 
-export function exportCsv(run: Run, row: Row, tab: Tab, rangeIndex = 0) {
-  if (tab === 'ranges') {
-    download(
-      periodsCsv(run),
-      tr('{0}_时段对比_全量网格.csv', strategyName(run.config)),
-      'text/csv;charset=utf-8',
-    )
-    return
-  }
+export function exportCsv(run: RunView, row: Row, tab: Exclude<Tab, 'trades'>, rangeIndex = 0) {
   const range = dateWindows(run.config)[rangeIndex]
   const suffix = run.extraResults?.length ? '_' + range.start + '_' + range.end : ''
+  const scope = {
+    grid: tr('全量网格'),
+    heat: tr('参数热图_全量网格'),
+    ic: tr('因子分析'),
+    days: tr('逐日明细_{0}', idLabel(row.id)),
+    months: tr('月度收益_{0}', idLabel(row.id)),
+  }
+  const name =
+    tab === 'ranges'
+      ? tr('{0}_时段对比_全量网格.csv', strategyName(run.config))
+      : strategyName(run.config) + '_' + scope[tab] + suffix + '.csv'
+  if (run.paged && tab !== 'days' && tab !== 'months') {
+    if (run.state !== 'done') return
+    const link = document.createElement('a')
+    link.download = name
+    const query = new URLSearchParams({ window: String(rangeIndex), view: tab, lang: locale })
+    link.href = '/api/runs/' + run.id + '/export?' + query
+    link.click()
+    return
+  }
+  if (tab === 'ranges') {
+    download(periodsCsv(run), name, 'text/csv;charset=utf-8')
+    return
+  }
   run = periodView(run, rangeIndex)
-  const headers = Object.keys(metricLabels) as Field[]
+  const headers = reportFields(run.config.mode)
   const fields = tab === 'ic' ? headers.filter((x) => x.includes('ic') || x.includes('days')) : headers
   const axes = run.config.axes.map((a) => a.name)
   let values: (string | number | null)[][]
   if (tab === 'days') {
+    const { benchmark } = run
     values = [
       [
         tr('日期'),
         tr('累计收益'),
-        tr('等权基准累计收益'),
+        ...(benchmark ? [tr('等权基准累计收益')] : []),
         tr('当日收益'),
-        tr('等权基准当日收益'),
+        ...(benchmark ? [tr('等权基准当日收益')] : []),
         tr('回撤'),
         tr('换手率'),
-        'IC',
-        'Rank IC',
+        ...(run.config.mode === 'signals' ? [] : ['IC', 'Rank IC']),
       ],
       ...run.dates.map((d, i) => [
         d,
         row.curves.gain[i],
-        run.benchmark.gain[i],
+        ...(benchmark ? [benchmark.gain[i]] : []),
         row.curves.daily[i],
-        run.benchmark.daily[i],
+        ...(benchmark ? [benchmark.daily[i]] : []),
         row.curves.draw[i],
         row.curves.turnover[i],
-        row.curves.ic[i],
-        row.curves.rankIc[i],
+        ...(run.config.mode === 'signals' ? [] : [row.curves.ic[i], row.curves.rankIc[i]]),
       ]),
     ]
   } else if (tab === 'months') {
@@ -572,18 +765,7 @@ export function exportCsv(run: Run, row: Row, tab: Tab, rangeIndex = 0) {
       ]),
     ]
   }
-  const scope = {
-    grid: tr('全量网格'),
-    heat: tr('参数热图_全量网格'),
-    ic: tr('因子分析'),
-    days: tr('逐日明细_{0}', idLabel(row.id)),
-    months: tr('月度收益_{0}', idLabel(row.id)),
-  }
-  download(
-    csvText(values),
-    strategyName(run.config) + '_' + scope[tab] + suffix + '.csv',
-    'text/csv;charset=utf-8',
-  )
+  download(csvText(values), name, 'text/csv;charset=utf-8')
 }
 export function download(data: string, name: string, type: string) {
   const url = URL.createObjectURL(new Blob([data], { type }))
@@ -612,8 +794,33 @@ export function readStrategy(text: string): Config {
     throw Error(tr('请选择从策略库导出的 JSON 策略文件'))
   }
   // Import only editable strategy values. Never trust device or report references from a file.
-  const { name, code, axes, dataset, start, end, extraRanges, topK, mode, feeBps, rebalance, lag } =
-    doc.config
+  const {
+    name,
+    code,
+    axes,
+    dataset,
+    start,
+    end,
+    extraRanges,
+    topK,
+    mode,
+    longPct,
+    shortPct,
+    feeBps,
+    rebalance,
+    lag,
+    useBenchmark,
+    riskFreeCurve,
+  } = doc.config
+  const issue = selectionIssue({ longPct, shortPct })
+  if (issue) throw Error(issue)
+  if (useBenchmark !== undefined && typeof useBenchmark !== 'boolean')
+    throw Error(serviceText('对照基准设置无效'))
+  if (
+    riskFreeCurve !== undefined &&
+    (typeof riskFreeCurve !== 'string' || !/^(?:auto|CNY|USD|curve-[a-f0-9]{24})$/.test(riskFreeCurve))
+  )
+    throw Error(serviceText('年化无风险利率来源无效'))
   if (!Array.isArray(axes) || axes.some((a) => !a || !Array.isArray(a.values)))
     throw Error(tr('参数网格格式无效'))
   if (
@@ -635,21 +842,45 @@ export function readStrategy(text: string): Config {
       : {}),
     topK,
     mode,
+    ...(longPct !== undefined ? { longPct } : {}),
+    ...(shortPct !== undefined ? { shortPct } : {}),
     feeBps,
     rebalance,
     lag,
+    ...(useBenchmark !== undefined ? { useBenchmark } : {}),
+    ...(riskFreeCurve !== undefined ? { riskFreeCurve } : {}),
   }
 }
-export async function api<T>(path: string, data?: unknown, signal?: AbortSignal): Promise<T> {
+export type MarketIssues = Record<string, 'sync' | 'project' | 'unavailable' | 'busy'>
+export class MarketCheckError extends Error {
+  issues: MarketIssues
+  constructor(reason: string, issues: MarketIssues) {
+    super(reason)
+    this.issues = issues
+  }
+}
+export async function api<T>(
+  path: string,
+  data?: unknown,
+  signal?: AbortSignal,
+  headers?: HeadersInit,
+): Promise<T> {
   const upload = data instanceof File
+  const uploadHeaders = new Headers(headers)
+  if (upload) {
+    uploadHeaders.set('X-Studio', '1')
+    if (!uploadHeaders.has('X-Filename'))
+      uploadHeaders.set(
+        'X-Filename',
+        encodeURIComponent(data.name.replace(/\.(csv|parquet|parquest|pq)$/i, '')),
+      )
+  }
   const options: RequestInit =
     data === undefined
-      ? {}
+      ? { headers }
       : {
           method: 'POST',
-          headers: upload
-            ? { 'X-Studio': '1', 'X-Filename': encodeURIComponent(data.name.replace(/\.csv$/i, '')) }
-            : { 'X-Studio': '1', 'Content-Type': 'application/json' },
+          headers: upload ? uploadHeaders : { 'X-Studio': '1', 'Content-Type': 'application/json' },
           body: upload ? data : JSON.stringify(data),
         }
   let response: Response
@@ -661,6 +892,7 @@ export async function api<T>(path: string, data?: unknown, signal?: AbortSignal)
   }
   if (!response.headers.get('Content-Type')?.includes('application/json')) throw Error('未连接本机工作台服务')
   const json = await response.json()
+  if (response.status === 409 && json.marketIssues) throw new MarketCheckError(json.error, json.marketIssues)
   if (!response.ok) throw Error(json.error || tr('请求失败'))
   return json
 }

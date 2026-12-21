@@ -516,6 +516,20 @@ def shift(x, periods: int) -> Expr:
 delay = shift
 
 
+def cross_up(x, y) -> Expr:
+    """One on a move from x <= y to x > y on adjacent bars, zero otherwise."""
+    spread = _wrap(x) - y
+    previous = delay(spread, 1)
+    # A division by zero can produce an infinite indicator. Neither side
+    # of a crossover may use such a quote as an edge.
+    return (previous > -math.inf) & (previous <= 0) & (spread > 0) & (spread < math.inf)
+
+
+def cross_down(x, y) -> Expr:
+    """One on a move from x >= y to x < y on adjacent bars, zero otherwise."""
+    return cross_up(y, x)
+
+
 def rolling_mean(x, window: int) -> Expr:
     """Compute a trailing mean requiring a complete, non-NaN window."""
     _check_int("window", window, 1)

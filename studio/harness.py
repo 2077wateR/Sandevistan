@@ -8,10 +8,11 @@ import json
 import re
 from datetime import date, timedelta
 
-from . import agent_skills, jobs, market
-from .engine import validate
+from . import agent_skills, jobs, market, stream_store
+from .engine import portfolio_patch, strategy_config, validate
 from .plugins.rdagent import research, service
 from .records import file_lock
+from .templates import CROSS_TEMPLATES
 
 READ_TOOLS = {
     "list_datasets": "以下是工作台中的行情数据。",
@@ -58,7 +59,7 @@ BACKTEST = re.compile(
     re.IGNORECASE,
 )
 GRID = re.compile(
-    r"网格搜索|参数搜索|(?:寻找|找到|搜索|优化|跑).{0,8}(?:最佳|最优)?参数(?:组合)?(?!网格)|grid search|parameter sweep",
+    r"网格搜索|网格回测|参数搜索|(?:寻找|找到|搜索|优化|跑).{0,8}(?:最佳|最优)?参数(?:组合)?(?!网格)|grid search|parameter sweep",
     re.IGNORECASE,
 )
 FOLLOW = re.compile(
@@ -70,7 +71,8 @@ ANALYZE = re.compile(
 )
 GENERATE = re.compile(r"生成|设计|写一|编写|创建|提出|构建|generate|create|design|write", re.IGNORECASE)
 TEMPLATES = (
-    ("双均线|均线交叉|moving average crossover", 1),
+    *CROSS_TEMPLATES,
+    ("双均线", 1),
     ("macd", 3),
     ("rsi|相对强弱", 4),
     ("低波动", 2),
@@ -116,6 +118,8 @@ EDIT_KEYS = CONFIG_KEYS - {"dataset", "extraRanges"}
 def _source(text, cfg, changes):
     """Resolve a local dataset by name. Never send the catalog to a provider."""
     datasets = market.datasets()
+    if cfg.get("mode") == "signals":
+        datasets += [d for d in market.datasets(include_drafts=True) if d.get("draft") and market.single_instrument(d)]
     compact = re.sub(r"\s+", "", text.casefold())
     matches = [s for s in datasets if re.sub(r"\s+", "", s["name"].casefold()) in compact]
     if not matches:
@@ -183,6 +187,9 @@ def _prior(ref):
         if ref.get("kind") == "backtest":
             path = jobs.run_path(ref.get("id"))
             with file_lock:
+                if path.with_suffix(".sqlite").is_file():
+                    with stream_store.reader(path.with_suffix(".sqlite")) as db:
+                        return stream_store.summary(db)["config"], {}, None
                 if not path.with_suffix(".gz").is_file():
                     raise FileNotFoundError
                 run = json.loads(path.with_suffix(".json").read_bytes())
@@ -210,7 +217,8 @@ def _draft_context(draft):
     base = draft.get("baseline", {"code": "close", "axes": []})
     if not isinstance(base, dict) or set(base) != {"code", "axes"}:
         raise ValueError("请检查参考策略的公式与参数")
-    cfg = {k: draft["settings"].get(k) for k in PORTFOLIO_KEYS} | {"name": "RD-Agent", "lag": 1, **base}
+    cfg = {k: draft["settings"][k] for k in PORTFOLIO_KEYS if k in draft["settings"]}
+    cfg.update(name="RD-Agent", lag=1, **base)
     validate(cfg)
     return cfg
 
@@ -248,7 +256,7 @@ def _research_plan(text, cfg, prior, baseline):
             goal = prior["goal"] + "\n" + text
     draft = {
         "goal": goal,
-        "settings": {k: cfg[k] for k in PORTFOLIO_KEYS} | {"lag": 1},
+        "settings": {k: cfg[k] for k in PORTFOLIO_KEYS if k in cfg} | {"lag": 1},
         "objective": objective,
         "rounds": rounds,
         "batch": batch,
@@ -293,11 +301,11 @@ def _read_result(text, ref):
     lookup = {"runId": identifier}
     if period:
         lookup["rangeIndex"] = period
-    run, _ = assistant._context(lookup)
+    run, selected = assistant._context(lookup)
     if not run:
         raise ValueError("关联记录已删除，请重新选择")
     # Use the same main-period selection as jobs.persist and the chat card.
-    best = max(
+    best = selected if run.get("stream") else max(
         run["rows"],
         key=lambda r: r["metrics"]["sharpe"] if r["metrics"]["sharpe"] is not None else -float("inf"),
     )
@@ -509,7 +517,7 @@ def route(body, cfg, *, suggested=None, patch=None, earlier=None, goal=None, obj
         if not isinstance(proposal, dict) or set(proposal) - CONFIG_KEYS:
             raise ValueError("请求格式无效")
         cfg.update(proposal)
-        validate(cfg)
+        validate(cfg, stream=True)
     if earlier and not (changing or use_ref):
         # Only a real previous user question can supply date/budget defaults. A model
         # argument is never a device selection, an execution flag, or a transfer grant.
@@ -517,10 +525,12 @@ def route(body, cfg, *, suggested=None, patch=None, earlier=None, goal=None, obj
         if optimize:
             prior = _research_plan(earlier, cfg, {}, False)
             prior.pop("goal")
-    changes = assistant._edits(text, cfg.get("axes", []))
+    changes = portfolio_patch(cfg, assistant._edits(text, cfg.get("axes", [])))
     source = _source(text, cfg, changes)
     count = _count(text, N + r"\s*(?:张\s*(?:显卡|卡|gpu)|卡|gpus?)", 0)
     if optimize and not grid:
+        if cfg.get("mode") == "signals":
+            return {"text": "条件交易可用参数网格比较买卖规则和风控参数。因子挖掘需要输出 score 的选股策略。", "target": "grid"}
         baseline = bool(
             use_ref
             or body.get("proposal")
@@ -548,14 +558,19 @@ def route(body, cfg, *, suggested=None, patch=None, earlier=None, goal=None, obj
             # A live reference is for conversation only, never part of the model request.
             result["tool"]["reference"] = {"kind": "research", "id": ref["id"], "factor": candidate["id"]}
         return result
-    supplied = re.search(r"(?<![a-zA-Z0-9_])((?:score|factor)\s*=(?!=)[^\n]+)", text)
+    supplied = re.search(
+        r"(?<![a-zA-Z0-9_])((?:score|factor)\s*=(?!=)[^\n]+(?:\n[ \t]*\n?[ \t]*portfolio\s*=[^\n]+)?)",
+        text,
+    )
     if supplied:
         # The same restricted compiler validates chat input and editor code.
         code = re.sub(r"(?:[，。 ]*(?:并)?(?:帮我)?(?:回测|跑一下)(?:一下)?)?[。！! ]*$", "", supplied[1])
         axes = [a for a in cfg["axes"] if re.search(r"\b" + re.escape(a["name"]) + r"\b", code)]
         cfg.update(name="Studio · " + code[:48], code=code, axes=axes)
+        if cfg["mode"] == "signals":
+            cfg["mode"] = "long_short"
     elif patch:
-        cfg.update({k: v for k, v in patch.items() if k in ("name", "code", "axes")})
+        cfg.update({k: v for k, v in patch.items() if k in ("name", "code", "axes", "mode")})
     elif (
         not use_ref
         and not (body.get("proposal") and follow)
@@ -563,7 +578,7 @@ def route(body, cfg, *, suggested=None, patch=None, earlier=None, goal=None, obj
     ):
         index = next((i for pattern, i in TEMPLATES if re.search(pattern, text, re.IGNORECASE)), None)
         if index is not None:
-            cfg.update(assistant._template_proposal(text, index)["patch"])
+            cfg.update(assistant._template_proposal(text, index, cfg["mode"])["patch"])
         elif GENERATE.search(text):
             if body.get("useModel") is True and not suggested:
                 return None
@@ -573,13 +588,15 @@ def route(body, cfg, *, suggested=None, patch=None, earlier=None, goal=None, obj
         if "patch" not in result:
             return result
         cfg.update(result["patch"])
-    formula = validate(cfg)
+    if cfg["mode"] == "signals":
+        cfg["rebalance"] = 1
+    formula = validate(cfg, stream=True)
     if not source["start"] <= cfg["start"] < cfg["end"] <= source["end"]:
         raise ValueError("请选择数据集内有效的研究区间")
     return _tool(
         "run_grid_search" if grid else "run_backtest",
         "核对策略和计算资源后，可直接在这里运行回测。",
-        config=cfg,
+        config=strategy_config(cfg, formula),
         count=len(formula.combos),
         requestedCards=count,
     )

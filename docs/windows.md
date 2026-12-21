@@ -32,7 +32,7 @@ cd D:\SDV\Sandevistan-Windows-x64-offline
 .\studio\start.cmd
 ```
 
-仅需安装或暂时没有可用显卡时可执行 `.\install-windows.cmd --no-check`。本机的 GPU 计算依旧需要 NVIDIA CUDA。Studio 允许离线编辑策略。要使用多张显卡，在「计算资源」中切换到「多卡并行」，勾选显卡并在运行前核对参与计算的设备。也可使用下文的 Python 接口。
+仅需安装或暂时没有可用显卡时可执行 `.\install-windows.cmd --no-check`。本机的 GPU 计算依旧需要 NVIDIA CUDA。Studio 允许离线编辑策略，当前每个回测任务选择一张显卡。多卡参数网格使用下文 Python 接口。
 
 ## 手动安装和排查
 

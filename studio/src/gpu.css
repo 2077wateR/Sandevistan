@@ -1,10 +1,49 @@
+/* Keep the card stable when a timestamp appears or a sample is lost. */
+.gpu-info {
+  flex: 1;
+  min-inline-size: 0;
+}
+.gpu-details,
+.gpu-sample {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.gpu-details {
+  margin-block-start: 4px;
+}
+.gpu-details p {
+  margin: 0;
+}
+.gpu-sample {
+  gap: 6px;
+  min-inline-size: min(100%, 10.25em);
+  font-size: 0.83rem;
+  color: var(--muted);
+}
+.gpu-sample .arc-ui {
+  --font-body: inherit;
+  --success: var(--up);
+  --warning: var(--alert);
+  --text-secondary: var(--muted);
+  --surface: inherit;
+  --foreground: var(--text);
+}
+.gpu-sample time,
+.gpu-card b {
+  font-variant-numeric: tabular-nums;
+}
+.gpu-stats span b {
+  min-inline-size: 4ch;
+}
 /* Shared selection controls on the inventory and the workbench picker. */
-.gpu-mode-panel {
+.gpu-selection-panel {
   margin-block-end: var(--gap);
   padding: 13px 20px;
 }
-.gpu-mode,
-.gpu-mode-info,
+.gpu-selection,
+.gpu-selection-info,
 .gpu-work-summary {
   display: flex;
   align-items: center;
@@ -13,43 +52,17 @@
   font-size: 0.9rem;
   color: var(--muted);
 }
-.gpu-mode-info {
+.gpu-selection-info {
   flex: 1 1 230px;
   gap: 3px 12px;
 }
-.gpu-mode-info strong,
+.gpu-selection-info strong,
 .gpu-work-summary strong {
   color: var(--accent);
   font-weight: 620;
 }
-.gpu-mode .segmented.prism-segmented-switch {
-  inline-size: min(100%, 206px);
-  flex-shrink: 0;
-}
-.gpu-mode .segmented.prism-segmented-switch label {
-  min-block-size: 32px;
-}
-.gpu-mode .segmented.prism-segmented-switch span {
-  font-size: 0.92rem;
-  padding-inline: 4px;
-}
-.gpu-mode > .button {
+.gpu-selection > .button {
   margin-inline-start: auto;
-}
-.gpu-mode-panel .gpu-mode > span {
-  flex: 1 1 220px;
-}
-.gpu-picker .gpu-mode {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px 12px;
-}
-.gpu-picker .gpu-mode-info,
-.gpu-picker .gpu-mode > span {
-  grid-column: 1 / -1;
-}
-.gpu-picker .gpu-mode > .button {
-  grid-area: 1 / 2;
 }
 .gpu-picker .modal-body > .row {
   flex-wrap: wrap;
@@ -74,6 +87,14 @@
 .gpu-check button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -3px;
+}
+@media (pointer: coarse), (max-width: 600px) {
+  .gpu-choice.arc-ui.studio-control {
+    --control-height-md: 44px;
+  }
+  .gpu-selection > .button {
+    min-block-size: 44px;
+  }
 }
 .gpu-options {
   display: grid;
@@ -193,6 +214,97 @@
   font-size: 0.8rem;
   color: var(--muted);
 }
+.reports .jobprogress {
+  padding-block-start: 8px;
+}
+.backtest-gpus {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  gap: 12px;
+  padding: 8px 20px 14px;
+}
+.backtest-gpu-card {
+  min-inline-size: 0;
+  padding: 10px 12px 8px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: var(--subtle);
+  font-variant-numeric: tabular-nums;
+}
+.backtest-gpu-card header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 8px;
+  margin-block-end: 8px;
+}
+.backtest-gpu-card h3 {
+  margin: 0;
+  color: var(--body);
+  font-size: 0.88rem;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+.backtest-gpu-card header > span,
+.backtest-gpu-empty,
+.backtest-gpu-legend,
+.backtest-gpu-plot text {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.backtest-gpu-card figure {
+  margin: 0;
+}
+.backtest-gpu-plot {
+  display: block;
+  overflow: visible;
+}
+.backtest-gpu-plot line {
+  stroke: var(--rule);
+}
+.backtest-gpu-plot .backtest-gpu-cursor {
+  stroke: var(--muted);
+  stroke-dasharray: 2 2;
+}
+.backtest-gpu-plot text {
+  fill: currentColor;
+}
+.backtest-gpu-empty {
+  position: absolute;
+  inset: 5px 42px 58px 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.backtest-gpu-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+}
+.backtest-gpu-legend > span::before {
+  display: inline-block;
+  inline-size: 12px;
+  margin-inline-end: 5px;
+  border-block-start: 2px solid var(--accent);
+  vertical-align: 0.25em;
+  content: '';
+}
+.backtest-gpu-legend > [data-series='memory']::before {
+  border-color: var(--alert);
+  border-block-start-style: dashed;
+}
+.backtest-gpu-legend b {
+  color: var(--body);
+  font-weight: 550;
+}
+.backtest-gpu-legend time {
+  margin-inline-start: auto;
+}
+.backtest-gpu-legend > span {
+  white-space: nowrap;
+}
 .gpu-results {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
@@ -209,7 +321,6 @@
   font-weight: 500;
   color: var(--accent);
 }
-.gpu-routing,
 .gpu-traffic {
   padding: 0 20px 12px;
   color: var(--muted);
@@ -228,29 +339,15 @@
   padding: 0;
 }
 @media (max-width: 600px) {
-  .gpu-mode-panel {
+  .gpu-selection-panel {
     padding: 12px;
   }
-  .gpu-mode-panel .gpu-mode {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 9px;
+  .gpu-selection {
+    gap: 8px;
   }
-  .gpu-mode-panel .gpu-mode > .button {
-    grid-area: 1 / 2;
-  }
-  .gpu-mode-panel .gpu-mode > span,
-  .gpu-mode-panel .gpu-mode-info {
-    grid-column: 1/-1;
-  }
-  .gpu-mode .segmented.prism-segmented-switch span {
-    font-size: 0.85rem;
-    padding-inline: 4px;
-    white-space: nowrap;
-  }
-  .gpu-mode .segmented.prism-segmented-switch label,
-  .gpu-mode > .button {
-    min-block-size: 40px;
+  .gpu-selection-info {
+    flex: 1;
+    min-inline-size: 0;
   }
   .gpu-work-summary {
     gap: 4px 10px;
@@ -261,9 +358,87 @@
     flex-basis: 100%;
   }
   .gpu-progress.arc-ui.studio-control,
-  .gpu-routing,
+  .backtest-gpus,
   .gpu-traffic,
   .gpu-results {
     padding-inline: 13px;
+  }
+}
+
+.checkpoint.arc-ui.studio-control {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-block: 0 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--rule);
+  border-inline-start: 3px solid var(--accent);
+  background: var(--subtle);
+  border-radius: var(--radius);
+  font-size: 0.9rem;
+  color: var(--body);
+}
+.checkpoint [role='status'] {
+  color: var(--accent);
+  font-weight: 600;
+}
+.checkpoint strong {
+  font-variant-numeric: tabular-nums;
+}
+.checkpoint .end {
+  margin-inline-start: auto;
+}
+.row-jump.arc-ui.studio-control,
+.row-jump label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: auto;
+  max-width: 100%;
+}
+.row-jump label {
+  color: var(--muted);
+}
+.row-jump input[type='number'] {
+  width: 7.6em;
+  min-width: 0;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--input-border);
+  border-radius: 4px;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  padding-inline: 6px;
+  height: 32px;
+}
+.row-jump input[type='number']:focus-visible {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--weak);
+  outline: none;
+}
+.row-jump input[type='number']:user-invalid {
+  border-color: var(--danger);
+}
+.row-jump button {
+  padding-inline: 9px;
+  min-height: 32px;
+}
+.performance .panel-head:has(.row-jump) {
+  flex-wrap: wrap;
+  height: auto;
+  row-gap: 8px;
+}
+@media (max-width: 540px) {
+  .checkpoint.arc-ui.studio-control {
+    gap: 8px;
+    padding: 8px 10px;
+  }
+  .checkpoint .subtle {
+    flex-basis: 100%;
+    order: 2;
+  }
+  .performance .panel-head:has(.row-jump) {
+    padding-block: 10px;
   }
 }

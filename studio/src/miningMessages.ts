@@ -124,10 +124,10 @@ export const miningMessages = {
     '선택한 노드에서 “{0}” 백테스트 허용',
     '選択したノードで「{0}」の検証を許可',
   ],
-  '自动准备节点会接收行情数值和运行包，已有项目节点会接收策略代码和配置。': [
-    'Auto-setup nodes receive numerical prices and runtime files. Existing installations receive strategy code and settings.',
-    '자동 준비 노드에는 시세 수치와 실행 패키지, 기존 프로젝트에는 전략 코드와 설정을 전송합니다.',
-    '自動準備ノードには相場数値と実行パッケージを、既存プロジェクトには戦略コードと設定を送ります。',
+  '自动准备节点读取同步副本，已有项目节点接收策略代码和配置，使用项目内的行情。': [
+    'Auto-setup nodes read synced copies. Existing projects receive strategy code and settings and use their own market data.',
+    '자동 준비 노드는 동기화된 사본을 읽습니다. 기존 프로젝트에는 전략 코드와 설정을 전송하며 프로젝트의 시세를 사용합니다.',
+    '自動準備ノードは同期済みのコピーを読み込みます。既存プロジェクトには戦略コードと設定を送り、プロジェクト内の相場データを使用します。',
   ],
   研究计划: ['Research plan', '연구 계획', '研究計画'],
   '{0} 轮，每轮 {1} 个候选，保留 {2} 个': [
@@ -162,10 +162,10 @@ export const miningMessages = {
     '선택한 노드에 “{0}” 시세 수치와 계산 작업 전송 허용',
     '選択したノードに「{0}」の相場数値と計算タスクを送信することを許可',
   ],
-  '含预热、研究和验证期。远端保存运行包，不缓存行情。API 密钥留在本机。': [
-    'Includes warmup, research and holdout. Nodes keep the runtime, with market caching off. API keys stay local.',
-    '준비, 연구, 검증 기간 포함. 노드는 실행 패키지만 보관하고 시세는 캐시하지 않습니다. API 키는 로컬에 유지됩니다.',
-    '準備、研究、検証期間を含みます。実行パッケージは保存し、相場はキャッシュしません。API キーは端末に残ります。',
+  '含预热、研究和验证期。远端保留已同步的副本和运行包，研究不会额外缓存行情。API 密钥留在本机。': [
+    'Includes warmup, research and holdout. Nodes retain synced data and runtime files. Research creates no additional market cache. API keys stay local.',
+    '준비, 연구, 검증 기간을 포함합니다. 노드에 동기화된 시세와 실행 패키지만 유지됩니다. 연구 중에 추가 시세 캐시를 만들지 않습니다. API 키는 로컬에 유지됩니다.',
+    '準備、研究、検証期間を含みます。ノードには同期済みのコピーと実行パッケージを保持し、研究用に相場データを追加でキャッシュしません。API キーは端末に残ります。',
   ],
   '研究 {0} · 验证 {1}': ['Research {0} · Validation {1}', '연구 {0} · 검증 {1}', '研究 {0} · 検証 {1}'],
   已更新本地模型: ['Local policy updated', '로컬 모델 업데이트 완료', 'ローカルモデルを更新しました'],

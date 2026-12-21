@@ -31,10 +31,12 @@ import {
   FileUp,
 } from 'lucide-react'
 import {
+  portfolioLabel,
   type Saved,
   type Bootstrap,
   type Summary,
   type Config,
+  type RiskFreeCurve,
   countGrid,
   when,
   metric,
@@ -61,6 +63,7 @@ export function Library({
   edit,
   copy,
   restore,
+  onCurveImported,
 }: {
   items: Saved[]
   info: Bootstrap
@@ -70,6 +73,7 @@ export function Library({
   edit: (id: string, config: Config) => void
   copy: (s: Saved) => void
   restore: (c: Config) => void
+  onCurveImported: (curve: RiskFreeCurve) => void
 }) {
   const file = useRef<HTMLInputElement>(null)
   const search = useRef<HTMLInputElement>(null)
@@ -81,7 +85,7 @@ export function Library({
     try {
       if (doc.size > 65536) throw Error(tr('策略文件超过 64 KiB'))
       const config = readStrategy(await doc.text())
-      await api('validate', config)
+      await api('validate', { ...config, stream: true })
       restore(config)
     } catch (e) {
       report(message(e))
@@ -174,7 +178,7 @@ export function Library({
             <p className="row subtle">
               {tr('{0} 组参数 ·', countGrid(s.config.axes))}{' '}
               {s.config.extraRanges?.length ? tr('{0} 个时段 · ', s.config.extraRanges.length + 1) : ''}
-              {s.config.mode === 'top_k' ? 'Top ' + s.config.topK : tr('五分组多空')}
+              {portfolioLabel(s.config)}
               <span className="end">{when(s.updated)}</span>
             </p>
             <div className="row strategy-actions">
@@ -225,6 +229,7 @@ export function Library({
           <LibraryEditor
             config={editing.config}
             info={info}
+            onCurveImported={onCurveImported}
             close={() => setEditing(null)}
             save={(config) => {
               edit(editing.id, config)
@@ -404,6 +409,12 @@ export function History({
                         </div>
                         <label htmlFor={'run-' + s.id}>
                           <strong>{strategyName(s.config)}</strong>
+                          {s.stream && s.state !== 'done' && (
+                            <small>
+                              {s.state === 'running' ? tr('回测进行中') : tr('已暂停')} ·{' '}
+                              {tr('已保存 {0} / {1} 次', s.done, s.total)}
+                            </small>
+                          )}
                           <small>
                             {s.mining ? (
                               <>

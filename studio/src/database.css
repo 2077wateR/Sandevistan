@@ -22,11 +22,15 @@
   font-size: 0.87rem;
   margin: 0 8px 5px;
 }
-.db-source {
+.db-source,
+.db-markets.prism-segmented-switch label > span {
   display: flex;
   align-items: center;
+  color: var(--text);
   text-align: left;
   gap: 10px;
+  font-weight: 500;
+  white-space: normal;
   font-size: 0.94rem;
   min-height: 44px;
   padding: 8px 10px;
@@ -38,16 +42,19 @@
   flex: none;
   color: var(--muted);
 }
-.db-source:hover {
+.db-source:hover,
+.db-markets label:hover > span {
   background: var(--subtle);
 }
-.db-source[aria-pressed='true'] {
+.db-source[aria-pressed='true'],
+.db-markets.prism-segmented-switch input:checked + span {
   color: var(--accent);
   background: var(--weak);
   font-weight: 620;
   border-color: var(--accent-line);
 }
-.db-source[aria-pressed='true'] :is(svg, .db-source-count) {
+.db-source[aria-pressed='true'] :is(svg, .db-source-count),
+.db-markets input:checked + span .db-source-count {
   color: inherit;
 }
 .db-source-count {
@@ -253,7 +260,6 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
 }
 .db-detail-heading {
   padding: 16px 23px;
@@ -334,9 +340,6 @@
   }
 }
 @container (max-width: 620px) {
-  .db-instruments .db-mini {
-    display: none;
-  }
   .db-filter .db-currency {
     width: 100%;
   }
@@ -399,6 +402,15 @@
     font-size: 0.91rem;
   }
 }
+@container (max-width: 310px) {
+  .db-instruments:not(.db-stock-list) .db-mini {
+    padding-inline: 0;
+  }
+  .db-instruments:not(.db-stock-list) .db-mini .sparkline {
+    inline-size: 40px;
+    block-size: 22px;
+  }
+}
 @container (max-width: 285px) {
   .db-instruments .db-change {
     display: none;
@@ -411,34 +423,35 @@
   .db-layout {
     grid-template-columns: minmax(0, 1fr);
   }
-  .db-collections {
-    padding-block: 0;
+  .db-quick-switch {
+    padding: 2px 12px;
   }
-  .db-group {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 6px;
+  .db-quick-switch .db-group {
     padding: 10px 0;
   }
-  .db-group h2 {
-    grid-column: 1 / -1;
-    margin: 0;
+  .db-quick-switch .db-datasets {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
   }
-  .db-source {
-    gap: 6px;
-    padding: 5px 8px;
-    min-height: 38px;
-    border-color: var(--rule);
+  .db-quick-switch .db-datasets h2 {
+    margin-block: 0;
   }
-  .db-source svg {
-    display: none;
+  .db-quick-switch .db-aside-empty {
+    grid-column: 2;
   }
-}
-@media (max-width: 700px) {
-  .db-group {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .db-quick-switch .db-markets.prism-segmented-switch {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-  .db-source {
-    font-size: 0.88rem;
+  .db-quick-switch .db-markets.prism-segmented-switch label > span {
+    flex-direction: column;
+    justify-content: center;
+    text-align: center;
+    padding: 5px 2px;
+    gap: 2px;
+    height: 100%;
+  }
+  .db-quick-switch .db-source-count {
+    margin-inline: 0;
   }
 }
 @media (max-width: 540px) {
@@ -503,7 +516,149 @@
   }
 }
 @media (forced-colors: active) {
-  .db-source[aria-pressed='true'] {
+  .db-source[aria-pressed='true'],
+  .db-markets.prism-segmented-switch input:checked + span {
     border-color: Highlight;
+  }
+}
+
+/* Stock library and editable watchlists */
+.db-title {
+  flex-wrap: wrap;
+}
+.db-title .db-actions {
+  margin-inline-start: auto;
+}
+.db-markets.prism-segmented-switch {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  min-inline-size: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+.db-markets.prism-segmented-switch::before {
+  content: none;
+}
+.db-markets.prism-segmented-switch input {
+  width: 100%;
+  height: 100%;
+}
+.db-markets strong {
+  font-weight: inherit;
+}
+.db-markets.prism-segmented-switch input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+.db-aside-empty {
+  font-size: 0.88rem;
+  color: var(--muted);
+  margin: 0 8px;
+  grid-column: 1/-1;
+}
+.db-stock-filter .db-search {
+  min-width: min(230px, 100%);
+  flex: 1 1 220px;
+}
+.db-source-picker {
+  flex: 1 1 165px;
+  max-width: 240px;
+}
+.db-selection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  padding: 0 var(--db-pad) 13px;
+  font-size: 0.9rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.db-selection .delete-trigger {
+  margin-inline-start: auto;
+}
+.db-info {
+  padding: 12px var(--db-pad);
+  font-size: 0.9rem;
+  color: var(--muted);
+  border-top: 1px solid var(--soft);
+  overflow-wrap: anywhere;
+}
+.db-check {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+}
+.db-check [role='checkbox'] {
+  min-width: 26px;
+  min-height: 26px;
+}
+.db-instruments .db-check-cell {
+  width: 36px;
+  padding-right: 0;
+}
+.db-instruments tr[data-checked] :is(td, th) {
+  background: var(--weak);
+}
+.db-stock-list .db-origin {
+  max-width: 20ch;
+  text-align: left;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-size: 0.9rem;
+}
+.db-stock-list .db-more button {
+  display: grid;
+  place-items: center;
+  min-width: 30px;
+  min-height: 32px;
+  margin-left: auto;
+}
+.db-stock-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 15dvh;
+  overflow: auto;
+}
+.db-stock-tags code {
+  padding: 3px 8px;
+  font: 0.9rem var(--mono);
+  color: var(--accent);
+  border: 1px solid var(--accent-line);
+  border-radius: 4px;
+  background: var(--weak);
+  overflow-wrap: anywhere;
+}
+@container (max-width: 770px) {
+  .db-source-picker {
+    max-width: 100%;
+  }
+}
+@container (max-width: 470px) {
+  .db-stock-filter .db-search {
+    flex-basis: 100%;
+  }
+  .db-stock-list .db-origin {
+    min-width: 9em;
+  }
+  .db-stock-list .db-symbol {
+    min-width: 6.5em;
+  }
+}
+.db-instruments thead th:has(+ .db-market),
+.db-instruments thead th:has(+ .db-range),
+.db-instruments tbody th {
+  text-align: left;
+}
+@media (max-width: 620px) {
+  .db-title .db-actions {
+    width: 100%;
+  }
+  .db-title .button {
+    flex: 1 1 auto;
   }
 }

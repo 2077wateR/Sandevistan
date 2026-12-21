@@ -2,11 +2,13 @@ import { datasetLabel, description, strategyName } from './display.ts'
 import { canDeleteDataset, DatasetDelete } from './DatasetDelete.tsx'
 import { tr, locale, listSeparator } from './i18n.ts'
 import { Button } from './prism/shared/arc/free/button/button'
+import { Checkbox } from './prism/shared/arc/free/checkbox/checkbox'
 import { NumberField } from './prism/shared/arc/free/number-field/number-field'
 import { Alert } from './prism/shared/arc/free/alert/alert'
+import { FileUpload } from './prism/shared/arc/free/file-upload/file-upload'
 import { Input } from './prism/shared/dashboardcn/primitives/input'
 import { SearchField } from './prism/shared/arc/free/search-field/search-field'
-import { useMemo, useRef, useState, type FormEvent } from 'react'
+import { useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   Braces,
   CalendarDays,
@@ -22,21 +24,25 @@ import {
   Trash2,
 } from 'lucide-react'
 import {
+  api,
   type Axis,
   type Bootstrap,
   type Config,
   type Dataset,
+  type RiskFreeCurve,
+  type RiskFreeCurveId,
   type Template,
-  api,
+  availableDatasets,
   countGrid,
   datasetSelection,
+  usableDataset,
   parseValues,
   message,
   rangeValues,
   rangeIssue,
-  download,
 } from './model.ts'
 import { PeriodEditor } from './PeriodEditor.tsx'
+import { serviceText } from './serviceText.ts'
 import { Modal, IconButton, Actions, Segmented, Empty, SelectField } from './ui.tsx'
 import { ValidatedField, validateFields } from './ValidatedField.tsx'
 
@@ -120,11 +126,17 @@ function axesPreview(list: AxisEdit[], info: Bootstrap) {
       )
         throw Error(tr('参数 {0} 重复或与已有字段冲突', name))
       field = e.kind === 'list' ? 'text' : +e.to < +e.from ? 'to' : 'step'
-      axes.push({ name, values: e.kind === 'list' ? parseValues(e.text) : rangeValues(e.from, e.to, e.step) })
+      const values =
+        e.kind === 'list' ? parseValues(e.text) : rangeValues(e.from, e.to, e.step, info.axisLimit)
+      if (info.axisLimit && values.length > info.axisLimit)
+        throw Error(tr('单个参数最多支持 {0} 个取值', info.axisLimit))
+      axes.push({ name, values })
     }
     field = undefined
     const n = countGrid(axes)
-    if (n > info.limit) throw Error(tr('共 {0} 组，超过上限 {1} 组', n.toLocaleString(locale), info.limit))
+    const limit = info.streamLimit ?? info.limit
+    if (n > limit)
+      throw Error(tr('共 {0} 组，超过上限 {1} 组', n.toLocaleString(locale), limit.toLocaleString(locale)))
     return { axes, n, error: '' }
   } catch (e) {
     return { axes, n: 0, error: message(e), field }
@@ -152,7 +164,7 @@ export function GridForm({ config, apply, close, info, focus }: Change & { info:
           <p className="subtle">
             {tr(
               '在代码中直接使用参数名。各参数取值自由组合，最多 {0} 组。周期使用 1 至 504 的整数。',
-              info.limit,
+              (info.streamLimit ?? info.limit).toLocaleString(locale),
             )}
           </p>
           {list.map((a, i) => (
@@ -241,6 +253,13 @@ export function GridForm({ config, apply, close, info, focus }: Change & { info:
               {preview.error}
             </p>
           )}
+          {preview.n > info.limit && (
+            <Alert
+              className="arc-ui studio-control studio-alert"
+              tone="info"
+              title={tr('结果分批保存，可暂停续算。每组完整曲线都会占用本机磁盘空间。')}
+            />
+          )}
         </div>
         <div className="actions">
           <span className="combo-label">
@@ -249,7 +268,7 @@ export function GridForm({ config, apply, close, info, focus }: Change & { info:
               : tr(
                   '{0}{1} 组组合',
                   preview.axes.length > 1 ? preview.axes.map((a) => a.values.length).join(' × ') + ' = ' : '',
-                  preview.n,
+                  preview.n.toLocaleString(locale),
                 )}
           </span>
           <Button variant="secondary" type="button" className="arc-ui studio-control button" onClick={close}>
@@ -264,78 +283,41 @@ export function GridForm({ config, apply, close, info, focus }: Change & { info:
   )
 }
 
-export function CsvImport({
-  imported,
-  error,
-  busy,
-}: {
-  imported: (data: Dataset) => void
-  error: (text: string) => void
-  busy?: (loading: boolean) => void
-}) {
-  const file = useRef<HTMLInputElement>(null)
-  const [loading, setLoading] = useState(false)
-  async function upload(doc: File) {
-    setLoading(true)
-    busy?.(true)
-    error('')
-    try {
-      if (doc.size > 16 * 1024 * 1024) throw Error(tr('文件超过 16 MiB，请缩小范围'))
-      imported(await api<Dataset>('datasets', doc))
-    } catch (e) {
-      error(message(e))
-    } finally {
-      setLoading(false)
-      busy?.(false)
-    }
-  }
-  return (
-    <>
-      <input
-        hidden
-        ref={file}
-        aria-label={tr('选择本机 CSV')}
-        type="file"
-        accept=".csv,text/csv"
-        onChange={(e) => {
-          const doc = e.target.files?.[0]
-          if (doc) void upload(doc)
-          e.target.value = ''
-        }}
-      />
-      <Button
-        variant="secondary"
-        className="arc-ui studio-control button"
-        type="button"
-        disabled={loading}
-        loading={loading}
-        onClick={() => file.current?.click()}
-      >
-        <FileUp size={16} />
-        {tr('导入 CSV')}
-      </Button>
-    </>
-  )
-}
-
 export function Settings({
   config,
   apply,
   close,
-  datasets,
+  datasets: library,
   changeDatasets,
   references,
+  curves = [],
+  onCurveImported,
   datesOnly = false,
 }: Change & {
   datasets: Dataset[]
   changeDatasets?: (d: Dataset[]) => void
   references?: (id: string) => number
+  curves?: RiskFreeCurve[]
+  onCurveImported?: (curve: RiskFreeCurve) => void
   datesOnly?: boolean
 }) {
   const [state, setState] = useState(config),
     [error, setError] = useState('')
-  const [loading, setLoading] = useState(false),
-    [deleting, setDeleting] = useState<Dataset | null>(null)
+  const [uploading, setUploading] = useState(false)
+  const curveInput = useId()
+  const curveHint = useId()
+  const curveRow = useRef<HTMLDivElement>(null)
+  const focusCurve = useRef(false)
+  const curveId = state.riskFreeCurve ?? 'auto'
+  const selectedCurve = curves.find((curve) => curve.id === curveId)
+  const missingCurve = curveId.startsWith('curve-') && !selectedCurve
+  useLayoutEffect(() => {
+    if (uploading || !focusCurve.current) return
+    focusCurve.current = false
+    curveRow.current?.querySelector<HTMLElement>('[role=combobox]')?.focus()
+  }, [uploading, curveId])
+  const datasets = availableDatasets(library, state.dataset).filter((d) => usableDataset(d, state.mode))
+  const [deleting, setDeleting] = useState<Dataset | null>(null)
   const sourceRow = useRef<HTMLDivElement>(null)
   const errorBox = useRef<HTMLParagraphElement>(null)
   function warn(text: string) {
@@ -350,8 +332,30 @@ export function Settings({
   function choose(d: Dataset) {
     update(datasetSelection(d, state.topK))
   }
+  async function importCurve(file: File) {
+    if (uploading) return
+    if (!file.size || file.size > 2 * 1024 ** 2 || !/\.csv$/i.test(file.name)) {
+      warn(serviceText('请选择不超过 2 MiB 的曲线 CSV 文件'))
+      return
+    }
+    setUploading(true)
+    setError('')
+    try {
+      const curve = await api<RiskFreeCurve>('risk-free-curves', file, undefined, {
+        'X-Filename': encodeURIComponent(file.name),
+      })
+      onCurveImported?.(curve)
+      focusCurve.current = true
+      update({ riskFreeCurve: curve.id })
+    } catch (e) {
+      warn(message(e))
+    } finally {
+      setUploading(false)
+    }
+  }
   const submit = (e: FormEvent) => {
     e.preventDefault()
+    if (uploading) return
     if (!source) {
       setError(tr('请选择可用的行情数据集'))
       return
@@ -360,42 +364,13 @@ export function Settings({
     if (issue) return warn(issue)
     apply(state)
   }
-  const numberField = (
-    k: 'topK' | 'rebalance' | 'feeBps',
-    name: string,
-    min: number,
-    max: number,
-    step = 1,
-  ) => (
-    <div className="arc-ui studio-control studio-number">
-      <NumberField
-        key={state.dataset + k}
-        label={name}
-        min={min}
-        max={max}
-        step={step}
-        value={state[k]}
-        onValueChange={(v) => update({ [k]: v })}
-        validateDraft={(text) => {
-          const n = Number(text)
-          if (!/^(?:\d+\.?\d*|\.\d+)$/.test(text) || !Number.isFinite(n)) return tr('请输入有效数字')
-          if (n < min || n > max) return tr('请输入 {0} 至 {1} 的数值', min, max)
-          if (step === 1 && !Number.isInteger(n)) return tr('请输入整数')
-          if (step === 0.01 && Number(n.toFixed(2)) !== n) return tr('最多保留两位小数')
-          return ''
-        }}
-        locale={locale}
-        formatOptions={{ useGrouping: false, minimumFractionDigits: 0 }}
-        scrub={false}
-      />
-    </div>
-  )
   return (
     <Modal
       title={datesOnly ? tr('回测区间') : tr('回测配置')}
       icon={datesOnly ? CalendarDays : SlidersHorizontal}
       close={close}
       style="wide period-settings"
+      busy={uploading}
     >
       <form onSubmit={submit}>
         <div className="modal-body settings">
@@ -415,26 +390,13 @@ export function Settings({
                     if (next) choose(next)
                   }}
                 />
-                {changeDatasets && (
-                  <>
-                    <CsvImport
-                      error={setError}
-                      busy={setLoading}
-                      imported={(d) => {
-                        changeDatasets([...datasets.filter((a) => a.id !== d.id), d])
-                        choose(d)
-                      }}
-                    />
-                    {source && canDeleteDataset(source) && (
-                      <IconButton
-                        icon={Trash2}
-                        label={tr('移除已导入数据集')}
-                        disabled={loading}
-                        aria-haspopup="dialog"
-                        onClick={() => setDeleting(source)}
-                      />
-                    )}
-                  </>
+                {changeDatasets && source && canDeleteDataset(source) && (
+                  <IconButton
+                    icon={Trash2}
+                    label={tr('移除已导入数据集')}
+                    aria-haspopup="dialog"
+                    onClick={() => setDeleting(source)}
+                  />
                 )}
               </div>
               {changeDatasets && deleting && (
@@ -445,7 +407,7 @@ export function Settings({
                   close={() => setDeleting(null)}
                   removed={(ds) => {
                     changeDatasets(ds)
-                    const original = ds.find((d) => d.id === config.dataset)
+                    const original = ds.find((d) => d.id === config.dataset && usableDataset(d, state.mode))
                     if (original) choose(original)
                     else setError(tr('请选择可用的行情数据集'))
                     requestAnimationFrame(() =>
@@ -453,29 +415,6 @@ export function Settings({
                     )
                   }}
                 />
-              )}
-              {changeDatasets && (
-                <details>
-                  <summary>{tr('查看 CSV 格式')}</summary>
-                  <p>
-                    {tr(
-                      'UTF-8 编码，每行一条日线，必填 date、code、close。可选 open、high、low、volume、amount。支持最多 20 万行、16 MiB。文件仅在本机保存。',
-                    )}
-                  </p>
-                  <button
-                    type="button"
-                    className="plain accent"
-                    onClick={() =>
-                      download(
-                        'date,code,close,volume\n2025-01-02,A,10.2,10000\n2025-01-02,B,21,13980\n2025-01-03,A,10.5,13000\n2025-01-03,B,20.6,12980\n2025-01-06,A,10.9,10500\n2025-01-06,B,20.1,13500\n',
-                        tr('行情格式.csv'),
-                        'text/csv',
-                      )
-                    }
-                  >
-                    {tr('下载格式示例')}
-                  </button>
-                </details>
               )}
             </>
           )}
@@ -496,26 +435,28 @@ export function Settings({
           )}
           {!datesOnly && (
             <>
-              <div className="fields">
-                <SelectField
-                  label={tr('组合构建')}
-                  value={state.mode}
-                  options={[
-                    { value: 'long_short', label: tr('五分组多空') },
-                    { value: 'top_k', label: tr('Top K 多头') },
-                  ]}
-                  onValueChange={(value) => update({ mode: value as Config['mode'] })}
-                />
-                {state.mode === 'top_k' ? (
-                  numberField('topK', tr('持仓数量'), 1, source?.count ?? 10000)
-                ) : (
-                  <label className="field">
-                    {tr('持仓规则')}
-                    <Input value={tr('最高 20% − 最低 20%')} readOnly />
-                  </label>
-                )}
-                {numberField('rebalance', tr('调仓周期（交易日）'), 1, 252)}
-                {numberField('feeBps', tr('单边费率（bp）'), 0, 500, 0.01)}
+              <div className="fields backtest-options">
+                <div className="arc-ui studio-control studio-number">
+                  <NumberField
+                    label={tr('单边费率（bp）')}
+                    min={0}
+                    max={500}
+                    step={0.01}
+                    value={state.feeBps}
+                    onValueChange={(feeBps) => update({ feeBps })}
+                    validateDraft={(text) => {
+                      const n = Number(text)
+                      if (!/^(?:\d+\.?\d*|\.\d+)$/.test(text) || !Number.isFinite(n))
+                        return tr('请输入有效数字')
+                      if (n < 0 || n > 500) return tr('请输入 {0} 至 {1} 的数值', 0, 500)
+                      if (Number(n.toFixed(2)) !== n) return tr('最多保留两位小数')
+                      return ''
+                    }}
+                    locale={locale}
+                    formatOptions={{ useGrouping: false, minimumFractionDigits: 0 }}
+                    scrub={false}
+                  />
+                </div>
                 <SelectField
                   label={tr('信号成交时间')}
                   value={String(state.lag)}
@@ -525,10 +466,72 @@ export function Settings({
                   ]}
                   onValueChange={(value) => update({ lag: value === '1' ? 1 : 0 })}
                 />
-                <label className="field">
-                  {tr('对照基准')}
-                  <Input value={tr('可交易标的等权')} readOnly />
-                </label>
+                <div className="arc-ui studio-control benchmark-option">
+                  <Checkbox
+                    name="useBenchmark"
+                    label={tr('对照基准')}
+                    description={tr('可交易标的等权')}
+                    checked={state.useBenchmark ?? true}
+                    onCheckedChange={(value) => update({ useBenchmark: value === true })}
+                  />
+                </div>
+              </div>
+              <div className="risk-free-settings">
+                <div className="risk-free-source" ref={curveRow}>
+                  <SelectField
+                    label={tr('年化无风险利率')}
+                    aria-describedby={curveHint}
+                    value={curveId}
+                    disabled={uploading}
+                    options={[
+                      { value: 'auto', label: tr('按市场自动匹配') },
+                      { value: 'CNY', label: tr('中债国债') },
+                      { value: 'USD', label: tr('美国国债') },
+                      ...curves.map(({ id, name, start, end }) => ({
+                        value: id,
+                        label: tr('{0} · {1} 至 {2}', name, start, end),
+                      })),
+                      ...(missingCurve ? [{ value: curveId, label: tr('本机缺少所选曲线') }] : []),
+                    ]}
+                    onValueChange={(value) => update({ riskFreeCurve: value as RiskFreeCurveId })}
+                  />
+                  {onCurveImported && (
+                    <div>
+                      <label htmlFor={curveInput} className="sr-only">
+                        {tr('导入曲线 CSV')}
+                      </label>
+                      <FileUpload
+                        accept=".csv"
+                        multiple={false}
+                        disabled={uploading}
+                        value={[]}
+                        onChange={([item]) => {
+                          if (item) void importCurve(item.file)
+                        }}
+                        dropArea={{
+                          inputId: curveInput,
+                          className: 'curve-upload',
+                          content: (
+                            <Button
+                              type="button"
+                              className="arc-ui studio-control button"
+                              aria-describedby={curveHint}
+                              disabled={uploading}
+                            >
+                              <FileUp size={16} aria-hidden="true" />
+                              {tr(uploading ? '正在导入曲线' : '导入曲线 CSV')}
+                            </Button>
+                          ),
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+                <p className="subtle" id={curveHint}>
+                  {tr(
+                    '用于计算夏普比率。自定义 CSV 按日期升序，使用 date 和 annual_rate 列，或以 1M、1Y 等期限命名。0.02 表示 2%。',
+                  )}
+                </p>
               </div>
               {!state.lag && (
                 <Alert
@@ -550,12 +553,12 @@ export function Settings({
             </p>
           )}
         </div>
-        <Actions close={close}>
+        <Actions close={close} busy={uploading}>
           <Button
             variant="primary"
             type="submit"
-            disabled={loading}
             className="arc-ui studio-control button primary"
+            disabled={uploading}
           >
             <Check size={16} />
             {tr(datesOnly ? '应用区间' : '应用配置')}
@@ -639,7 +642,10 @@ export function Templates({ info, create }: { info: Bootstrap; create: (t: Templ
           <button key={t.name} type="button" onClick={() => create(t)}>
             <Layers3 size={19} />
             <div>
-              <b>{tr('{0} · {1} 组', strategyName(t), countGrid(t.axes))}</b>
+              <b>
+                {tr('{0} · {1} 组', strategyName(t), countGrid(t.axes))}
+                {t.mode === 'signals' && ' · ' + tr('条件交易')}
+              </b>
               <span>{description(t.description)}</span>
             </div>
             <ChevronRight size={17} />

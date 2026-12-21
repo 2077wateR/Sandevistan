@@ -184,7 +184,7 @@ function readReply(raw?: Proposal, live = false): Proposal | undefined {
           )
         )
           return reply
-      } else if (['rebalance', 'topK', 'lag', 'feeBps'].includes(key)) {
+      } else if (['rebalance', 'topK', 'longPct', 'shortPct', 'lag', 'feeBps'].includes(key)) {
         if (!Number.isFinite(value)) return reply
       } else if (
         !['code', 'name', 'dataset', 'mode', 'start', 'end'].includes(key) ||

@@ -13,9 +13,12 @@ import {
   keyOf,
   physicalKey,
   platformName,
+  strategyDatasets,
   type Bootstrap,
 } from './model.ts'
 import type { ToolControls } from './ChatTools.tsx'
+import { RunMarketStatus } from './MarketSync.tsx'
+import { useMarketSync } from './useMarketSync.ts'
 
 export function Disclosure({
   title,
@@ -65,18 +68,30 @@ export function usePlanDevices(
   const gpu = card
     ? cards.find((g) => cardKey(g) === card)
     : (cards.find((g) => preferred && cardKey(g) === cardKey(preferred)) ?? cards[0])
-  const source = info.datasets.find((d) => d.id === settings.dataset)
+  const sources = strategyDatasets(info, settings.mode)
+  const source = sources.find((d) => d.id === settings.dataset)
   const options = distinctCards(
     choices.filter(
       (c) =>
         gpu &&
         c.gpu.available &&
         physicalKey(c) !== physicalKey({ gpu }) &&
-        (!c.node || (research ? autoPrepare(c.node) : !settings.dataset.startsWith('csv-'))),
+        (!c.node ||
+          (research ? autoPrepare(c.node) : !settings.dataset.startsWith('csv-') || c.gpu.usePackage)),
     ),
   )
   const extras = options.filter((c) => enabled.includes(keyOf(c)))
   const remote = extras.filter((c) => c.node)
+  // Research workers always use the package path, even on legacy dual-mode nodes.
+  const targets = research
+    ? extras.map((c) => (c.node ? { ...c, gpu: { ...c.gpu, usePackage: true } } : c))
+    : extras
+  const sync = useMarketSync(
+    gpu && remote.length ? 'run' : null,
+    info,
+    settings.dataset,
+    gpu ? [{ gpu }, ...targets] : [],
+  )
   const scope = JSON.stringify([
     settings.dataset,
     settings.start,
@@ -89,6 +104,7 @@ export function usePlanDevices(
       c.gpu.index,
       c.node && platformName(c.node),
       c.gpu.usePackage,
+      c.node && sync.replicas[c.node.id],
     ]),
   ])
   const count = extras.length + 1
@@ -99,6 +115,7 @@ export function usePlanDevices(
     source &&
     count <= width &&
     !tooLarge &&
+    !sync.blocked &&
     extras.length === enabled.length &&
     (!remote.length || consent === scope) &&
     (!mismatch || override === scope)
@@ -138,7 +155,22 @@ export function usePlanDevices(
               disabled={starting || (!checked && count >= width)}
               label={(c.node?.name || tr('本机')) + ' · GPU ' + c.gpu.index + ' · ' + cardName(c.gpu.name)}
               description={
-                c.node ? c.node.host + ':' + c.node.port + ' · ' + platformName(c.node) : undefined
+                c.node
+                  ? [
+                      c.node.host + ':' + c.node.port,
+                      platformName(c.node),
+                      checked &&
+                        (research || c.gpu.usePackage) &&
+                        !sync.loading &&
+                        (sync.replicas[c.node.id]
+                          ? research
+                            ? tr('已同步')
+                            : tr('读取远端副本')
+                          : tr('需先同步')),
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : undefined
               }
               onCheckedChange={(v) =>
                 reset(v === true ? [...enabled, key] : enabled.filter((x) => x !== key))
@@ -195,31 +227,44 @@ export function usePlanDevices(
           )}
           {tooLarge ? (
             <p role="alert" className="error-text">
-              {tr('轻量运行包最多支持 8192 个标的，请改用已有项目。')}
+              {tr('轻量运行包最多支持 8192 个标的，请缩小股票池。')}
             </p>
           ) : (
             remote.length > 0 &&
             source && (
-              <div className="arc-ui studio-control gpu-check gpu-option" data-selected={consent === scope}>
-                <Checkbox
-                  checked={consent === scope}
-                  disabled={starting}
-                  onCheckedChange={(v) => setConsent(v === true ? scope : '')}
-                  label={
-                    research
-                      ? tr(
-                          '允许向所选节点发送「{0}」的行情数值和计算任务',
-                          datasetLabel(source, info.datasets),
-                        )
-                      : tr('允许在所选节点运行「{0}」的回测', datasetLabel(source, info.datasets))
-                  }
-                  description={
-                    research
-                      ? tr('含预热、研究和验证期。远端保存运行包，不缓存行情。API 密钥留在本机。')
-                      : tr('自动准备节点会接收行情数值和运行包，已有项目节点会接收策略代码和配置。')
-                  }
-                />
-              </div>
+              <>
+                <RunMarketStatus control={sync} checking={starting} />
+                {!sync.blocked && (
+                  <div
+                    className="arc-ui studio-control gpu-check gpu-option"
+                    data-selected={consent === scope}
+                  >
+                    <Checkbox
+                      checked={consent === scope}
+                      disabled={starting}
+                      onCheckedChange={(v) => setConsent(v === true ? scope : '')}
+                      label={
+                        research
+                          ? tr('允许向所选节点发送「{0}」的行情数值和计算任务', datasetLabel(source, sources))
+                          : tr('允许在所选节点运行「{0}」的回测', datasetLabel(source, sources))
+                      }
+                      description={
+                        research
+                          ? tr(
+                              '含预热、研究和验证期。远端保留已同步的副本和运行包，研究不会额外缓存行情。API 密钥留在本机。',
+                            )
+                          : remote.every((c) => c.node && sync.replicas[c.node.id])
+                            ? tr(
+                                '已同步节点读取并校验日线副本，接收参数和编译后的程序。不支持的因子由本机计算后发送。',
+                              )
+                            : tr(
+                                '自动准备节点读取同步副本，已有项目节点接收策略代码和配置，使用项目内的行情。',
+                              )
+                      }
+                    />
+                  </div>
+                )}
+              </>
             )
           )}
         </>
@@ -228,5 +273,10 @@ export function usePlanDevices(
       )}
     </>
   )
-  return { gpu, extras, remote, controls, ready, source }
+  function rejectMarket(e: unknown) {
+    if (!sync.rejectMarket(e)) return false
+    setConsent('')
+    return true
+  }
+  return { gpu, extras, remote, controls, ready, source, replicas: sync.replicas, rejectMarket }
 }

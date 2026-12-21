@@ -13,6 +13,8 @@ import ResearchPlan from './ResearchPlan.tsx'
 import { StudyResult, BacktestResult, CompareResults } from './ChatResults.tsx'
 import type { BacktestTool, MiningIndex, SkillName, TaskReference } from './mining.ts'
 import {
+  portfolioLabel,
+  strategyDatasets,
   api,
   cardName,
   dataIssue,
@@ -86,16 +88,19 @@ function StudyList({ job }: { job: Job | null }) {
 }
 
 function Strategy({ config, info }: { config: Config; info: Bootstrap }) {
-  const source = info.datasets.find((d) => d.id === config.dataset)
+  const sources = strategyDatasets(info, config.mode)
+  const source = sources.find((d) => d.id === config.dataset)
   return (
     <div className="plan-summary">
       <strong>{strategyName(config)}</strong>
       <p>
-        {source ? datasetLabel(source, info.datasets) : config.dataset} · {config.start} – {config.end}
+        {source ? datasetLabel(source, sources) : config.dataset} · {config.start} – {config.end}
       </p>
       <p className="fine">
-        {config.mode === 'top_k' ? 'Top ' + config.topK : tr('五分组多空')} ·{' '}
-        {tr('每 {0} 天调仓，单边 {1} bp，信号滞后 {2} 天', config.rebalance, config.feeBps, config.lag)}
+        {portfolioLabel(config)} ·{' '}
+        {config.mode === 'signals'
+          ? tr('每日检查 · 单边 {0} bp · 滞后 {1} 日', config.feeBps, config.lag)
+          : tr('每 {0} 天调仓，单边 {1} bp，信号滞后 {2} 天', config.rebalance, config.feeBps, config.lag)}
       </p>
       <pre>{config.code}</pre>
       {config.axes.map((a) => (
@@ -132,7 +137,7 @@ function BacktestPlan({
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState('')
   const width = count * dateWindows(config).length
-  const { gpu, extras, remote, controls, ready, source } = usePlanDevices(
+  const { gpu, extras, remote, controls, ready, source, replicas, rejectMarket } = usePlanDevices(
     tools,
     info,
     config,
@@ -150,6 +155,7 @@ function BacktestPlan({
       !!remote.length,
       remote.some((c) => c.gpu.usePackage),
       true,
+      remote.every((c) => c.gpu.usePackage),
     )
   const canRun = ready && check?.result && !issue && !tools.job && !starting
   async function submit() {
@@ -157,9 +163,14 @@ function BacktestPlan({
     setStarting(true)
     setError('')
     try {
-      started(await api<Job>('jobs', jobPayload(config, [{ gpu }, ...extras])))
+      started(
+        await api<Job>('jobs', {
+          ...jobPayload(config, [{ gpu }, ...extras], { cache: false, replicas }),
+          stream: !!info.streamLimit,
+        }),
+      )
     } catch (e) {
-      setError(message(e))
+      if (!rejectMarket(e)) setError(message(e))
     } finally {
       setStarting(false)
     }

@@ -37,3 +37,4 @@ export function tree({nodes}:Layout){
   const attr=(id:number,name:string)=>String(nodes[id][2]?.[name]??'');
   return {children,walk,text,event,css,attr};
 }
+

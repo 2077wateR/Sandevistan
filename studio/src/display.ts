@@ -22,7 +22,16 @@ export function datasetLabel(data: Dataset, choices: Dataset[], showCount = fals
   return others.some((d) => d.count === data.count) ? label + ' · #' + datasetVersion(data, others) : label
 }
 
-const examples = new Set(['量价反转策略', '双均线动量', '低波动策略', 'MACD 趋势', 'RSI 反转', '价格动量'])
+const examples = new Set([
+  '量价反转策略',
+  '双均线动量',
+  '低波动策略',
+  'MACD 趋势',
+  'RSI 反转',
+  '价格动量',
+  '双均线金叉死叉',
+  'MACD 金叉死叉',
+])
 
 export function templateName(name: string) {
   return examples.has(name) ? known(name) : name

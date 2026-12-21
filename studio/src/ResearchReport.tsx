@@ -14,7 +14,16 @@ import { SelectField, IconButton } from './ui.tsx'
 import { tr } from './i18n.ts'
 import { serviceText } from './serviceText.ts'
 import { datasetName } from './display.ts'
-import { type Dataset, type Job, download, metric, metricLabels, tone, when } from './model.ts'
+import {
+  portfolioLabel,
+  type Dataset,
+  type Job,
+  download,
+  metric,
+  metricLabels,
+  tone,
+  when,
+} from './model.ts'
 import { type Factor, type Notebook, type ResearchPreview, type ResearchSettings } from './mining.ts'
 
 const periodNames = () => [tr('研究期 1'), tr('研究期 2'), tr('留出期')]
@@ -36,7 +45,7 @@ export function ResearchDates({ windows }: Pick<ResearchPreview, 'windows'>) {
 export function Portfolio({ settings }: { settings: ResearchSettings }) {
   return (
     <span>
-      {settings.mode === 'top_k' ? 'Top ' + settings.topK : tr('五分组多空')} ·{' '}
+      {portfolioLabel(settings)} ·{' '}
       {tr('每 {0} 天调仓，单边 {1} bp，信号滞后 1 天', settings.rebalance, settings.feeBps)}
     </span>
   )

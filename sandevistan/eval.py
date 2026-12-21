@@ -12,7 +12,7 @@ from triton.experimental.gluon import language as gl
 from triton.language.extra.cuda import libdevice
 
 from ._grid_report import SingleDeviceGridReport
-from .backtest import BacktestResult
+from .backtest import BacktestResult, _daily_moments
 from .cross_triton import (
     _FALLBACK_RANK_ELEMENTS,
     _HAS_GLUON_RANK,
@@ -61,10 +61,10 @@ class GridSearchResult(SingleDeviceGridReport):
 
 @triton.jit
 def _load_pair(factor, returns, col, n):
-    x = tl.load(factor + col, mask=col < n, other=float("nan")).to(tl.float64)
-    y = tl.load(returns + col, mask=col < n, other=float("nan")).to(tl.float64)
+    x = tl.load(factor + col, mask=col < n, other=float("nan"))
+    y = tl.load(returns + col, mask=col < n, other=float("nan"))
     valid = (tl.abs(x) < float("inf")) & (tl.abs(y) < float("inf"))
-    return tl.where(valid, x, 0.0), tl.where(valid, y, 0.0), valid
+    return tl.where(valid, x, 0.0).to(tl.float64), tl.where(valid, y, 0.0).to(tl.float64), valid
 
 
 @triton.jit
@@ -79,7 +79,7 @@ def _correlation(cov, vx, vy, count):
     # Triton 3.9 lowers a symmetric FP64 clamp to an unavailable LLVM
     # intrinsic for sm_90 and newer. Keep the bounds explicit.
     value = tl.minimum(tl.maximum(cov / denominator, -1.0), 1.0)
-    return tl.where(defined, value, float("nan")).to(tl.float32)
+    return tl.where(defined, value, float("nan"))
 
 
 @triton.jit
@@ -95,12 +95,14 @@ def _cached_row(factor, returns, n, BLOCK: tl.constexpr):
 
 
 @triton.jit
-def _tiled_row(factor, returns, n, BLOCK: tl.constexpr):
+def _tiled_row(factor, returns, n, BLOCK: tl.constexpr, TILES: tl.constexpr = 0):
     lanes = tl.arange(0, BLOCK).to(tl.int64)
+    end = TILES * BLOCK if TILES else n
+    unroll: tl.constexpr = TILES if TILES else 1
     sum_x = tl.zeros((BLOCK,), tl.float64)
     sum_y = tl.zeros((BLOCK,), tl.float64)
     counts = tl.zeros((BLOCK,), tl.int32)
-    for start in range(0, n, BLOCK):
+    for start in tl.range(0, end, BLOCK, loop_unroll_factor=unroll):
         x, y, valid = _load_pair(factor, returns, start + lanes, n)
         sum_x += x
         sum_y += y
@@ -112,7 +114,7 @@ def _tiled_row(factor, returns, n, BLOCK: tl.constexpr):
     cov = tl.zeros((BLOCK,), tl.float64)
     vx = tl.zeros((BLOCK,), tl.float64)
     vy = tl.zeros((BLOCK,), tl.float64)
-    for start in range(0, n, BLOCK):
+    for start in tl.range(0, end, BLOCK, loop_unroll_factor=unroll):
         x, y, valid = _load_pair(factor, returns, start + lanes, n)
         a, b = _center(x, y, valid, mean_x, mean_y)
         cov += a * b
@@ -140,13 +142,35 @@ def _pearson_kernel(factor, returns, out, T: tl.int64, N: tl.int64,
     tl.store(out + combo * T + day, value)
 
 
+@triton.jit(
+    do_not_specialize=("T", "N", "factor_stride", "return_stride"),
+    do_not_specialize_on_alignment=("factor", "returns", "out"),
+)
+def _wide_pearson_kernel(factor, returns, out, T: tl.int64, N: tl.int64,
+                         factor_stride: tl.int64, return_stride: tl.int64, TILES: tl.constexpr):
+    day = tl.program_id(0).to(tl.int64)
+    combo = tl.program_id(1).to(tl.int64)
+    x = factor + combo * factor_stride + day * N
+    y = returns + combo * return_stride + day * N
+    tl.store(out + combo * T + day, _tiled_row(x, y, N, 1024, TILES))
+
+
+def _pearson_plan(n):
+    # Bound unrolling to eight tiles. Keep the same FP64 reduction order
+    # and avoid specializing kernels for each exact stock count.
+    if 4096 < n <= 8192:
+        return _wide_pearson_kernel, {"TILES": triton.cdiv(n, 1024)}
+    return _pearson_kernel, {}
+
+
 def _daily_pearson(factors: torch.Tensor, returns: torch.Tensor, out: torch.Tensor) -> None:
     batch, t, n = factors.shape
     return_stride = returns.stride(0) if returns.ndim == 3 else 0
     with _IC_LOCK, torch.cuda.device(factors.device):
-        _pearson_kernel[(t, batch)](
+        kernel, options = _pearson_plan(n)
+        kernel[(t, batch)](
             factors, returns, out, t, n, factors.stride(0), return_stride,
-            num_warps=8, enable_fp_fusion=False,
+            num_warps=8, enable_fp_fusion=False, **options,
         )
 
 
@@ -293,14 +317,14 @@ def _write_ranks(values, indices, ranks, paired, cached, source_row, target_row,
                 tl.where(value != prev, ordinal - eligible.to(tl.int32) + 1, 0), 0, _scan_max,
             )
             right = tl.associative_scan(tl.where(value != following, ordinal, BLOCK), 0, _scan_min, reverse=True)
-            wr = tl.where(eligible, (left + right).to(tl.float32) * 0.5, float("nan"))
+            wr = tl.where(eligible, (left + right).to(ranks.dtype.element_ty) * 0.5, float("nan"))
             tl.store(ranks + target_row + original, wr, mask=mask)
     else:
         prev = tl.load(values + source_row + col - 1, mask=mask & (col > 0), other=float("inf"))
         following = tl.load(values + source_row + col + 1, mask=col + 1 < n, other=float("inf"))
         left = tl.associative_scan(tl.where(value != prev, col, 0), 0, _scan_max)
         right = tl.associative_scan(tl.where(value != following, col, BLOCK), 0, _scan_min, reverse=True)
-        rank = tl.where(eligible, (left + right).to(tl.float32) * 0.5 + 1.0, float("nan"))
+        rank = tl.where(eligible, (left + right).to(ranks.dtype.element_ty) * 0.5 + 1.0, float("nan"))
         tl.store(ranks + target_row + original, rank, mask=mask)
 
 
@@ -345,7 +369,7 @@ def _average_ranks(x: torch.Tensor) -> torch.Tensor:
     edge = torch.ones_like(values[..., :1], dtype=torch.bool)
     starts = torch.where(torch.cat((edge, breaks), dim=-1), cols, 0).cummax(dim=-1).values
     ends = torch.where(torch.cat((breaks, edge), dim=-1), cols, n).flip((-1,)).cummin(dim=-1).values.flip((-1,))
-    rank = ((starts + ends).float() * 0.5 + 1).masked_fill_(~values.isfinite(), torch.nan)
+    rank = ((starts + ends).to(x.dtype) * 0.5 + 1).masked_fill_(~values.isfinite(), torch.nan)
     return result.scatter_(dim=-1, index=indices, src=rank)
 
 
@@ -492,7 +516,8 @@ def _compact_spearman(device):
 
 def _daily_spearman(factors: torch.Tensor, returns: torch.Tensor, out: torch.Tensor, *, return_order=None) -> None:
     batch, t, n = factors.shape
-    if _HAS_GLUON_RANK and _PAIR_RANK_TILE_LIMIT < n <= _RANK_TILE_LIMIT:
+    fast_rank = _HAS_GLUON_RANK and factors.dtype == returns.dtype == torch.float32
+    if fast_rank and _PAIR_RANK_TILE_LIMIT < n <= _RANK_TILE_LIMIT:
         if _use_rank_radix(factors.device, n, batch * t, spearman=True):
             _launch_rank_radix(
                 _wide_spearman_radix_kernel, factors, batch * t, triton.next_power_of_2(n),
@@ -580,21 +605,27 @@ def _summarize_block(values):
     valid = sample.isfinite()
     count = valid.sum(dim=1)
     safe_count = count.clamp_min(1)
-    mean = torch.where(valid, sample, 0.0).sum(dim=1) / safe_count
-    centered = torch.where(valid, sample - mean[:, None], 0.0)
-    std = (centered.square().sum(dim=1) / (count - 1).clamp_min(1)).sqrt()
+    if sample.is_cuda and sample.numel():
+        std, mean, _ = _daily_moments(sample, count=count)
+    else:
+        mean = torch.where(valid, sample, 0.0).sum(dim=1) / safe_count
+        centered = torch.where(valid, sample - mean[:, None], 0.0)
+        std = (centered.square().sum(dim=1) / (count - 1).clamp_min(1)).sqrt()
     ir = mean / std.masked_fill((count < 2) | (std == 0), torch.nan)
-    wins = (sample > 0).sum(dim=1) / safe_count
-    return (mean.masked_fill(count == 0, torch.nan).float(),
-            std.masked_fill(count < 2, torch.nan).float(), ir.float(),
-            wins.masked_fill(count == 0, torch.nan).float(), count)
+    wins = (valid & (sample > 0)).sum(dim=1).to(values.dtype) / safe_count
+    return (mean.masked_fill(count == 0, torch.nan).to(values.dtype),
+            std.masked_fill(count < 2, torch.nan).to(values.dtype), ir.to(values.dtype),
+            wins.masked_fill(count == 0, torch.nan), count)
 
 
-def _summarize(daily: torch.Tensor, slices: dict[str, tuple[int, int]]) -> dict[str, SliceMetrics]:
+def _summarize(daily: torch.Tensor, slices: dict[str, tuple[int, int]], *,
+               reduction_rows=None) -> dict[str, SliceMetrics]:
     result = {}
     for name, (start, end) in slices.items():
         values = daily[:, start:end]
         per_tile = max(1, _SUMMARY_TILE_ELEMENTS // (end - start))
+        if reduction_rows is not None:
+            per_tile = min(per_tile, reduction_rows)
         if values.shape[0] <= per_tile:
             result[name] = SliceMetrics(*_summarize_block(values))
         else:

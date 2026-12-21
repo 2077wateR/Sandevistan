@@ -40,3 +40,4 @@ export function read<T>(session:Map<string,unknown>, name:string, initial:T):T {
   if(!session.has(name))session.set(name,initial);
   return session.get(name) as T;
 }
+

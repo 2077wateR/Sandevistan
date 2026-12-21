@@ -56,7 +56,8 @@ def _validate_inputs(plan: Plan):
 
 
 def _execute_stage(stage: Stage, env, shape, device, config: CompileConfig, *, batch=1, params=None,
-                   scalar_args=None, clock_args=None, batch_maps=None):
+                   scalar_args=None, clock_args=None, batch_maps=None, storage_dtype=torch.float32, carry=(),
+                   output_rows=None):
     if isinstance(stage, BatchedStandaloneStage):
         inputs = tuple(env[gid] for gid in stage.input_gids)
         if stage.is_batched:
@@ -69,26 +70,27 @@ def _execute_stage(stage: Stage, env, shape, device, config: CompileConfig, *, b
         operands = []
         for value in stage.operands:
             if isinstance(value, ParamSlot):
-                tensor = params[value].float().view(batch, 1, 1).expand(batch, *shape)
+                tensor = params[value].to(storage_dtype).view(batch, 1, 1).expand(batch, *shape)
             elif isinstance(value, float):
-                tensor = torch.full((), value, dtype=torch.float32, device=device).expand(shape)
+                tensor = torch.full((), value, dtype=storage_dtype, device=device).expand(shape)
             else:
                 tensor = env[value]
             operands.append(tensor)
         output_shape = (batch, *shape) if stage.is_batched else shape
         return rolling_triton.execute(stage.operations, operands, output_shape, stage.window,
-                                      stage.ddof, block_n=config.block_n, epilogues=stage.epilogues)
+                                      stage.ddof, block_n=config.block_n, epilogues=stage.epilogues,
+                                      dtype=storage_dtype, output_rows=output_rows)
 
     if isinstance(stage, (StandaloneStage, RollingMeanStdStage)):
         if stage.scalar_input is None:
             x = env[stage.input_gids[0]]
         elif isinstance(stage.scalar_input, ParamSlot):
-            x = params[stage.scalar_input].float().view(batch, 1, 1).expand(batch, *shape).contiguous()
+            x = params[stage.scalar_input].to(storage_dtype).view(batch, 1, 1).expand(batch, *shape).contiguous()
         else:
-            x = torch.full((), stage.scalar_input, dtype=torch.float32, device=device).expand(shape)
+            x = torch.full((), stage.scalar_input, dtype=storage_dtype, device=device).expand(shape)
         if isinstance(stage, RollingMeanStdStage):
             return ops_triton.rolling_mean_std(x.contiguous(), **stage.attrs, block_n=config.block_n,
-                                              epilogues=stage.epilogues)
+                                              epilogues=stage.epilogues, output_rows=output_rows)
         epilogue = stage.epilogues[0] if stage.epilogues else IDENTITY_EPILOGUE
         if stage.op in _PREPROCESS_OPS:
             x = x.contiguous()
@@ -110,17 +112,19 @@ def _execute_stage(stage: Stage, env, shape, device, config: CompileConfig, *, b
             rows = x.reshape(-1, shape[1])
             return (cross_triton.rank(rows, ties=stage.attrs.get("ties", "first"), epilogue=epilogue).view(x.shape),)
         if stage.op == "rolling_mean":
-            return (ops_triton.rolling_mean(x.contiguous(), **stage.attrs, block_n=config.block_n, epilogue=epilogue),)
+            return (ops_triton.rolling_mean(x.contiguous(), **stage.attrs, block_n=config.block_n,
+                                            epilogue=epilogue, output_rows=output_rows),)
         if stage.op == "rolling_std":
-            return (ops_triton.rolling_std(x.contiguous(), **stage.attrs, block_n=config.block_n, epilogue=epilogue),)
+            return (ops_triton.rolling_std(x.contiguous(), **stage.attrs, block_n=config.block_n,
+                                            epilogue=epilogue, output_rows=output_rows),)
         return (STANDALONE_OPS[stage.op](x, **stage.attrs).contiguous(),)
 
     t, n = shape
     output_shape = (batch, *shape) if stage.lowered.is_batched else shape
-    outputs = tuple(torch.empty(output_shape, dtype=torch.float32, device=device) for _ in stage.output_gids)
+    outputs = tuple(torch.empty(output_shape, dtype=storage_dtype, device=device) for _ in stage.output_gids)
     inputs = tuple(env[gid] for gid in stage.input_gids)
     entry = _get_kernel(stage.lowered, scalar_buffer=scalar_args is not None,
-                        batch_maps=tuple(batch_maps) if batch_maps else ())
+                        batch_maps=tuple(batch_maps) if batch_maps else (), carry=bool(carry))
     if stage.lowered.is_stateful:
         span = n
         dimensions = (t, n)
@@ -141,7 +145,7 @@ def _execute_stage(stage: Stage, env, shape, device, config: CompileConfig, *, b
     # A launch can compile and populate Triton's cache before enqueueing GPU work.
     with entry.launch_lock, torch.cuda.device(device):
         binary = entry.kernel_fn[grid](
-            *inputs, *outputs, *dimensions, *bound, *clocks, *(batch_maps.values() if batch_maps else ()),
+            *inputs, *outputs, *dimensions, *bound, *clocks, *(batch_maps.values() if batch_maps else ()), *carry,
             num_warps=launch_warps(device, block_width, stage),
             enable_fp_fusion=config.compute_dtype == "float32", **block,
         )
@@ -197,10 +201,10 @@ def _validate_plan_inputs(plan: Plan, *, validated=None):
     return shape, device, batch
 
 
-def _prepare_inputs(plan: Plan, validated=None):
+def _prepare_inputs(plan: Plan, validated=None, *, storage_dtype=torch.float32):
     shape, device, batch = _validate_plan_inputs(plan) if validated is None else validated
     inputs = {
-        gid: tensor.to(dtype=torch.float32, memory_format=torch.contiguous_format).contiguous()
+        gid: tensor.to(dtype=storage_dtype, memory_format=torch.contiguous_format).contiguous()
         for gid, tensor in plan.inputs.items()
     }
     return shape, device, inputs, batch
@@ -210,7 +214,7 @@ def _stage_use_counts(plan):
     return Counter(gid for stage in plan.stages for gid in stage.input_gids if gid not in plan.inputs)
 
 
-def _execute_plan(plan: Plan, config: CompileConfig, execute_stage, *, prepared=None):
+def _execute_plan(plan: Plan, config: CompileConfig, execute_stage, *, prepared=None, storage_dtype=torch.float32):
     shape, device, inputs, _ = _prepare_inputs(plan) if prepared is None else prepared
     env = dict(inputs)
     remaining = _stage_use_counts(plan)
@@ -223,7 +227,7 @@ def _execute_plan(plan: Plan, config: CompileConfig, execute_stage, *, prepared=
                 if remaining[gid] == 0 and gid not in root_gids:
                     del env[gid]
     for gid, scalar in plan.root_literals.items():
-        env[gid] = torch.full(shape, scalar, dtype=torch.float32, device=device)
+        env[gid] = torch.full(shape, scalar, dtype=storage_dtype, device=device)
     values = tuple(env[gid] for gid in plan.root_gids)
     if plan.output_type is Expr:
         return values[0]
@@ -291,7 +295,7 @@ def _parameter_vectors(plan, params, device, config):
     return length, _bind_parameter_vectors(plan, vectors, device, config), lookback
 
 
-def _grid_plan(expr, config, *, prepare=True):
+def _grid_plan(expr, config, *, prepare=True, storage_dtype=torch.float32):
     if not isinstance(expr, Expr):
         raise TypeError("grid execution requires a single Expr")
     config = CompileConfig() if config is None else config
@@ -299,7 +303,7 @@ def _grid_plan(expr, config, *, prepare=True):
     validated = _validate_plan_inputs(plan)
     if validated[2] is not None:
         raise ValueError("Grid execution requires [T, N] inputs. Use compute() for prebatched cross-sectional panels.")
-    return plan, config, _prepare_inputs(plan, validated) if prepare else validated
+    return plan, config, _prepare_inputs(plan, validated, storage_dtype=storage_dtype) if prepare else validated
 
 
 class _GridPrefixCache:
@@ -935,6 +939,40 @@ def _host_grid_parameter(value):
     return value.to(device="cpu", dtype=dtype, copy=True).resolve_neg().numpy()
 
 
+class _GridRankCache:
+    """One immutable return panel, shared by grid calls in the same window."""
+
+    def __init__(self, combinations):
+        self.combinations = combinations
+        self.returns = self.order = None
+
+    def clear(self):
+        self.returns = self.order = None
+        # Avoid repeating an unsuccessful allocation on each fixed-window batch.
+        self.combinations = 0
+
+    def prepare(self, returns, workspace, margin, peak):
+        from ._factor_metrics import _RETURN_SORT_ELEMENTS, prepare_wide_return_order
+
+        if self.returns is returns:
+            return self.order
+        device = returns.device
+        room = _device_room(device, _grid_memory(device), margin, peak)
+        # Float values and int32 indices survive the sort. Only one tile of
+        # masked inputs, int64 indices and temporary sort buffers is live.
+        scratch = 32 * min(_RETURN_SORT_ELEMENTS, returns.numel())
+        if room < workspace + 8 * returns.numel() + scratch:
+            self.clear()
+            return None
+        try:
+            self.order = prepare_wide_return_order(returns)
+        except torch.OutOfMemoryError:
+            self.clear()
+            return None
+        self.returns = returns
+        return self.order
+
+
 def grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
                 param_chunk_size: int | Literal["auto"] = "auto", config=None, warmup_bars=None,
                 fuse_online_ic: bool | Literal["auto"] | None = None,
@@ -968,7 +1006,16 @@ def grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
 def _grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None, param_chunk_size="auto",
                  config=None, warmup_bars=None, fuse_online_ic=None, portfolio_config=None, tradable_mask=None,
                  aligned_params=False, prefix_cache=None, next_params=None,
-                 vram_safety_margin_mb=None, peak_vram_mb=None, dates=None, capture_param_metadata=True):
+                 vram_safety_margin_mb=None, peak_vram_mb=None, dates=None, capture_param_metadata=True,
+                 rank_cache=None, fixed_ranks=None, defer_scores=False):
+    if defer_scores:
+        # Studio consumes one date tile at a time. Never enter the dense
+        # public grid planner, including on a low-memory retry.
+        from ._grid_tiles import FactorTiles
+
+        if forward_returns.dtype != torch.float64:
+            raise TypeError("Studio forward returns must be float64")
+        return FactorTiles.prepare(expr, params)
     auto = isinstance(param_chunk_size, str) and param_chunk_size == "auto"
     if not auto and (isinstance(param_chunk_size, bool) or not isinstance(param_chunk_size, int)
                      or param_chunk_size < 1):
@@ -1018,9 +1065,18 @@ def _grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
         try:
             chunk = choose_chunk(memory=memory)
         except MemoryError:
-            if prefix_cache is None or not prefix_cache.entries:
+            # A window may retain both fixed factor ranks and sorted returns.
+            # Release every optional allocation before the single retry.
+            if not ((fixed_ranks is not None and fixed_ranks.entries)
+                    or (rank_cache is not None and rank_cache.order is not None)
+                    or (prefix_cache is not None and prefix_cache.entries)):
                 raise
-            prefix_cache.clear()
+            if fixed_ranks is not None:
+                fixed_ranks.clear()
+            if rank_cache is not None:
+                rank_cache.clear()
+            if prefix_cache is not None:
+                prefix_cache.clear()
             chunk = choose_chunk(memory=_grid_memory(device))
     else:
         chunk = min(param_chunk_size, p, 65535)
@@ -1035,6 +1091,26 @@ def _grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
             mask = mask.to(device=device, memory_format=torch.contiguous_format).contiguous()[start_idx:]
         net = torch.zeros((p, t), device=device, dtype=torch.float64)
         turnover = torch.zeros_like(net)
+    wide_order = workspace = None
+    if (rank_ic is not None and cross_triton._HAS_GLUON_RANK
+            and grid_eval._PAIR_RANK_TILE_LIMIT < shape[1] <= grid_eval._RANK_TILE_LIMIT
+            and (p if rank_cache is None else rank_cache.combinations) >= 4):
+        from ._factor_metrics import daily_wide_factor_spearman
+
+        if rank_cache is None:
+            rank_cache = _GridRankCache(p)
+        workspace = _grid_reuse_workspace(
+            plan, shape, chunk, rank_ic=True, portfolio_config=portfolio_config,
+            masked=mask is not None, portfolio_output_bytes=32 * p * t if portfolio_config else 0,
+        )
+        wide_order = rank_cache.prepare(returns, workspace, vram_safety_margin_mb, peak_vram_mb)
+    if fixed_ranks is not None and online is None:
+        workspace = workspace or _grid_reuse_workspace(
+            plan, shape, chunk, rank_ic=rank_ic is not None, portfolio_config=portfolio_config,
+            masked=mask is not None, portfolio_output_bytes=32 * p * t if portfolio_config else 0,
+        )
+        plan, prepared = fixed_ranks.apply(plan, config, prepared, workspace,
+                                           vram_safety_margin_mb, peak_vram_mb)
     cache = prefix_cache
     reuse = None
     finished = False
@@ -1060,7 +1136,9 @@ def _grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
             factor = _grid_chunk(plan, config, prepared, bindings, start, stop, reuse=reuse)
             if ic is not None:
                 _daily_pearson(factor, returns, ic[start:stop])
-            if rank_ic is not None:
+            if wide_order is not None:
+                daily_wide_factor_spearman(factor, returns, rank_ic[start:stop], wide_order)
+            elif rank_ic is not None:
                 _daily_spearman(factor, returns, rank_ic[start:stop], return_order=return_order)
             if portfolio_config is not None:
                 daily, traded = _portfolio_series(factor[:, start_idx:], returns[start_idx:], portfolio_config, mask)

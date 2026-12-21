@@ -7,7 +7,7 @@ const widthKey = 'sdv-assistant-width'
 const defaultWidth = 430
 const minWidth = 320
 
-export function AssistantDrawer({ children, close }: { children: ReactNode; close: () => void }) {
+export function AssistantDrawer({ children }: { children: ReactNode }) {
   const id = useId()
   const [width] = useState(() => {
     const saved = getStorage<unknown>(widthKey, null)
@@ -20,9 +20,7 @@ export function AssistantDrawer({ children, close }: { children: ReactNode; clos
       className="arc-ui studio-control assistant-layout"
       onLayoutChange={(_, widths) => setStorage(widthKey, Math.round(widths[1]))}
     >
-      <ResizablePanel id={id + '-backdrop'} label={tr('关闭')} sizing="fill" defaultSize={1} minSize={0}>
-        <div className="assistant-backdrop" aria-hidden="true" onClick={close} />
-      </ResizablePanel>
+      <ResizablePanel id={id + '-backdrop'} label="" sizing="fill" defaultSize={1} minSize={0} />
       <ResizablePanel
         id={id}
         label={tr('AI 助手宽度')}

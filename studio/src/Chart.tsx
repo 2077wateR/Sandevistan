@@ -1,10 +1,8 @@
-import { templateName } from './display.ts'
-import { serviceText } from './serviceText.ts'
 import { tr } from './i18n.ts'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Maximize2, ChartNoAxesCombined, ChartSpline, Clock3, LoaderCircle, CircleAlert } from 'lucide-react'
 import {
-  type Run,
+  type RunView as Run,
   type Job,
   type Row,
   type Field,
@@ -18,23 +16,25 @@ import {
   idLabel,
   paramsText,
 } from './model.ts'
-import { Empty, IconButton, Info, Segmented, SelectField } from './ui.tsx'
+import { Empty, IconButton, Info, Loading, Segmented, SelectField } from './ui.tsx'
+import { JobProgress, JumpToRow } from './StreamControls.tsx'
 import { PeriodSwitch } from './PeriodSwitch.tsx'
-import { Progress } from './prism/shared/arc/free/progress/progress'
 
 const mainFields: Field[] = ['total', 'annual_return', 'sharpe', 'max_drawdown', 'win_rate']
 
-export function MetricsStrip({ row }: { row: Row }) {
+export function MetricsStrip({ row, signals = false }: { row: Row; signals?: boolean }) {
+  const fields: Field[] = signals ? [...mainFields.slice(0, -1), 'trade_win_rate'] : mainFields
   const tips: Partial<Record<Field, string>> = {
     total: tr('区间内每日扣费收益复合增长后的总收益率。'),
     annual_return: tr('以每年 252 个交易日将区间收益复合年化。'),
-    sharpe: tr('日均收益 ÷ 日收益标准差 × √252。无风险利率按 0 计算。'),
+    sharpe: tr('日均超额收益 ÷ 日收益标准差 × √252。无风险利率从年化利率折算为日利率。'),
     max_drawdown: tr('净值从历史高点到之后低点的最大跌幅，含初始净值 1。'),
+    trade_win_rate: tr('扣除双边费用后盈利的平仓笔数占全部平仓笔数的比例。期末未平仓不参与计算。'),
     win_rate: tr('扣费后日收益大于 0 的交易日占比。'),
   }
   return (
     <dl className="metrics">
-      {mainFields.map((k) => (
+      {fields.map((k) => (
         <div key={k}>
           <dt>
             <Info label={metricLabels[k]} text={tips[k]!} />
@@ -76,17 +76,15 @@ function line(values: Metric[], x: (i: number) => number, y: (v: number) => numb
   return path
 }
 
-export function Sparkline({ values }: { values: Metric[] }) {
+export function Sparkline({ values, area = true }: { values: Metric[]; area?: boolean }) {
   const id = useId()
   const valid = values.filter((v): v is number => v !== null)
   if (!valid.length) return <span>—</span>
   const max = Math.max(...valid),
     min = Math.min(...valid)
-  const path = line(
-    values,
-    (i) => (i * 94) / Math.max(1, values.length - 1),
-    (v) => (max === min ? 14 : 25 - (22 * (v - min)) / (max - min)),
-  )
+  const x = (i: number) => (i * 94) / Math.max(1, values.length - 1)
+  const y = (v: number) => (max === min ? 14 : 25 - (22 * (v - min)) / (max - min))
+  const path = line(values, x, y)
   return (
     <svg
       aria-hidden="true"
@@ -102,8 +100,14 @@ export function Sparkline({ values }: { values: Metric[] }) {
           <stop offset="1" stopColor="currentColor" stopOpacity="0" />
         </linearGradient>
       </defs>
-      <path d={path + 'L94,28L0,28Z'} fill={'url(#' + id + ')'} />
+      {area && <path d={path + 'L94,28L0,28Z'} fill={'url(#' + id + ')'} />}
       <path d={path} stroke="currentColor" strokeWidth="1.35" fill="none" strokeLinejoin="round" />
+      {!area &&
+        values.map((v, i) =>
+          v != null && values[i - 1] == null && values[i + 1] == null ? (
+            <circle key={i} cx={x(i)} cy={y(v)} r="1.5" fill="currentColor" />
+          ) : null,
+        )}
     </svg>
   )
 }
@@ -160,7 +164,8 @@ export function Plot({
     last = n - 1
   const dates = run.dates
   const primary = row.curves[mode],
-    secondary = mode === 'ic' ? row.curves.rankIc : run.benchmark[mode]
+    secondary = mode === 'ic' ? row.curves.rankIc : run.benchmark?.[mode]
+  const showComparison = compare && secondary !== undefined
   const names: Record<Mode, string> = {
     gain: tr('策略收益'),
     draw: tr('策略回撤'),
@@ -178,13 +183,13 @@ export function Plot({
   const chartWidth = Math.max(1, end - left),
     chartHeight = Math.max(1, bottom - top)
   const { low, high, marks, step } = useMemo(
-    () => ticks(compare ? [...primary, ...secondary] : primary, height > 265 ? 6 : 5),
-    [primary, secondary, compare, height],
+    () => ticks(showComparison ? [...primary, ...secondary] : primary, height > 265 ? 6 : 5),
+    [primary, secondary, showComparison, height],
   )
   const x = (i: number) => left + (i * chartWidth) / last
   const y = (v: number) => bottom - ((v - low) * chartHeight) / (high - low)
   const paths = useMemo(
-    () => [line(primary, x, y), line(secondary, x, y)],
+    () => [line(primary, x, y), secondary ? line(secondary, x, y) : ''],
     [primary, secondary, width, height, low, high],
   )
   const division = Math.min(Math.max(1, Math.floor(chartWidth / (compact ? 84 : 102))), last)
@@ -201,7 +206,7 @@ export function Plot({
   const focus = hover === null ? null : Math.min(hover, last)
   const position = focus ?? last
   const a = primary[position],
-    b = secondary[position]
+    b = secondary?.[position] ?? null
   const showArea = mode === 'gain' || mode === 'draw'
   const colour = mode === 'draw' ? 'var(--down)' : 'var(--chart)'
   const axisDigits = Math.min(
@@ -217,19 +222,21 @@ export function Plot({
             <i className="line-icon" style={{ color: colour }} />
             {names[mode]}
           </span>
-          <button
-            type="button"
-            title={compare ? tr('隐藏对照曲线') : tr('显示对照曲线')}
-            aria-pressed={compare}
-            onClick={() => setCompare(!compare)}
-          >
-            <i className="line-icon reference" />
-            {secondaryName}
-          </button>
+          {secondary && (
+            <button
+              type="button"
+              title={compare ? tr('隐藏对照曲线') : tr('显示对照曲线')}
+              aria-pressed={compare}
+              onClick={() => setCompare(!compare)}
+            >
+              <i className="line-icon reference" />
+              {secondaryName}
+            </button>
+          )}
         </div>
         <Segmented
           label={tr('图表指标')}
-          items={chartModes()}
+          items={chartModes().filter(([key]) => run.config.mode !== 'signals' || key !== 'ic')}
           change={(v) => {
             change(v)
             setHover(null)
@@ -246,7 +253,7 @@ export function Plot({
         aria-valuemax={n}
         aria-valuenow={position + 1}
         aria-valuetext={
-          dates[position] + ' ' + names[mode] + fmt(a) + (compare ? ' ' + secondaryName + fmt(b) : '')
+          dates[position] + ' ' + names[mode] + fmt(a) + (showComparison ? ' ' + secondaryName + fmt(b) : '')
         }
         tabIndex={0}
         onKeyDown={(e) => {
@@ -315,7 +322,7 @@ export function Plot({
           {showArea && (
             <path d={paths[0] + ` L${end} ${areaBase} L${left} ${areaBase} Z`} fill={'url(#' + id + ')'} />
           )}
-          {compare && (
+          {showComparison && (
             <path
               className="plot-line reference"
               d={paths[1]}
@@ -348,7 +355,7 @@ export function Plot({
               />
             </g>
           )}
-          {compare && b !== null && focus !== null && (
+          {showComparison && b !== null && focus !== null && (
             <circle
               cx={x(position)}
               cy={y(b)}
@@ -375,7 +382,7 @@ export function Plot({
               <span>{names[mode]}</span>
               <b style={{ color: colour }}>{fmt(a)}</b>
             </div>
-            {compare && (
+            {showComparison && (
               <div>
                 <span>{secondaryName}</span>
                 <b>{fmt(b)}</b>
@@ -393,6 +400,7 @@ export function Performance({
   run,
   rangeIndex,
   changeRange,
+  rowId,
   row,
   stale,
   mode,
@@ -400,11 +408,15 @@ export function Performance({
   select,
   expand,
   job,
+  loading,
+  error,
+  retry,
   revert,
 }: {
   run: Run | null
   rangeIndex: number
   changeRange: (index: number) => void
+  rowId: number
   row: Row | undefined
   stale: boolean
   mode: ChartMode
@@ -412,11 +424,11 @@ export function Performance({
   select: (n: number) => void
   expand: () => void
   job: Job | null
+  loading: boolean
+  error?: string
+  retry: () => void
   revert: () => void
 }) {
-  // A live queue has no fixed per-device target. Show each GPU's contribution
-  // to the entire job so its bar never resets when it receives another batch.
-  const guided = job?.scheduling?.dispatch === 'guided'
   return (
     <section className="panel performance">
       <div className="panel-head">
@@ -424,18 +436,23 @@ export function Performance({
           <ChartNoAxesCombined />
           {tr('回测概览')}
         </h2>
-        {run && row && (
-          <SelectField
-            className="choose-row label-hidden"
-            label={tr('查看参数组合')}
-            value={String(row.id)}
-            displayLabel={tr('组合 #{0}', idLabel(row.id))}
-            onValueChange={(v) => select(+v)}
-            options={run.rows.map((r) => ({
-              value: String(r.id),
-              label: '#' + idLabel(r.id) + '　' + paramsText(r.params),
-            }))}
-          />
+        {run?.paged ? (
+          <JumpToRow index={rowId} count={run.count!} select={select} />
+        ) : (
+          run &&
+          row && (
+            <SelectField
+              className="choose-row label-hidden"
+              label={tr('查看参数组合')}
+              value={String(row.id)}
+              displayLabel={tr('组合 #{0}', idLabel(row.id))}
+              onValueChange={(v) => select(+v)}
+              options={run.rows.map((r) => ({
+                value: String(r.id),
+                label: '#' + idLabel(r.id) + '　' + paramsText(r.params),
+              }))}
+            />
+          )
         )}
         <div className="row end">
           {job ? (
@@ -443,6 +460,8 @@ export function Performance({
               <LoaderCircle className="spin" size={14} />
               {job.kind === 'mining' ? tr('策略研究') : tr('{0}/{1} 次', job.done, job.total)}
             </span>
+          ) : run?.state === 'paused' ? (
+            <span className="status">{tr('已暂停')}</span>
           ) : run ? (
             stale ? (
               <button className="status stale" onClick={revert}>
@@ -460,57 +479,46 @@ export function Performance({
               </span>
             )
           ) : null}
-          {run && <IconButton label={tr('放大回测图表')} icon={Maximize2} size={16} onClick={expand} />}
+          {run && row && (
+            <IconButton label={tr('放大回测图表')} icon={Maximize2} size={16} onClick={expand} />
+          )}
         </div>
       </div>
-      {job && (
-        <div className="jobprogress">
-          <progress
-            aria-label={job.kind === 'mining' ? tr('研究进度') : tr('回测进度')}
-            value={job.done}
-            max={job.total}
-          />
-          <span>
-            {templateName(job.name)} · {serviceText(job.message)}
-          </span>
+      {job?.kind === 'mining' && <JobProgress job={job} />}
+      {run && <PeriodSwitch run={run} index={rangeIndex} change={changeRange} />}
+      {error && (
+        <div role="alert" className="warning">
+          {error}{' '}
+          <button className="plain" onClick={retry}>
+            {tr('重试')}
+          </button>
         </div>
       )}
-      {job?.devices && (
-        <ul className="gpu-progress arc-ui studio-control" aria-label={tr('各显卡进度')}>
-          {job.devices.map((d, i) => (
-            <li key={i}>
-              <Progress
-                label={(d.node || tr('本机')) + ' · GPU ' + d.ordinal}
-                value={d.done}
-                max={guided ? job.total : d.total}
-                showValue={!guided}
-              />
-              <small>
-                {guided ? (
-                  <>
-                    {tr('已完成 {0} 次', d.done)}
-                    {d.message !== '已完成' && <> · {serviceText(d.message)}</>}
-                  </>
-                ) : (
-                  tr('{0} / {1} 次 · {2}', d.done, d.total, serviceText(d.message))
-                )}
-              </small>
-            </li>
-          ))}
-        </ul>
-      )}
+      {loading && <Loading label={tr('正在加载曲线')} />}
       {run && row ? (
         <>
-          <PeriodSwitch run={run} index={rangeIndex} change={changeRange} />
-          <MetricsStrip row={row} />
+          <MetricsStrip row={row} signals={run.config.mode === 'signals'} />
           <Plot run={run} row={row} mode={mode} change={change} />
         </>
       ) : (
-        <Empty
-          icon={ChartSpline}
-          title={job ? tr('正在执行 GPU 回测') : tr('尚未运行回测')}
-          detail={job ? tr('完成后将自动显示结果。') : tr('编辑因子、选择参数，点击运行回测查看收益与风险。')}
-        />
+        !loading &&
+        !error && (
+          <Empty
+            icon={ChartSpline}
+            title={
+              run?.stream ? tr('此时段暂无已保存结果') : job ? tr('正在执行 GPU 回测') : tr('尚未运行回测')
+            }
+            detail={
+              job?.stream
+                ? tr('首批保存后即可查看排名与曲线。')
+                : job
+                  ? tr('完成后将自动显示结果。')
+                  : run?.stream
+                    ? tr('继续时只计算剩余组合')
+                    : tr('编辑因子、选择参数，点击运行回测查看收益与风险。')
+            }
+          />
+        )
       )}
     </section>
   )
