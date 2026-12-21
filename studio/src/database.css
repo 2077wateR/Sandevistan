@@ -232,14 +232,6 @@
   margin: auto;
   color: inherit;
 }
-.db-stock-list .db-mini,
-.db-stock-list .db-year-change {
-  white-space: nowrap;
-}
-.db-stock-list .db-year-change {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
 .db-market,
 .db-range {
   text-align: left;

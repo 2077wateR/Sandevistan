@@ -117,8 +117,7 @@ export type Stock = Omit<Instrument, 'bars'> & {
   group: MarketGroup
   start: string
   end: string
-  yearTrend?: (number | null)[]
-  yearChange?: number | null
+  trend?: { start: string; end: string; values: (number | null)[] } | null
 }
 export type StockCatalog = {
   items: Stock[]

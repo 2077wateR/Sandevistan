@@ -63,28 +63,25 @@ def test_catalog_uses_consolidated_feed_without_rewriting_old_bars(monkeypatch, 
     assert [s["source"] for s in stocks.catalog()["items"]] == [old["id"]]
 
 
-def test_library_year_excludes_missing_and_zero_volume_and_requires_full_year():
-    dates = np.asarray(
-        ["2023-02-27", "2023-02-28", "2023-03-01", "2023-03-08", "2024-02-29"],
-        dtype="datetime64[D]",
-    )
-    close = np.array([
-        [90, np.nan, 100],
-        [100, np.nan, 100],
-        [110, 90, np.nan],
-        [120, 110, 130],
-        [80, 100, 200],
-    ], dtype=float)
-    volume = np.array([[1, 1, 1], [1, 1, 1], [1, 1, 1], [1, 1, 0], [1, 1, 0]])
-    established, recent, stopped = stocks._years(dates, close, volume)
-    assert established["yearChange"] == pytest.approx(-.20)
-    assert recent["yearChange"] is None
-    assert stopped["yearChange"] is None
-    assert established["yearTrend"][:3] == [.75, 1.0, None]
-    assert established["yearTrend"][-1] == 0.0
-    assert recent["yearTrend"][-1] == .5
-    assert stopped["yearTrend"][:2] == [.5, None]
-    assert stopped["yearTrend"][-1] is None
+def test_library_trends_cover_old_and_recent_quotes_and_preserve_gaps():
+    dates = np.arange("2019-01-01", "2025-01-01", dtype="datetime64[D]")
+    close = np.full((len(dates), 4), np.nan)
+    volume = np.ones_like(close)
+    close[0, 0], close[-1, 0] = 100, 200
+    close[-2:, 1] = [90, 80]
+    close[:4, 2] = [10, 25, 20, 30]
+    close[-1, 2], volume[-1, 2] = 30, 0
+    close[-1, 3], volume[-1, 3] = 50, 0
+
+    established, recent, stopped, unavailable = stocks._trends(dates, close, volume)
+    assert established == {
+        "start": "2019-01-01",
+        "end": "2024-12-31",
+        "values": [0.0, *([None] * (stocks._TREND_POINTS - 2)), 1.0],
+    }
+    assert recent == {"start": "2024-12-30", "end": "2024-12-31", "values": [1.0, 0.0]}
+    assert stopped == {"start": "2019-01-01", "end": "2019-01-04", "values": [0.0, 0.75, 0.5, 1.0]}
+    assert unavailable is None
 
 
 def test_library_removals_persist_across_sources_without_modifying_their_data(monkeypatch, tmp_path):

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, ChevronRight, CircleAlert, ListPlus, Search, Trash2 } from 'lucide-react'
-import { api, message, pct, tone, type Dataset } from './model.ts'
+import { api, message, tone, type Dataset } from './model.ts'
 import { tr, listSeparator } from './i18n.ts'
 import { datasetLabel } from './display.ts'
 import {
@@ -273,10 +273,7 @@ export function StockLibrary({
                       {tr('数据时间段')}
                     </TableHead>
                     <TableHead scope="col" className="db-mini">
-                      {tr('近一年走势')}
-                    </TableHead>
-                    <TableHead scope="col" className="db-year-change" title={tr('按收盘价计算的一年涨跌幅')}>
-                      {tr('一年跌幅')}
+                      {tr('走势')}
                     </TableHead>
                     {choices.length > 1 && (
                       <TableHead scope="col" className="db-origin">
@@ -292,6 +289,11 @@ export function StockLibrary({
                   {list.map((s) => {
                     const source = sources.get(s.source)!
                     const label = instrumentLabel(s, source)
+                    const trend = s.trend
+                    const span = trend
+                      ? tr('{0} 的收盘价走势（{1} 至 {2}）', s.code, trend.start, trend.end)
+                      : undefined
+                    const change = trend ? (trend.values.at(-1) ?? 0) - (trend.values[0] ?? 0) : null
                     const checked = checks.selection.get(s.code)?.source === s.source
                     const locked = unavailable(s)
                     return (
@@ -339,17 +341,14 @@ export function StockLibrary({
                         <TableCell className="db-range">
                           <StockRange start={s.start} end={s.end} />
                         </TableCell>
-                        <TableCell className={`db-mini ${tone(s.yearChange ?? null)}`}>
-                          {s.yearTrend?.length ? (
-                            <span role="img" aria-label={tr('{0} 近一年走势，打开日线查看价格', s.code)}>
-                              <Sparkline values={s.yearTrend} area={false} />
+                        <TableCell className={`db-mini ${tone(change)}`}>
+                          {trend ? (
+                            <span role="img" aria-label={span} title={span}>
+                              <Sparkline values={trend.values} area={false} />
                             </span>
                           ) : (
                             '—'
                           )}
-                        </TableCell>
-                        <TableCell className={`db-year-change ${tone(s.yearChange ?? null)}`}>
-                          {pct(s.yearChange ?? null, true)}
                         </TableCell>
                         {choices.length > 1 && (
                           <TableCell className="db-origin">{datasetLabel(source, choices)}</TableCell>

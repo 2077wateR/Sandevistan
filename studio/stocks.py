@@ -6,7 +6,6 @@ import os
 import re
 import secrets
 import tempfile
-from calendar import monthrange
 from collections import defaultdict
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -22,6 +21,7 @@ _STALE = "数据集已被修改，请刷新后重试"
 _TOO_LARGE = "对齐后的数据过大，请缩小时间或标的范围"
 _MAX_CELLS = 3_000_000
 _LISTING_GROUPS = ("CN", "HK", "US")
+_TREND_POINTS = 64
 
 
 def _group(source, item):
@@ -64,61 +64,39 @@ def _stamp(path):
     return stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
-def _years(dates, close, activity=None):
-    """Use actual closing prices from the year ending on the feed's last session."""
+def _trends(dates, close, activity=None):
+    """Sample the full range of each stock's valid closes in trading-day order."""
     if close.ndim != 2 or close.shape[0] != len(dates) or not len(dates):
         raise ValueError("日线字段维度或类型不匹配")
     if activity is not None and activity.shape != close.shape:
         raise ValueError("日线字段维度或类型不匹配")
-    last_day = dates[-1].astype("datetime64[D]").item()
-    year = last_day.year - 1
-    anniversary = np.datetime64(last_day.replace(
-        year=year, day=min(last_day.day, monthrange(year, last_day.month)[1]),
-    )) if year >= 1 else dates[0]
-    # Weekly buckets use their last observed close. Leave empty weeks empty.
-    start = dates.searchsorted(anniversary, side="left")
-    base_end = dates.searchsorted(anniversary, side="right")
-    week = (dates[start:] - anniversary).astype("timedelta64[D]").astype(int) // 7
-    points = int(week[-1]) + 1
-    boundary = np.searchsorted(week, np.arange(points + 1))
-    recent = close[start:]
-    valid = np.isfinite(recent) & (recent > 0)
-    if activity is not None:
-        valid &= activity[start:] > 0
-    observed = np.where(valid, np.arange(len(recent))[:, None], -1)
-    samples = np.full((points, close.shape[1]), np.nan)
-    for i, (first, end) in enumerate(zip(boundary[:-1], boundary[1:])):
-        if first == end:
+    days = dates.astype(str).tolist()
+    trends = []
+    for col, prices in enumerate(close.T):
+        valid = np.isfinite(prices) & (prices > 0)
+        if activity is not None:
+            valid &= activity[:, col] > 0
+        observed = np.flatnonzero(valid)
+        if not len(observed):
+            trends.append(None)
             continue
-        rows = observed[first:end].max(axis=0)
-        columns = np.flatnonzero(rows >= 0)
-        samples[i, columns] = recent[rows[columns], columns]
-    summaries = []
-    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        for i, trail in enumerate(samples.T):
-            usable = np.isfinite(trail)
-            if not usable.any():
-                summaries.append({})
-                continue
-            observed_close = trail[usable]
-            prior = close[:base_end, i]
-            valid_prior = np.isfinite(prior) & (prior > 0)
-            if activity is not None:
-                valid_prior &= activity[:base_end, i] > 0
-            base = np.flatnonzero(valid_prior)
-            has_year = year >= 1 and len(base) and (observed[:, i] >= base_end - start).any()
-            change = float(observed_close[-1] / prior[base[-1]] - 1) if has_year else None
-            # The thumbnail needs shape only, so normalize its vertical scale and keep payloads small.
-            high, low = observed_close.max(), observed_close.min()
-            if high > low:
-                trail = (trail - low) / (high - low)
-            else:
-                trail = np.where(usable, 0.5, np.nan)
-            summaries.append({
-                "yearTrend": [round(float(value), 3) if ok else None for value, ok in zip(trail, usable)],
-                "yearChange": change if change is None or np.isfinite(change) else None,
-            })
-    return summaries
+        first, last = observed[0], observed[-1]
+        length = last - first + 1
+        size = min(length, _TREND_POINTS)
+        boundaries = first + np.arange(size + 1) * length // size
+        rows = observed[np.searchsorted(observed, boundaries[1:]) - 1]
+        rows[0] = first
+        # Preserve the first and last actual closes and gaps between trading periods.
+        usable = rows >= boundaries[:-1]
+        samples = prices[rows].astype(np.float64)
+        low, high = samples[usable].min(), samples[usable].max()
+        shape = (samples - low) / (high - low) if high > low else np.full(size, 0.5)
+        trends.append({
+            "start": days[first],
+            "end": days[last],
+            "values": [round(float(value), 3) if ok else None for value, ok in zip(shape, usable)],
+        })
+    return trends
 
 
 @lru_cache(maxsize=4)
@@ -127,7 +105,7 @@ def _daily_catalog(folder, stamp):
     close = np.load(folder / "close.npy", mmap_mode="r", allow_pickle=False)
     activity = next((np.load(folder / name, mmap_mode="r", allow_pickle=False)
                      for name in ("tradable_mask.npy", "volume.npy") if (folder / name).is_file()), None)
-    trends = _years(dates, close, activity)
+    trends = _trends(dates, close, activity)
     present = np.isfinite(close) & (close > 0)
     first = present.argmax(axis=0)
     last = len(dates) - 1 - present[::-1].argmax(axis=0)
@@ -139,7 +117,7 @@ def _daily_catalog(folder, stamp):
             "group": _group(meta, {"code": code}),
             "start": days[first[i]],
             "end": days[last[i]],
-            **trends[i],
+            "trend": trends[i],
         }
         for i, code in enumerate(codes)
         if present[first[i], i]
@@ -192,12 +170,12 @@ def _index(path, stamp):
 
 
 @lru_cache(maxsize=16)
-def _csv_years(path, stamp):
+def _csv_trends(path, stamp):
     with file_lock, np.load(path, allow_pickle=False) as data:
         dates = data["dates"].astype("datetime64[D]")
         close = data["close"]
         activity = data["volume"] if "volume" in data.files else None
-    return _years(dates, close, activity)
+    return _trends(dates, close, activity)
 
 
 def _catalog_items():
@@ -224,10 +202,10 @@ def _catalog_items():
                 path = market.csv_path(key).with_suffix(".bars")
                 rows = _index(path, _stamp(path))
                 panel = path.with_suffix(".npz")
-                trends = _csv_years(panel, _stamp(panel))
+                trends = _csv_trends(panel, _stamp(panel))
                 if len(rows) != source["count"] or len(trends) != len(rows):
                     raise ValueError("标的清单与行情代码不匹配")
-                items.extend({**row, **trend, "source": key, "group": _group(source, row)}
+                items.extend({**row, "trend": trend, "source": key, "group": _group(source, row)}
                              for row, trend in zip(rows, trends, strict=True))
         except (ValueError, OSError, EOFError, KeyError, TypeError):
             unavailable.append(key)

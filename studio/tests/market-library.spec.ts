@@ -132,7 +132,7 @@ test('三个市场共用选股状态，数据集独立显示，周末截止日�
   await expect(page.getByRole('listbox')).not.toContainText('12-21')
 })
 
-test('个股库显示一年行情，取消删除保留选择，确认后刷新仍从个股库移除', async ({ page, request }) => {
+test('个股库显示全历史走势，取消删除保留选择，确认后刷新仍从个股库移除', async ({ page, request }) => {
   const uploaded = await request.post('/api/datasets', {
     headers: {
       'Content-Type': 'text/csv',
@@ -143,9 +143,9 @@ test('个股库显示一年行情，取消删除保留选择，确认后刷新�
     },
     data: [
       'date,code,close',
-      '2025-12-18,QZXRA,100',
-      '2026-01-05,QZXRA,95',
-      '2026-12-18,QZXRA,80',
+      '2023-12-18,QZXRA,100',
+      '2024-01-05,QZXRA,95',
+      '2024-12-18,QZXRA,80',
       '2026-12-17,QZXRB,50',
       '2026-12-18,QZXRB,60',
     ].join('\n'),
@@ -159,15 +159,18 @@ test('个股库显示一年行情，取消删除保留选择，确认后刷新�
     await american.check()
     const library = page.getByRole('region', { name: '个股库' })
     const rows = library.locator('tbody tr')
-    await expect(library.getByRole('columnheader', { name: '近一年走势' })).toBeVisible()
-    await expect(library.getByRole('columnheader', { name: '一年跌幅' })).toBeVisible()
-    await expect(rows.nth(0).getByRole('img', { name: /QZXRA 近一年走势/ })).toBeVisible()
-    await expect(library.locator('td.db-year-change')).toHaveText(['-20.00%', '—'])
+    await expect(library.getByRole('columnheader', { name: '走势', exact: true })).toBeVisible()
+    await expect(library.getByRole('columnheader', { name: /近一年走势|一年跌幅/ })).toHaveCount(0)
+    await expect(
+      rows.nth(0).getByRole('img', { name: 'QZXRA 的收盘价走势（2023-12-18 至 2024-12-18）' }),
+    ).toBeVisible()
+    await expect(
+      rows.nth(1).getByRole('img', { name: 'QZXRB 的收盘价走势（2026-12-17 至 2026-12-18）' }),
+    ).toBeVisible()
 
     await page.setViewportSize({ width: 360, height: 820 })
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
-    await expect(library.getByRole('columnheader', { name: '近一年走势' })).toBeVisible()
-    await expect(library.getByRole('columnheader', { name: '一年跌幅' })).toBeVisible()
+    await expect(library.getByRole('columnheader', { name: '走势', exact: true })).toBeVisible()
     await page.setViewportSize({ width: 1440, height: 940 })
     const remove = library.getByRole('button', { name: '删除个股' })
     await expect(remove).toBeDisabled()
