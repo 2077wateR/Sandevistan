@@ -164,7 +164,9 @@ def _standalone(program, stage, inputs, outputs, shape, config, radix=None, *, o
         average = attrs.get("ties") == "average"
         options = factor_options(average, epilogues[0])
         kernel = None
-        if radix and options and inputs[0].dtype == outputs[0].dtype == np.float32:
+        if options and inputs[0].dtype == outputs[0].dtype == np.float64:
+            kernel = shared_rank(program.worker.sm, n, "factor_rank64")
+        elif radix and options and inputs[0].dtype == outputs[0].dtype == np.float32:
             kernel = shared_rank(program.worker.sm, n, "factor_rank")
         if kernel:
             program.add_shared(kernel, (t, batches), inputs[0], outputs[0], t, n, *options)

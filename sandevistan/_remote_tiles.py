@@ -14,6 +14,7 @@ from ._order_cache import load_orders, save_orders
 from ._remote_kernels import _paired_returns, _rank, _return_order, _targets
 from ._remote_plan import _batch, _fused, _rank_width, _Rows, _standalone
 from ._remote_program import Program, ReturnOrder
+from ._shared_rank import shared_rank
 from .backtest import _TRITON_MASK_MAX_WIDTH, _rank_parameters
 from .codegen import _tile_states
 from .epilogue import IDENTITY_EPILOGUE
@@ -207,13 +208,19 @@ class _Scores:
         self.y = program.array(length * n, np.float64)
         self.ranks = program.array(length * n, np.int32)
         self.counts = program.array(length, np.int32)
+        self.pair_rank = shared_rank(program.worker.sm, n, "pair_rank64")
+        self.targets = (shared_rank(program.worker.sm, n, "portfolio_order64")
+                        if self.mask.dtype in (np.bool_, np.uint8) else None)
         self.order = None
         if optimize:
             order = program.array(days * n, np.int32, fixed=True)
             bounds = program.array(days * n, np.int32, fixed=True)
             before = len(program._launches)
-            program.add(_return_order, (days, 1), self.returns, order, bounds, n,
-                        BLOCK=self.rank_block, warps=self.warps)
+            if kernel := shared_rank(program.worker.sm, n, "return_order64"):
+                program.add_shared(kernel, (days, 1), self.returns, order, bounds, n)
+            else:
+                program.add(_return_order, (days, 1), self.returns, order, bounds, n,
+                            BLOCK=self.rank_block, warps=self.warps)
             program.mark_fixed(before, [self.returns], [order, bounds])
             program.return_order = ReturnOrder(before, order.size + bounds.size, 0)
             self.order = order, bounds
@@ -241,6 +248,15 @@ class _Scores:
             self.p.add(bt._wide_masked_portfolio, (1, _batch), *args, self.groups, *params,
                        COMBINED=self.combined, BLOCK=512, warps=8)
 
+    def _rank_pair(self, factor, labels, out, length, *, reverse):
+        grid = length, _batch
+        if self.pair_rank:
+            self.p.add_shared(self.pair_rank, grid, factor, labels, out, length, self.n, int(reverse))
+        else:
+            x, y = (labels, factor) if reverse else (factor, labels)
+            self.p.add(_rank, grid, x, y, out, length, self.n, *IDENTITY_EPILOGUE, RETURNS=reverse,
+                       BLOCK=self.rank_block, AVERAGE=True, PAIR=True, warps=self.warps)
+
     def block(self, factor, first, length):
         p, n = self.p, self.n
         labels = _at(self.returns, first * n)
@@ -250,19 +266,21 @@ class _Scores:
         pearson, options = evaluation._pearson_plan(n)
         grid = length, _batch
         p.add(pearson, grid, factor, labels, ic, stride, n, length * n, 0, warps=8, **options)
-        rank = {"BLOCK": self.rank_block, "AVERAGE": True, "PAIR": True, "warps": self.warps}
-        p.add(_rank, grid, factor, labels, self.x, length, n, *IDENTITY_EPILOGUE, RETURNS=False, **rank)
+        self._rank_pair(factor, labels, self.x, length, reverse=False)
         if self.order is not None:
             order, bounds = self.order
             p.add(_paired_returns, grid, self.x, _at(order, first * n), _at(bounds, first * n),
                   self.y, n, length * n, BLOCK=self.rank_block, warps=self.warps)
         else:
-            p.add(_rank, grid, labels, factor, self.y, length, n, *IDENTITY_EPILOGUE, RETURNS=True, **rank)
+            self._rank_pair(factor, labels, self.y, length, reverse=True)
         p.add(pearson, grid, self.x, self.y, ric, stride, n, length * n, length * n, warps=8, **options)
         period = 1 if self.cache else self.period
         begin = -first % period
         rows = len(range(begin, length, period))
-        if rows:
+        if rows and self.targets:
+            p.add_shared(self.targets, (rows, _batch), factor, _at(self.mask, first * n),
+                         self.ranks, self.counts, length, n, begin, period, rows, int(not self.combined))
+        elif rows:
             p.add(_targets, (_Rows(rows), 1), factor, _at(self.mask, first * n), self.ranks, self.ranks,
                   self.counts, length, n, begin, period, rows, BLOCK=self.rank_block,
                   MASKED=True, TOP=not self.combined, warps=self.warps)

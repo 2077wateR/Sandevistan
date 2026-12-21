@@ -373,7 +373,11 @@ class Program:
     def add_shared(self, kernel, grid, *args):
         # Device pointers followed by nonnegative int64 dimensions/flags.
         # No implicit Triton scratch arguments in these CUDA entry points.
-        pointers, scalars = {"ordered_spearman": (5, 3), "portfolio_order": (5, 7), "factor_rank": (2, 4)}[kernel.name]
+        pointers, scalars = {
+            "ordered_spearman": (5, 3), "portfolio_order": (5, 7), "factor_rank": (2, 4),
+            "pair_rank64": (3, 3), "portfolio_order64": (4, 6), "return_order64": (3, 1),
+            "factor_rank64": (2, 4),
+        }[kernel.name]
         if (len(args) != pointers + scalars or any(not isinstance(arg, Buffer) for arg in args[:pointers])
                 or any(not isinstance(arg, int) or not 0 <= arg < 2**63 for arg in args[pointers:])):
             raise ValueError(f"Unexpected arguments for {kernel.name}")
