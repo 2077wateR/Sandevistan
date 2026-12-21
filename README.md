@@ -148,7 +148,7 @@ Select two to four runs to compare them side by side. Each row shows the paramet
 <a id="compute"></a>
 ### Compute · Select GPUs
 
-Check CUDA availability, memory usage and load before choosing a GPU. This run used one **RTX 4060 Laptop GPU**. Choose **Adaptive** or **All GPUs** to combine local cards and trusted remote nodes. The first batch on each participating GPU measures speed and counts toward the results.
+Check CUDA availability, memory usage and load before choosing a GPU. This run used one **RTX 4060 Laptop GPU**. Choose **Adaptive** to combine local GPUs and trusted remote nodes. Studio measures speed as each GPU works, and the first batch counts toward the results.
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/en-compute-mobile-dark.png">
@@ -160,7 +160,7 @@ Check CUDA availability, memory usage and load before choosing a GPU. This run u
 <details>
 <summary>Select compute devices and configure a remote GPU</summary>
 
-The GPU button in the top bar opens the device picker. **Adaptive** reduces work on slower GPUs near the end. **All GPUs** keeps every selected card eligible until the queue is empty. Here only one local card is selected.
+The GPU button in the top bar opens the device picker. **Adaptive** distributes batches by measured speed and can stop assigning new work to slower GPUs near the end. Here only one local card is selected.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-gpu-picker-dark.png">

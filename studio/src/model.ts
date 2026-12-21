@@ -103,7 +103,8 @@ export const confirmPlatform = (node: NodeConfig) =>
   autoPrepare(node) && nodePlatform(node) === 'windows' ? { confirmPlatform: 'windows' } : {}
 export type Devices = { cards: GPU[]; cuda: string | null; error: string | null }
 export type Choice = { gpu: GPU; node?: NodeConfig }
-export type MultiPolicy = 'auto' | 'guided'
+// Jobs started by other clients can still report either scheduling policy.
+type MultiPolicy = 'auto' | 'guided'
 export const policyName = (mode: MultiPolicy) => (mode === 'auto' ? tr('智能多卡') : tr('强制多卡'))
 export type DeviceWork = {
   node: string | null
@@ -506,12 +507,7 @@ export function byteSize(bytes: number) {
 export type TransferOptions = { cache: boolean; replicas?: Record<string, string>; requiresReplica?: boolean }
 export const noTransferOptions: TransferOptions = { cache: false }
 
-export function jobPayload(
-  config: Config,
-  cards: Choice[],
-  options = noTransferOptions,
-  policy: MultiPolicy = 'auto',
-) {
+export function jobPayload(config: Config, cards: Choice[], options = noTransferOptions) {
   if (!cards.length || distinctCards(cards).length !== cards.length) throw Error(tr('请选择不同的可用显卡'))
   const devices = cards.map(({ node, gpu }) => ({
     ordinal: gpu.index,
@@ -531,7 +527,7 @@ export function jobPayload(
       : {}),
   }))
   if (devices.length === 1) return { config, ...devices[0] }
-  return { config, devices, scheduling: policy }
+  return { config, devices, scheduling: 'auto' as const }
 }
 export const paramsText = (p: Record<string, number>) =>
   Object.entries(p)

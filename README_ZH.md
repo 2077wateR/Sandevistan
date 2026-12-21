@@ -148,7 +148,7 @@
 <a id="compute"></a>
 ### 计算资源 · 选择显卡
 
-先检查 CUDA 可用状态、显存占用和负载，再选择显卡。本例使用一张本机 **RTX 4060 Laptop GPU**。选择**智能多卡**或**强制多卡**可组合使用本机显卡与可信远程节点。每张参与的卡先用首批回测测速，首批结果计入报告。
+先检查 CUDA 可用状态、显存占用和负载，再选择显卡。本例使用一张本机 **RTX 4060 Laptop GPU**。选择**智能多卡**可组合使用本机显卡与可信远程节点。各卡边计算边测速，首批结果计入报告。
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="./assets/studio/zh-compute-mobile-dark.png">
@@ -160,7 +160,7 @@
 <details>
 <summary>选择计算设备与添加远程 GPU</summary>
 
-点击顶栏的显卡按钮即可选择计算设备。选择多卡时，**智能多卡**会在收尾时减少慢卡任务，**强制多卡**让所有选中卡持续领取任务，直到分完。图中仅勾选了一张本机显卡。
+点击顶栏的显卡按钮即可选择计算设备。**智能多卡**按实测速度分配任务，收尾时可提前停止给慢卡派发新任务。图中仅勾选了一张本机显卡。
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-gpu-picker-dark.png">

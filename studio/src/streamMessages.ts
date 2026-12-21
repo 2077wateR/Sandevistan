@@ -9,20 +9,10 @@ export const streamMessages = {
     '측정된 속도에 따라 작업 {0}개를 동적으로 분배합니다',
     '実測速度に応じて {0} 件を動的に分配します',
   ],
-  '全部选中显卡共同完成 {0} 份任务': [
-    'All selected GPUs share {0} runs',
-    '선택한 모든 GPU가 작업 {0}개를 나누어 처리합니다',
-    '選択した全 GPU で {0} 件を分担します',
-  ],
   '首批结果计入回测。大网格可在首批计算时预取下一批，收尾时慢卡可提前停止领取。': [
     'The first batch counts toward the results. Large grids can prefetch the next batch while the first runs. Slower GPUs may stop taking work near the end.',
     '첫 배치도 결과에 포함됩니다. 큰 그리드에서는 첫 배치를 처리하는 동안 다음 배치를 미리 받을 수 있습니다. 종료가 가까워지면 느린 GPU에는 새 작업을 보내지 않을 수 있습니다.',
     '初回バッチも結果に含めます。大規模なグリッドでは初回の計算中に次のバッチを先読みできます。終盤は遅い GPU への新規割り当てを停止する場合があります。',
-  ],
-  '全部选中显卡按实测速度持续领取任务，直到任务分完。首批结果计入回测。': [
-    'All selected GPUs keep taking batches at their measured speeds until the queue is empty. The first batch counts toward the results.',
-    '모든 작업이 분배될 때까지 선택한 모든 GPU가 측정된 속도에 따라 작업을 받습니다. 첫 배치도 결과에 포함됩니다.',
-    '未割り当ての作業がなくなるまで、選択した全 GPU に実測速度に応じて分配します。初回の処理も結果に含めます。',
   ],
   '按实测速度分配，收尾时减少慢卡任务': [
     'Uses measured speeds and reduces work on slower GPUs near the end',

@@ -11,17 +11,15 @@ import {
   platformName,
   physicalKey,
   type Choice,
-  type MultiPolicy,
   type TransferOptions,
 } from './model.ts'
 
 export type Picker = {
   parallel: boolean
-  policy: MultiPolicy
   choices: Choice[]
   selected: Choice[]
   tasks: number
-  changeMode: (mode: 'single' | MultiPolicy) => void
+  changeMode: (mode: 'single' | 'auto') => void
   choose: (card: Choice) => void
   replace: (cards: Choice[]) => void
 }
@@ -31,7 +29,7 @@ function label(card: Choice) {
 }
 
 export function GpuMode({ picker }: { picker: Picker }) {
-  const { parallel, policy, choices, selected, tasks, changeMode, replace } = picker
+  const { parallel, choices, selected, tasks, changeMode, replace } = picker
   const available = distinctCards(choices)
   const all = available.length > 0 && selected.length === available.length
   return (
@@ -41,9 +39,8 @@ export function GpuMode({ picker }: { picker: Picker }) {
         items={[
           ['single', tr('单卡')],
           ['auto', tr('智能多卡')],
-          ['guided', tr('强制多卡')],
         ]}
-        value={parallel ? policy : 'single'}
+        value={parallel ? 'auto' : 'single'}
         change={changeMode}
       />
       {parallel ? (
@@ -55,9 +52,7 @@ export function GpuMode({ picker }: { picker: Picker }) {
                 ? tr('本次只有 {0} 份任务，后选的 {1} 张待命', tasks, selected.length - tasks)
                 : selected.length < 2
                   ? tr('勾选一起回测的显卡')
-                  : policy === 'auto'
-                    ? tr('共 {0} 份任务，按实测速度动态分配', tasks)
-                    : tr('全部选中显卡共同完成 {0} 份任务', tasks)}
+                  : tr('共 {0} 份任务，按实测速度动态分配', tasks)}
             </span>
           </div>
           <Button
@@ -176,14 +171,12 @@ export function GpuPicker({
 
 export function RunTargets({
   cards,
-  policy,
   tasks,
   source,
   options,
   change,
 }: {
   cards: Choice[]
-  policy: MultiPolicy
   tasks: number
   source?: string
   options: TransferOptions
@@ -236,11 +229,7 @@ export function RunTargets({
         ))}
       </ul>
       {cards.length > 1 && (
-        <p>
-          {policy === 'auto'
-            ? tr('首批结果计入回测。大网格可在首批计算时预取下一批，收尾时慢卡可提前停止领取。')
-            : tr('全部选中显卡按实测速度持续领取任务，直到任务分完。首批结果计入回测。')}
-        </p>
+        <p>{tr('首批结果计入回测。大网格可在首批计算时预取下一批，收尾时慢卡可提前停止领取。')}</p>
       )}
       {packaged && (
         <fieldset className="gpu-transfer-options">
