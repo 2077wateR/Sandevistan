@@ -76,17 +76,15 @@ function line(values: Metric[], x: (i: number) => number, y: (v: number) => numb
   return path
 }
 
-export function Sparkline({ values }: { values: Metric[] }) {
+export function Sparkline({ values, area = true }: { values: Metric[]; area?: boolean }) {
   const id = useId()
   const valid = values.filter((v): v is number => v !== null)
   if (!valid.length) return <span>—</span>
   const max = Math.max(...valid),
     min = Math.min(...valid)
-  const path = line(
-    values,
-    (i) => (i * 94) / Math.max(1, values.length - 1),
-    (v) => (max === min ? 14 : 25 - (22 * (v - min)) / (max - min)),
-  )
+  const x = (i: number) => (i * 94) / Math.max(1, values.length - 1)
+  const y = (v: number) => (max === min ? 14 : 25 - (22 * (v - min)) / (max - min))
+  const path = line(values, x, y)
   return (
     <svg
       aria-hidden="true"
@@ -102,8 +100,14 @@ export function Sparkline({ values }: { values: Metric[] }) {
           <stop offset="1" stopColor="currentColor" stopOpacity="0" />
         </linearGradient>
       </defs>
-      <path d={path + 'L94,28L0,28Z'} fill={'url(#' + id + ')'} />
+      {area && <path d={path + 'L94,28L0,28Z'} fill={'url(#' + id + ')'} />}
       <path d={path} stroke="currentColor" strokeWidth="1.35" fill="none" strokeLinejoin="round" />
+      {!area &&
+        values.map((v, i) =>
+          v != null && values[i - 1] == null && values[i + 1] == null ? (
+            <circle key={i} cx={x(i)} cy={y(v)} r="1.5" fill="currentColor" />
+          ) : null,
+        )}
     </svg>
   )
 }

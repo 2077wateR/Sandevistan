@@ -40,6 +40,24 @@ export const databaseMessages = {
     'ローカル Parquet · 元の値',
   ],
   '已选 {0} 只个股': ['{0} selected', '{0}개 종목 선택', '{0} 銘柄を選択中'],
+  删除个股: ['Delete stocks', '종목 삭제', '銘柄を削除'],
+  '从个股库删除 {0} 只个股。': [
+    'Delete {0} stock{0:s} from the library?',
+    '보관함에서 종목 {0}개를 삭제할까요?',
+    'ライブラリから {0} 銘柄を削除しますか？',
+  ],
+  近一年走势: ['1-year trend', '최근 1년 추이', '直近1年の推移'],
+  一年跌幅: ['1-year change', '1년 등락률', '1年騰落率'],
+  按收盘价计算的一年涨跌幅: [
+    'One-year price change based on closing prices',
+    '종가를 기준으로 계산한 1년 등락률',
+    '終値に基づく1年騰落率',
+  ],
+  '{0} 近一年走势，打开日线查看价格': [
+    '{0} one-year trend. Open daily prices for details.',
+    '{0}의 최근 1년 추이. 일봉에서 가격을 확인하세요.',
+    '{0} の直近1年の推移。日足で価格を確認できます。',
+  ],
   移除个股: ['Remove stocks', '종목 제외', '銘柄を外す'],
   '从“{0}”移除 {1} 只个股，保留原始行情和其他数据集。': [
     'Remove {1} stock{1:s} from “{0}”? Original prices and other datasets will be kept.',

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, ChevronRight, CircleAlert, ListPlus, Search } from 'lucide-react'
-import { api, message, type Dataset } from './model.ts'
+import { ArrowLeft, ArrowRight, ChevronRight, CircleAlert, ListPlus, Search, Trash2 } from 'lucide-react'
+import { api, message, pct, tone, type Dataset } from './model.ts'
 import { tr, listSeparator } from './i18n.ts'
 import { datasetLabel } from './display.ts'
 import {
@@ -15,9 +15,10 @@ import {
   type StockCatalog,
   type Instrument,
 } from './marketData.ts'
-import { Empty, Loading, SelectField } from './ui.tsx'
+import { ConfirmDelete, Empty, Loading, SelectField } from './ui.tsx'
 import { DatasetEditor, type SelectionTarget } from './DatasetEditor.tsx'
 import { DailyPrices } from './DailyPrices.tsx'
+import { Sparkline } from './Chart.tsx'
 import {
   StockCheck,
   StockPages,
@@ -58,7 +59,7 @@ export function useStockCatalog(datasets: Dataset[]) {
     return () => controller.abort()
   }, [feeds, attempt])
   const index = useMemo(() => libraryIndex(catalog?.items ?? [], datasets), [catalog, datasets])
-  return { catalog, index, error, reload: () => retry((i) => i + 1) }
+  return { catalog, index, error, update: load, reload: () => retry((i) => i + 1) }
 }
 
 export function StockLibrary({
@@ -86,22 +87,26 @@ export function StockLibrary({
   const [error, fail] = useState('')
   const [sourceId, setSource] = useState('all')
   const [adding, add] = useState(false)
+  const [removing, remove] = useState<Stock[]>()
   const [detail, show] = useState<{ item: Instrument; source: Dataset }>()
   const [loadingCode, loading] = useState('')
+  const panel = useRef<HTMLElement>(null)
   const request = useRef<AbortController | null>(null)
   const paging = useStockPage()
   const selected = [...checks.selection.values()]
   useEffect(() => () => request.current?.abort(), [])
 
+  const source = choices.some((d) => d.id === sourceId) ? sourceId : 'all'
   const filtered = useMemo(
-    () => (sourceId === 'all' ? stocks : stockList(rows, sources, sourceId)),
-    [stocks, rows, sources, sourceId],
+    () => (source === 'all' ? stocks : stockList(rows, sources, source)),
+    [stocks, rows, sources, source],
   )
   const query = paging.query.trim()
   const results = searchInstruments(filtered, query, (s) => sources.get(s.source), groupName(market))
   const list = paging.visible(results)
-  const full = sourceId !== 'all' ? sources.get(sourceId) : choices.length === 1 ? choices[0] : undefined
-  const feed = full && !full.draft && full.count === filtered.length ? full : undefined
+  const full = source !== 'all' ? sources.get(source) : choices.length === 1 ? choices[0] : undefined
+  const excluded = full ? (catalog?.excludedCounts?.[full.id]?.[market] ?? 0) : 0
+  const feed = full && !full.draft && full.count === filtered.length + excluded ? full : undefined
   const title = tr('{0}日线', groupName(market))
   function unavailable(s: Stock) {
     const chosen = checks.selection.get(s.code)
@@ -130,8 +135,17 @@ export function StockLibrary({
     paging.change('')
     setSource('all')
   }
+  async function removeStocks(selection: Stock[]) {
+    const next = await api<StockCatalog>('stocks/remove', {
+      stocks: selection.map(({ source, code, group }) => ({ source, code, group })),
+    })
+    checks.toggle(selection, false)
+    library.update(next)
+    paging.setPage(1)
+    requestAnimationFrame(() => panel.current?.querySelector<HTMLElement>('[name="query"]')?.focus())
+  }
   return (
-    <section className="panel db-main" aria-label={tr('个股库')}>
+    <section ref={panel} className="panel db-main" aria-label={tr('个股库')}>
       <header className="db-main-head">
         <div>
           <h2>{target ? tr('为“{0}”添加个股', target.dataset.name) : title}</h2>
@@ -169,6 +183,19 @@ export function StockLibrary({
             <ListPlus size={16} aria-hidden />
             {tr('添加到数据集')}
           </Button>
+          {!target && (
+            <Button
+              type="button"
+              className="arc-ui studio-control button delete-trigger"
+              variant="danger"
+              disabled={!catalog || !selected.length}
+              aria-haspopup="dialog"
+              onClick={() => remove(selected)}
+            >
+              <Trash2 size={16} aria-hidden />
+              {tr('删除个股')}
+            </Button>
+          )}
         </div>
       </header>
       {!catalog ? (
@@ -195,7 +222,7 @@ export function StockLibrary({
                 className="label-hidden db-source-picker"
                 label={tr('行情来源')}
                 name="source"
-                value={sourceId}
+                value={source}
                 options={[
                   { value: 'all', label: tr('全部来源') },
                   ...choices.map((d) => ({ value: d.id, label: datasetLabel(d, choices) })),
@@ -244,6 +271,12 @@ export function StockLibrary({
                     </TableHead>
                     <TableHead scope="col" className="db-range">
                       {tr('数据时间段')}
+                    </TableHead>
+                    <TableHead scope="col" className="db-mini">
+                      {tr('近一年走势')}
+                    </TableHead>
+                    <TableHead scope="col" className="db-year-change" title={tr('按收盘价计算的一年涨跌幅')}>
+                      {tr('一年跌幅')}
                     </TableHead>
                     {choices.length > 1 && (
                       <TableHead scope="col" className="db-origin">
@@ -306,6 +339,18 @@ export function StockLibrary({
                         <TableCell className="db-range">
                           <StockRange start={s.start} end={s.end} />
                         </TableCell>
+                        <TableCell className={`db-mini ${tone(s.yearChange ?? null)}`}>
+                          {s.yearTrend?.length ? (
+                            <span role="img" aria-label={tr('{0} 近一年走势，打开日线查看价格', s.code)}>
+                              <Sparkline values={s.yearTrend} area={false} />
+                            </span>
+                          ) : (
+                            '—'
+                          )}
+                        </TableCell>
+                        <TableCell className={`db-year-change ${tone(s.yearChange ?? null)}`}>
+                          {pct(s.yearChange ?? null, true)}
+                        </TableCell>
                         {choices.length > 1 && (
                           <TableCell className="db-origin">{datasetLabel(source, choices)}</TableCell>
                         )}
@@ -352,6 +397,20 @@ export function StockLibrary({
           close={() => add(false)}
           saved={saved}
         />
+      )}
+      {removing && (
+        <ConfirmDelete
+          title={tr('删除个股')}
+          detail={tr('从个股库删除 {0} 只个股。', removing.length)}
+          close={() => remove(undefined)}
+          remove={() => removeStocks(removing)}
+        >
+          <div className="db-stock-tags">
+            {removing.map((s) => (
+              <code key={s.group + ':' + s.code}>{s.code}</code>
+            ))}
+          </div>
+        </ConfirmDelete>
       )}
       {detail && <DailyPrices {...detail} close={() => show(undefined)} />}
     </section>

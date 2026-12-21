@@ -131,3 +131,71 @@ test('三个市场共用选股状态，数据集独立显示，周末截止日�
   await expect(page.getByRole('option', { name: /美股日线/ })).toHaveCount(1)
   await expect(page.getByRole('listbox')).not.toContainText('12-21')
 })
+
+test('个股库显示一年行情，取消删除保留选择，确认后刷新仍从个股库移除', async ({ page, request }) => {
+  const uploaded = await request.post('/api/datasets', {
+    headers: {
+      'Content-Type': 'text/csv',
+      'X-Studio': '1',
+      'X-Filename': 'Library test prices',
+      'X-Market': 'US',
+      'X-Format': 'csv',
+    },
+    data: [
+      'date,code,close',
+      '2025-12-18,QZXRA,100',
+      '2026-01-05,QZXRA,95',
+      '2026-12-18,QZXRA,80',
+      '2026-12-17,QZXRB,50',
+      '2026-12-18,QZXRB,60',
+    ].join('\n'),
+  })
+  expect(uploaded.ok()).toBeTruthy()
+  const dataset = await uploaded.json()
+  try {
+    await page.goto('/#database')
+    const nav = page.getByRole('complementary', { name: '行情数据集' })
+    const american = nav.getByRole('radio', { name: '美股', exact: true })
+    await american.check()
+    const library = page.getByRole('region', { name: '个股库' })
+    const rows = library.locator('tbody tr')
+    await expect(library.getByRole('columnheader', { name: '近一年走势' })).toBeVisible()
+    await expect(library.getByRole('columnheader', { name: '一年跌幅' })).toBeVisible()
+    await expect(rows.nth(0).getByRole('img', { name: /QZXRA 近一年走势/ })).toBeVisible()
+    await expect(library.locator('td.db-year-change')).toHaveText(['-20.00%', '—'])
+
+    await page.setViewportSize({ width: 360, height: 820 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
+    await expect(library.getByRole('columnheader', { name: '近一年走势' })).toBeVisible()
+    await expect(library.getByRole('columnheader', { name: '一年跌幅' })).toBeVisible()
+    await page.setViewportSize({ width: 1440, height: 940 })
+    const remove = library.getByRole('button', { name: '删除个股' })
+    await expect(remove).toBeDisabled()
+    await library.getByRole('checkbox', { name: '选择 QZXRA' }).check()
+    await remove.click()
+    const dialog = page.getByRole('dialog', { name: '删除个股' })
+    await expect(dialog.getByRole('button', { name: '取消' })).toBeFocused()
+    await expect(dialog.locator('code')).toHaveText('QZXRA')
+    await dialog.getByRole('button', { name: '取消' }).click()
+    await expect(remove).toBeFocused()
+    await expect(rows).toHaveCount(2)
+    await remove.click()
+    await dialog.getByRole('button', { name: '确认删除' }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(library.getByRole('searchbox')).toBeFocused()
+    await expect(rows).toHaveCount(1)
+    await expect(rows).toContainText('QZXRB')
+    await page.reload()
+    await american.check()
+    await expect(rows).toHaveCount(1)
+    await expect(rows).toContainText('QZXRB')
+    const original = await request.get('/api/datasets/' + dataset.id + '.json')
+    expect((await original.json()).map((item: { code: string }) => item.code)).toEqual(['QZXRA', 'QZXRB'])
+  } finally {
+    const removed = await request.post('/api/datasets/remove', {
+      headers: { 'X-Studio': '1' },
+      data: { id: dataset.id },
+    })
+    expect(removed.ok()).toBeTruthy()
+  }
+})

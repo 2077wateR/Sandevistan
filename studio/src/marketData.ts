@@ -117,8 +117,14 @@ export type Stock = Omit<Instrument, 'bars'> & {
   group: MarketGroup
   start: string
   end: string
+  yearTrend?: (number | null)[]
+  yearChange?: number | null
 }
-export type StockCatalog = { items: Stock[]; unavailable: string[] }
+export type StockCatalog = {
+  items: Stock[]
+  unavailable: string[]
+  excludedCounts?: Partial<Record<string, Partial<Record<MarketGroup, number>>>>
+}
 
 export type ListingMarket = Extract<MarketGroup, 'CN' | 'HK' | 'US'>
 

@@ -2,12 +2,16 @@
 
 import gzip
 import json
+import os
 import re
 import secrets
+import tempfile
+from calendar import monthrange
 from collections import defaultdict
 from contextlib import ExitStack
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 
 import numpy as np
 
@@ -17,6 +21,7 @@ from .records import file_lock
 _STALE = "数据集已被修改，请刷新后重试"
 _TOO_LARGE = "对齐后的数据过大，请缩小时间或标的范围"
 _MAX_CELLS = 3_000_000
+_LISTING_GROUPS = ("CN", "HK", "US")
 
 
 def _group(source, item):
@@ -54,9 +59,75 @@ def _daily_index():
     return dates, meta, codes
 
 
-def _daily_catalog():
+def _stamp(path):
+    stat = path.stat()
+    return stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _years(dates, close, activity=None):
+    """Use actual closing prices from the year ending on the feed's last session."""
+    if close.ndim != 2 or close.shape[0] != len(dates) or not len(dates):
+        raise ValueError("日线字段维度或类型不匹配")
+    if activity is not None and activity.shape != close.shape:
+        raise ValueError("日线字段维度或类型不匹配")
+    last_day = dates[-1].astype("datetime64[D]").item()
+    year = last_day.year - 1
+    anniversary = np.datetime64(last_day.replace(
+        year=year, day=min(last_day.day, monthrange(year, last_day.month)[1]),
+    )) if year >= 1 else dates[0]
+    # Weekly buckets use their last observed close. Leave empty weeks empty.
+    start = dates.searchsorted(anniversary, side="left")
+    base_end = dates.searchsorted(anniversary, side="right")
+    week = (dates[start:] - anniversary).astype("timedelta64[D]").astype(int) // 7
+    points = int(week[-1]) + 1
+    boundary = np.searchsorted(week, np.arange(points + 1))
+    recent = close[start:]
+    valid = np.isfinite(recent) & (recent > 0)
+    if activity is not None:
+        valid &= activity[start:] > 0
+    observed = np.where(valid, np.arange(len(recent))[:, None], -1)
+    samples = np.full((points, close.shape[1]), np.nan)
+    for i, (first, end) in enumerate(zip(boundary[:-1], boundary[1:])):
+        if first == end:
+            continue
+        rows = observed[first:end].max(axis=0)
+        columns = np.flatnonzero(rows >= 0)
+        samples[i, columns] = recent[rows[columns], columns]
+    summaries = []
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        for i, trail in enumerate(samples.T):
+            usable = np.isfinite(trail)
+            if not usable.any():
+                summaries.append({})
+                continue
+            observed_close = trail[usable]
+            prior = close[:base_end, i]
+            valid_prior = np.isfinite(prior) & (prior > 0)
+            if activity is not None:
+                valid_prior &= activity[:base_end, i] > 0
+            base = np.flatnonzero(valid_prior)
+            has_year = year >= 1 and len(base) and (observed[:, i] >= base_end - start).any()
+            change = float(observed_close[-1] / prior[base[-1]] - 1) if has_year else None
+            # The thumbnail needs shape only, so normalize its vertical scale and keep payloads small.
+            high, low = observed_close.max(), observed_close.min()
+            if high > low:
+                trail = (trail - low) / (high - low)
+            else:
+                trail = np.where(usable, 0.5, np.nan)
+            summaries.append({
+                "yearTrend": [round(float(value), 3) if ok else None for value, ok in zip(trail, usable)],
+                "yearChange": change if change is None or np.isfinite(change) else None,
+            })
+    return summaries
+
+
+@lru_cache(maxsize=4)
+def _daily_catalog(folder, stamp):
     dates, meta, codes = _daily_index()
-    close = np.load(market.DAILY / "close.npy", mmap_mode="r", allow_pickle=False)
+    close = np.load(folder / "close.npy", mmap_mode="r", allow_pickle=False)
+    activity = next((np.load(folder / name, mmap_mode="r", allow_pickle=False)
+                     for name in ("tradable_mask.npy", "volume.npy") if (folder / name).is_file()), None)
+    trends = _years(dates, close, activity)
     present = np.isfinite(close) & (close > 0)
     first = present.argmax(axis=0)
     last = len(dates) - 1 - present[::-1].argmax(axis=0)
@@ -68,6 +139,7 @@ def _daily_catalog():
             "group": _group(meta, {"code": code}),
             "start": days[first[i]],
             "end": days[last[i]],
+            **trends[i],
         }
         for i, code in enumerate(codes)
         if present[first[i], i]
@@ -119,8 +191,16 @@ def _index(path, stamp):
     return rows
 
 
-def catalog():
-    """Only expose metadata. Individual history is fetched on demand."""
+@lru_cache(maxsize=16)
+def _csv_years(path, stamp):
+    with file_lock, np.load(path, allow_pickle=False) as data:
+        dates = data["dates"].astype("datetime64[D]")
+        close = data["close"]
+        activity = data["volume"] if "volume" in data.files else None
+    return _years(dates, close, activity)
+
+
+def _catalog_items():
     items, unavailable = [], []
     datasets = market.datasets(include_drafts=True)
     # A consolidated feed is a new dataset. Keep the old IDs directly readable
@@ -137,17 +217,84 @@ def catalog():
             continue
         try:
             if key == "daily":
-                items.extend(_daily_catalog())
+                folder = market.DAILY
+                files = ("dates.npy", "codes.npy", "close.npy", "tradable_mask.npy", "volume.npy")
+                items.extend(_daily_catalog(folder, tuple(_stamp(folder / f) for f in files if (folder / f).exists())))
             else:
                 path = market.csv_path(key).with_suffix(".bars")
-                stat = path.stat()
-                rows = _index(path, (stat.st_ino, stat.st_size, stat.st_mtime_ns))
-                if len(rows) != source["count"]:
+                rows = _index(path, _stamp(path))
+                panel = path.with_suffix(".npz")
+                trends = _csv_years(panel, _stamp(panel))
+                if len(rows) != source["count"] or len(trends) != len(rows):
                     raise ValueError("标的清单与行情代码不匹配")
-                items.extend({**row, "source": key, "group": _group(source, row)} for row in rows)
+                items.extend({**row, **trend, "source": key, "group": _group(source, row)}
+                             for row, trend in zip(rows, trends, strict=True))
         except (ValueError, OSError, EOFError, KeyError, TypeError):
             unavailable.append(key)
-    return {"items": items, "unavailable": unavailable}
+    return items, unavailable
+
+
+def _exclusions():
+    try:
+        data = json.loads((market.STATE / "stock-library-exclusions.json").read_bytes())
+    except FileNotFoundError:
+        return set()
+    return {(group, code) for group, code in data}
+
+
+def _library_view(items, unavailable, exclusions):
+    visible, excluded_counts = [], {}
+    for item in items:
+        group, code = item["group"], item["code"]
+        if (group, code) in exclusions:
+            counts = excluded_counts.setdefault(item["source"], {})
+            counts[group] = counts.get(group, 0) + 1
+        else:
+            visible.append(item)
+    return {"items": visible, "unavailable": unavailable, "excludedCounts": excluded_counts}
+
+
+def catalog():
+    """Return the visible stock library and compact charts. Full history is on demand."""
+    return _library_view(*_catalog_items(), _exclusions())
+
+
+def remove(obj):
+    """Persist a library exclusion across sources without rewriting market snapshots."""
+    picks = obj.get("stocks")
+    if set(obj) != {"stocks"} or not isinstance(picks, list) or not 1 <= len(picks) <= 10000:
+        raise ValueError("请求格式无效")
+    selected = set()
+    for pick in picks:
+        if not isinstance(pick, dict) or set(pick) != {"source", "code", "group"}:
+            raise ValueError("请求格式无效")
+        source, code, group = pick["source"], pick["code"], pick["group"]
+        if (not isinstance(source, str) or not isinstance(code, str) or not 1 <= len(code) <= 48
+                or group not in _LISTING_GROUPS):
+            raise ValueError("请求格式无效")
+        selected.add((source, group, code))
+    items, unavailable = _catalog_items()
+    available = {(r["source"], r["group"], r["code"]) for r in items}
+    if not selected <= available:
+        raise ValueError(_STALE)
+    with file_lock:
+        exclusions = _exclusions()
+        updated = exclusions | {(group, code) for _, group, code in selected}
+        if updated != exclusions:
+            path = market.STATE / "stock-library-exclusions.json"
+            path.parent.mkdir(mode=0o700, exist_ok=True, parents=True)
+            temp = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8") as out:
+                    temp = Path(out.name)
+                    json.dump(sorted(updated), out, ensure_ascii=False, separators=(",", ":"))
+                    out.flush()
+                    os.fsync(out.fileno())
+                os.replace(temp, path)
+            finally:
+                if temp is not None:
+                    temp.unlink(missing_ok=True)
+    return _library_view(items, unavailable, updated)
 
 
 @dataclass
@@ -325,9 +472,11 @@ def save(obj, lock_target):
                 include(row)
         if removed or count != previous["count"]:
             raise ValueError(_STALE)
+    additions = set()
     for source, codes in grouped.items():
         for row in _read(source, codes):
             include(row)
+            additions.add((row.info["group"], row.info["code"]))
             requested.discard(row.info["code"])
     if requested:
         raise ValueError("标的清单与行情代码不匹配")
@@ -348,6 +497,11 @@ def save(obj, lock_target):
     meta.update(custom=True, revision=secrets.token_hex(10))
 
     def guard():
-        return lock_target(key, lambda: _check_target(key, name, revision))
+        def check():
+            _check_target(key, name, revision)
+            if additions and additions & _exclusions():
+                raise ValueError(_STALE)
+
+        return lock_target(key, check)
 
     return market.store_csv(meta, dates, panels, (m.preview() for m in ordered), guard=guard)
