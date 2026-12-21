@@ -4,6 +4,8 @@ import { serviceText } from './serviceText.ts'
 export type Axis = { name: string; values: number[] }
 export type Template = { name: string; code: string; axes: Axis[]; description: string; mode?: 'signals' }
 export type DateWindow = { start: string; end: string }
+export type RiskFreeCurve = DateWindow & { id: `curve-${string}`; name: string }
+export type RiskFreeCurveId = 'auto' | 'CNY' | 'USD' | RiskFreeCurve['id']
 export type Config = Omit<Template, 'description' | 'mode'> &
   DateWindow & {
     dataset: string
@@ -18,6 +20,7 @@ export type Config = Omit<Template, 'description' | 'mode'> &
     feeBps: number
     rebalance: number
     useBenchmark?: boolean
+    riskFreeCurve?: RiskFreeCurveId
   }
 // Strategies and reports saved before configurable cutoffs used the outer fifths.
 export const defaultTailPct = 20
@@ -320,7 +323,8 @@ export type PeriodResult<R extends Brief = Row> = {
   benchmark: Record<'gain' | 'draw' | 'daily', number[]> | null
   riskFree?:
     | { annualRate: number; currency: 'CNY' | 'USD'; date: string; tenor: string }
-    | { annualRate: 0; reason: 'market' | 'coverage' }
+    | { annualRate: number; curveName: string; date: string; tenor?: string }
+    | { annualRate: 0; reason: 'market' | 'coverage'; curveName?: string; currency?: 'CNY' | 'USD' }
   rows: R[]
 }
 export type Run<R extends Brief = Row> = ReportBase &
@@ -345,6 +349,7 @@ export type Bootstrap = {
   templates: Template[]
   datasets: Dataset[]
   draftDatasets?: Dataset[]
+  riskFreeCurves?: RiskFreeCurve[]
   fields: string[]
   functions: Record<string, [string, string]>
   limit: number
@@ -554,6 +559,7 @@ export function isStale(cfg: Config, run: RunView, source?: Dataset) {
     run.source?.revision !== source?.revision ||
     settings.some((key) => cfg[key] !== config[key]) ||
     (cfg.useBenchmark ?? true) !== (config.useBenchmark ?? true) ||
+    (cfg.riskFreeCurve ?? 'auto') !== (config.riskFreeCurve ?? 'auto') ||
     (cfg.mode === 'top_10_lots' &&
       ((cfg.initialCash ?? defaultInitialCash) !== (config.initialCash ?? defaultInitialCash) ||
         (cfg.lotSize ?? defaultLotSize) !== (config.lotSize ?? defaultLotSize))) ||
@@ -812,6 +818,7 @@ export function readStrategy(text: string): Config {
     rebalance,
     lag,
     useBenchmark,
+    riskFreeCurve,
     initialCash,
     lotSize,
   } = doc.config
@@ -819,6 +826,11 @@ export function readStrategy(text: string): Config {
   if (issue) throw Error(issue)
   if (useBenchmark !== undefined && typeof useBenchmark !== 'boolean')
     throw Error(serviceText('对照基准设置无效'))
+  if (
+    riskFreeCurve !== undefined &&
+    (typeof riskFreeCurve !== 'string' || !/^(?:auto|CNY|USD|curve-[a-f0-9]{24})$/.test(riskFreeCurve))
+  )
+    throw Error(serviceText('年化无风险利率来源无效'))
   if (!Array.isArray(axes) || axes.some((a) => !a || !Array.isArray(a.values)))
     throw Error(tr('参数网格格式无效'))
   if (
@@ -846,6 +858,7 @@ export function readStrategy(text: string): Config {
     rebalance,
     lag,
     ...(useBenchmark !== undefined ? { useBenchmark } : {}),
+    ...(riskFreeCurve !== undefined ? { riskFreeCurve } : {}),
     ...(initialCash !== undefined ? { initialCash } : {}),
     ...(lotSize !== undefined ? { lotSize } : {}),
   }

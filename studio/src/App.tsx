@@ -50,6 +50,7 @@ import {
   type Job,
   type NodeConfig,
   type Page,
+  type RiskFreeCurve,
   type RunView as Run,
   type Saved,
   type Summary,
@@ -528,6 +529,12 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
       ...prev,
       datasets: next.filter((d) => !d.draft),
       draftDatasets: next.filter((d) => d.draft),
+    }))
+  }
+  function addRiskFreeCurve(curve: RiskFreeCurve) {
+    setInfo((prev) => ({
+      ...prev,
+      riskFreeCurves: [...(prev.riskFreeCurves ?? []).filter((item) => item.id !== curve.id), curve],
     }))
   }
   const datasetReferences = (id: string) => store.list.filter((s) => s.config.dataset === id).length
@@ -1041,6 +1048,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
             <Library
               items={store.list}
               info={info}
+              onCurveImported={addRiskFreeCurve}
               edit={(id, config) => update(config, true, id)}
               create={() => open('new')}
               template={() => open('templates')}
@@ -1148,6 +1156,8 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
             apply={apply}
             datasets={library}
             changeDatasets={changeDatasets}
+            curves={info.riskFreeCurves}
+            onCurveImported={addRiskFreeCurve}
             references={datasetReferences}
             datesOnly={modal === 'dates'}
             close={close}

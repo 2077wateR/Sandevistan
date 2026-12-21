@@ -42,6 +42,32 @@ export const messages = {
   当日费用: ['Daily fees', '일일 수수료', '当日手数料'],
   中债国债: ['ChinaBond government bonds', '중국 국채', '中国国債'],
   美国国债: ['U.S. Treasury', '미국 국채', '米国債'],
+  年化无风险利率: ['Annual risk-free rate', '연간 무위험 수익률', '年率無リスク金利'],
+  按市场自动匹配: ['Automatic by market', '시장별 자동 선택', '市場に応じて自動選択'],
+  本机缺少所选曲线: [
+    'Selected curve missing locally',
+    '선택한 곡선이 로컬에 없음',
+    '選択したカーブがこの端末にありません',
+  ],
+  '导入曲线 CSV': ['Import curve CSV', '곡선 CSV 가져오기', 'カーブ CSV をインポート'],
+  正在导入曲线: ['Importing curve', '곡선 가져오는 중', 'カーブをインポート中'],
+  '{0} · {1} 至 {2}': ['{0} · {1} to {2}', '{0} · {1} ~ {2}', '{0} · {1}～{2}'],
+  '用于计算夏普比率。自定义 CSV 按日期升序，使用 date 和 annual_rate 列，或以 1M、1Y 等期限命名。0.02 表示 2%。':
+    [
+      'Used for Sharpe. Sort your CSV by date and supply annual_rate or tenor columns like 1M and 1Y. Enter 0.02 for 2%.',
+      '샤프 비율에 사용합니다. CSV를 날짜 오름차순으로 정렬하고 date와 annual_rate 또는 1M, 1Y 등의 만기 열을 사용하세요. 0.02는 2%입니다.',
+      'シャープレシオに使用します。CSV を日付の昇順に並べ、date と annual_rate または 1M、1Y などの期間列を指定してください。0.02 は 2% です。',
+    ],
+  '年化无风险利率 {0} · {1} · {2}': [
+    'Annual risk-free rate {0} · {1} · {2}',
+    '연간 무위험 수익률 {0} · {1} · {2}',
+    '年率無リスク金利 {0} · {1} · {2}',
+  ],
+  '年化无风险利率 0% · {0}未覆盖此时段': [
+    'Annual risk-free rate 0% · {0} has no coverage for this window',
+    '연간 무위험 수익률 0% · {0}에서 해당 기간을 지원하지 않음',
+    '年率無リスク金利 0% · {0} にこの期間のデータなし',
+  ],
   '年化无风险利率 {0} · {1} {2} · {3}': [
     'Annual risk-free rate {0} · {1} {2} · {3}',
     '연간 무위험 수익률 {0} · {1} {2} · {3}',
@@ -308,10 +334,10 @@ export const messages = {
     '연간 252거래일을 기준으로 복리 환산한 연간 수익률입니다.',
     '年間 252 取引日として期間リターンを複利で年率換算します。',
   ],
-  '日均收益 ÷ 日收益标准差 × √252。无风险利率按 0 计算。': [
-    'Mean daily return ÷ daily standard deviation × √252, assuming a risk-free rate of zero.',
-    '일평균 수익률 ÷ 일별 수익률 표준편차 × √252. 무위험 수익률은 0으로 가정합니다.',
-    '日次リターンの平均 ÷ 日次リターンの標準偏差 × √252。無リスク金利は 0 とします。',
+  '日均超额收益 ÷ 日收益标准差 × √252。无风险利率从年化利率折算为日利率。': [
+    'Mean daily excess return ÷ daily return standard deviation × √252. The annual risk-free rate is converted to a daily rate.',
+    '일평균 초과 수익률 ÷ 일별 수익률 표준편차 × √252. 연간 무위험 수익률을 일일 수익률로 환산합니다.',
+    '日次超過リターンの平均 ÷ 日次リターンの標準偏差 × √252。無リスク金利は年率から日次に換算します。',
   ],
   '净值从历史高点到之后低点的最大跌幅，含初始净值 1。': [
     'Largest decline from a peak to a later low, including the initial portfolio value of 1.',

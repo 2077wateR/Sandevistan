@@ -429,6 +429,7 @@ class Scheduler:
             raise ValueError("请求格式无效")
         cfg = payload.get("config")
         formula = validate(cfg, stream=streaming)
+        risk_free.require_available(cfg)
         # Signal ledgers use the per-window fingerprints and transactional
         # storage of the streaming format, including for a single combination.
         streaming = streaming or formula.signals

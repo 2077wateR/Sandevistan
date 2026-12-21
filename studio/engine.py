@@ -8,7 +8,7 @@ from contextlib import ExitStack
 from datetime import date
 from itertools import islice, pairwise
 
-from . import parallel, remote_package
+from . import parallel, remote_package, risk_free
 from .devices import supports_cuda
 from .formula import Formula, number
 from .lot_account import DEFAULT_CASH, DEFAULT_LOT, MODE as LOT_MODE, TOP_K, LotRules, settle
@@ -85,6 +85,7 @@ def validate(cfg, *, stream=False):
             raise ValueError("每手股数应为 1 至 1000000 之间的整数")
     if type(cfg.get("useBenchmark", True)) is not bool:
         raise ValueError("对照基准设置无效")
+    risk_free.validate_selection(cfg.get("riskFreeCurve", "auto"))
     if cfg["mode"] == "long_short" or "longPct" in cfg or "shortPct" in cfg:
         selection_percentages(cfg)
     for key, low, high, label in (

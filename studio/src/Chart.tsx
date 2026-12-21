@@ -27,7 +27,7 @@ export function MetricsStrip({ row, signals = false }: { row: Row; signals?: boo
   const tips: Partial<Record<Field, string>> = {
     total: tr('区间内每日扣费收益复合增长后的总收益率。'),
     annual_return: tr('以每年 252 个交易日将区间收益复合年化。'),
-    sharpe: tr('日均收益 ÷ 日收益标准差 × √252。无风险利率按 0 计算。'),
+    sharpe: tr('日均超额收益 ÷ 日收益标准差 × √252。无风险利率从年化利率折算为日利率。'),
     max_drawdown: tr('净值从历史高点到之后低点的最大跌幅，含初始净值 1。'),
     trade_win_rate: tr('扣除双边费用后盈利的平仓笔数占全部平仓笔数的比例。期末未平仓不参与计算。'),
     win_rate: tr('扣费后日收益大于 0 的交易日占比。'),

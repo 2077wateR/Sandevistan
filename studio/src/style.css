@@ -1912,6 +1912,27 @@ textarea:user-invalid {
 .source-row {
   align-items: flex-end;
 }
+.risk-free-settings {
+  display: grid;
+  gap: 6px;
+}
+.risk-free-source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+.risk-free-source > .studio-select {
+  flex: 1 1 225px;
+  min-width: 0;
+}
+.curve-upload[data-dragging] {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.risk-free-settings > p {
+  margin: 0;
+}
 .benchmark-option {
   align-self: end;
 }

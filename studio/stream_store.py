@@ -230,7 +230,7 @@ class Store:
             raise ValueError("各显卡或断点使用的行情不一致，请核对数据集")
         if not previous:
             if self.info.get("useTreasuryRiskFree"):
-                part["riskFree"] = risk_free.basis(risk_free.currency(source), part["baseDate"], part["dates"][-1])
+                part["riskFree"] = risk_free.select_basis(self.cfg, source, part["baseDate"], part["dates"][-1])
             with self.db:
                 self.db.execute("INSERT INTO windows(w,fingerprint,calendar) VALUES(?,?,?)",
                                 (w, fingerprint, _json(part)))

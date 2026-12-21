@@ -1,21 +1,29 @@
-"""Use local sovereign yield curves for Studio's annualized Sharpe ratios."""
+"""Use local yield curves for Studio's annualized Sharpe ratios."""
 
 from bisect import bisect_right
 import csv
 from datetime import date
 from functools import lru_cache
+from hashlib import sha256
+import io
+import json
 import math
 import os
 from pathlib import Path
+import re
+from tempfile import TemporaryDirectory
 
 from . import market, stocks
 
 ANNUAL_PERIODS = 252
+MAX_UPLOAD = 2 * 1024**2
 _DAYS = {
     "0S": 0, "1M": 30, "1.5M": 45, "2M": 60, "3M": 90, "4M": 120, "6M": 180, "9M": 270,
     **{f"{years}Y": 365 * years for years in (*range(1, 11), 15, 20, 30, 40, 50)},
 }
 _CURRENCIES = {"CN": "CNY", "US": "USD"}
+_CUSTOM = re.compile(r"curve-[a-f0-9]{24}")
+_SINGLE_RATE = "annual_rate"
 
 
 def directory():
@@ -54,30 +62,126 @@ def currency(source):
     return _CURRENCIES.get(groups.pop()) if len(groups) == 1 else None
 
 
-@lru_cache(maxsize=8)
-def _read_curve(path, revision):
+def _parse_curve(handle, *, custom=False):
+    records = csv.DictReader(handle, strict=True)
+    columns = records.fieldnames
+    if not columns or columns[0] != "date" or len(columns) < 2 or len(columns) != len(set(columns)):
+        raise ValueError
+    if custom and columns[1:] == [_SINGLE_RATE]:
+        tenors = [_SINGLE_RATE]
+    else:
+        tenors = sorted(columns[1:], key=_DAYS.__getitem__, reverse=True)
     days, quotes = [], []
+    for row in records:
+        day = date.fromisoformat(row["date"])
+        if (
+            (days and day <= days[-1]) or None in row or any(row[tenor] is None for tenor in tenors)
+            or (custom and row["date"] != day.isoformat())
+        ):
+            raise ValueError
+        rates = [(tenor, float(row[tenor])) for tenor in tenors if row[tenor].strip()]
+        if any(not math.isfinite(rate) or rate <= -1 for _, rate in rates):
+            raise ValueError
+        days.append(day)
+        quotes.append(rates)
+    if not days or (custom and not any(quotes)):
+        raise ValueError
+    return days, quotes
+
+
+@lru_cache(maxsize=8)
+def _read_curve(path, revision, *, custom=False):
     try:
         with path.open(encoding="utf-8-sig", newline="") as handle:
-            records = csv.DictReader(handle)
-            columns = records.fieldnames
-            if not columns or columns[0] != "date" or len(columns) < 2 or len(columns) != len(set(columns)):
-                raise ValueError
-            tenors = sorted(columns[1:], key=_DAYS.__getitem__, reverse=True)
-            for row in records:
-                day = date.fromisoformat(row["date"])
-                if (days and day <= days[-1]) or None in row or any(row[tenor] is None for tenor in tenors):
-                    raise ValueError
-                rates = [(tenor, float(row[tenor])) for tenor in tenors if row[tenor].strip()]
-                if any(not math.isfinite(rate) or rate <= -1 for _, rate in rates):
-                    raise ValueError
-                days.append(day)
-                quotes.append(rates)
-        if not days:
-            raise ValueError
-    except (ValueError, TypeError, KeyError, UnicodeError, csv.Error):
+            return _parse_curve(handle, custom=custom)
+    except (ValueError, TypeError, KeyError, csv.Error):
         raise ValueError(f"无风险利率文件 {path.name} 格式无效") from None
-    return days, quotes
+
+
+def import_curve(payload, filename):
+    if not payload or len(payload) > MAX_UPLOAD or not filename.lower().endswith(".csv"):
+        raise ValueError("请选择不超过 2 MiB 的曲线 CSV 文件")
+    try:
+        days, _ = _parse_curve(io.StringIO(payload.decode("utf-8-sig"), newline=""), custom=True)
+    except (ValueError, TypeError, KeyError, csv.Error):
+        raise ValueError("曲线 CSV 格式无效，请检查表头、日期顺序和利率数值") from None
+
+    key = "curve-" + sha256(payload).hexdigest()[:24]
+    stem = filename.replace("\\", "/").split("/")[-1][:-4]
+    name = "".join(c for c in stem if c.isprintable()).strip()[:80]
+    descriptor = {
+        "id": key, "name": name or key, "start": days[0].isoformat(), "end": days[-1].isoformat(),
+    }
+    root = directory() / "custom"
+    base = root / key
+    root.mkdir(parents=True, exist_ok=True)
+    if not base.is_dir():
+        with TemporaryDirectory(dir=root, prefix=".import-") as temp:
+            staged = Path(temp)
+            (staged / "curve.csv").write_bytes(payload)
+            (staged / "info.json").write_text(json.dumps(descriptor), encoding="utf-8")
+            try:
+                staged.rename(base)
+            except OSError:
+                # An identical concurrent import may have published the curve.
+                if not base.is_dir():
+                    raise
+    return _descriptor(key)
+
+
+def _descriptor(key):
+    base = directory() / "custom" / key
+    try:
+        if not (base / "curve.csv").is_file():
+            raise FileNotFoundError
+        return json.loads((base / "info.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise ValueError("本机缺少所选无风险利率曲线，请重新导入 CSV 或选择其他曲线") from None
+
+
+def catalog():
+    root = directory() / "custom"
+    curves = [_descriptor(base.name) for base in root.glob("curve-*")
+              if _CUSTOM.fullmatch(base.name) and (base / "info.json").is_file()
+              and (base / "curve.csv").is_file()]
+    return sorted(curves, key=lambda curve: (curve["name"].casefold(), curve["id"]))
+
+
+def validate_selection(selection):
+    if not isinstance(selection, str) or (selection not in ("auto", "CNY", "USD") and not _CUSTOM.fullmatch(selection)):
+        raise ValueError("年化无风险利率来源无效")
+
+
+def require_available(cfg):
+    selection = cfg.get("riskFreeCurve", "auto")
+    if _CUSTOM.fullmatch(selection):
+        _descriptor(selection)
+
+
+def select_basis(cfg, source, start, end):
+    selection = cfg.get("riskFreeCurve", "auto")
+    if selection == "auto":
+        return basis(currency(source), start, end)
+    if selection in ("CNY", "USD"):
+        return basis(selection, start, end)
+    validate_selection(selection)
+    descriptor = _descriptor(selection)
+    path = directory() / "custom" / selection / "curve.csv"
+    stat = path.stat()
+    days, quotes = _read_curve(path, (stat.st_ino, stat.st_mtime_ns, stat.st_size), custom=True)
+    first, last = date.fromisoformat(start), date.fromisoformat(end)
+    missing = {"annualRate": 0.0, "curveName": descriptor["name"], "reason": "coverage"}
+    if not days[0] <= first <= days[-1]:
+        return missing
+    index = bisect_right(days, first) - 1
+    span = (last - first).days
+    for tenor, rate in quotes[index]:
+        if tenor == _SINGLE_RATE or _DAYS[tenor] <= span:
+            selected = {"annualRate": rate, "curveName": descriptor["name"], "date": days[index].isoformat()}
+            if tenor != _SINGLE_RATE:
+                selected["tenor"] = tenor
+            return selected
+    return missing
 
 
 def basis(market_currency, start, end):
@@ -124,9 +228,8 @@ def apply_report(report):
              if "riskFree" not in part and part.get("baseDate") and part.get("dates")]
     if not parts:
         return False
-    selected_currency = currency(report["source"])
     for part in parts:
-        rate = basis(selected_currency, part["baseDate"], part["dates"][-1])
+        rate = select_basis(report["config"], report["source"], part["baseDate"], part["dates"][-1])
         adjustment = annualized_daily_rate(rate["annualRate"])
         for row in part["rows"]:
             adjust_sharpe(row["metrics"], adjustment)
