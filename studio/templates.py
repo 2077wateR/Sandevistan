@@ -2,6 +2,14 @@
 
 import re
 
+from .formula import DEFAULT_REBALANCE
+
+DEFAULT_TOP_K = 50
+DEFAULT_SELECTION = {"longPct": 20, "shortPct": 20}
+DEFAULT_PORTFOLIO = (
+    f"portfolio = long_short(score, long_pct=0.20, short_pct=0.20, rebalance_every={DEFAULT_REBALANCE})"
+)
+
 
 def example(name, description, code, **axes):
     return {
@@ -119,6 +127,7 @@ sell = cross_down(hist, 0)""",
 
 
 ALL_TEMPLATES = TEMPLATES + SIGNAL_TEMPLATES
+EDITOR_TEMPLATES = [dict(t, code=t["code"] + "\n\n" + DEFAULT_PORTFOLIO) for t in TEMPLATES] + SIGNAL_TEMPLATES
 CROSS_PATTERN = r"金[叉插]|死[叉插]|均线交叉|上穿.*下穿|golden cross|death cross|(?:moving average|macd) crossover"
 CROSS_TEMPLATES = (
     (rf"(?:macd.*(?:{CROSS_PATTERN})|(?:{CROSS_PATTERN}).*macd|macd crossover)", len(TEMPLATES) + 1),
@@ -130,18 +139,15 @@ def crossover_template(text):
     return next((i for pattern, i in CROSS_TEMPLATES if re.search(pattern, text, re.IGNORECASE)), None)
 
 
-DEFAULT_SELECTION = {"longPct": 20, "shortPct": 20}
-
-
 def default_config(dataset="daily"):
     return {k: v for k, v in TEMPLATES[0].items() if k != "description"} | {
         "dataset": dataset,
         "start": "2024-01-02",
         "end": "2025-12-31",
-        "topK": 50,
+        "topK": DEFAULT_TOP_K,
         "mode": "long_short",
         **DEFAULT_SELECTION,
         "feeBps": 3,
-        "rebalance": 5,
+        "rebalance": DEFAULT_REBALANCE,
         "lag": 1,
     }

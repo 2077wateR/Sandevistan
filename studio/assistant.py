@@ -15,7 +15,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from . import ai_settings, stream_store
-from .engine import validate
+from .engine import portfolio_patch, validate
 from .formula import FIELDS, FUNCTIONS, MAX_AXIS, STREAM_LIMIT
 from .jobs import encode, run_path
 from .records import file_lock
@@ -436,7 +436,7 @@ def local_reply(text, cfg, run, row):
         return _grid(cfg)
     return {
         "settings": {
-            "text": "在回测配置中选择数据集、日期、交易费用和持仓规则，支持导入本地 CSV。",
+            "text": "在回测配置中选择数据集、日期和交易费用。在因子编辑器的 portfolio 中设置持仓和调仓规则。",
             "target": "settings",
         },
         "devices": {
@@ -575,8 +575,10 @@ def model_reply(body, cfg, run, row):
     prompt = (
         f"你是量化研究操作助手，以{language}回答。指标是所选历史组合的结果，可能与当前策略不同。不要承诺收益。"
         '只回复 JSON {"text":"回复","patch":{}}，不修改时省略 patch。仅可建议修改策略字段。'
-        "code 使用受限 Python 表达式，只允许算术、比较、赋值、&、|、~ 和白名单函数。选股策略最后赋给 score。"
-        "金叉死叉使用 mode=signals，分别赋给 buy 和 sell，可用 cross_up 和 cross_down。"
+        "code 使用受限 Python 表达式。选股策略先赋给 score，末行使用 portfolio = "
+        "long_top_k(score, k=10, rebalance_every=5) 或 long_short(score, long_pct=0.10, short_pct=0.15, "
+        "rebalance_every=5)。调整选股数量、比例和调仓周期时修改该行。"
+        "金叉死叉分别赋给 buy 和 sell，可用 cross_up 和 cross_down。"
         "可选 stop_loss、take_profit 为小数，max_hold_days 为交易日，零表示禁用。"
         f"字段 {FIELDS}。函数签名 x=序列，p=整数周期，v=数值或序列。可用函数 {FUNCTIONS}。"
         "网格变量在代码中直接使用，axes 为 [{name, values:[数字]}]，不得执行代码或连接设备。"
@@ -656,6 +658,7 @@ def respond(body):
             raise ValueError("未安装本地模型，请运行 python -m studio.setup_ai 或配置模型服务")
     answered = monotonic()
     if result.get("patch"):
+        result["patch"] = portfolio_patch(cfg, result["patch"])
         validate(cfg | result["patch"], stream=True)
     # Only expose measured operations. The model's raw output and request
     # context are never part of the activity log.

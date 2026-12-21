@@ -31,8 +31,6 @@ import {
   countGrid,
   datasetSelection,
   usableDataset,
-  defaultTailPct,
-  selectionIssue,
   parseValues,
   message,
   rangeValues,
@@ -319,42 +317,8 @@ export function Settings({
     }
     const issue = rangeIssue(state, source)
     if (issue) return warn(issue)
-    if (!datesOnly && state.mode === 'long_short') {
-      const problem = selectionIssue(state)
-      if (problem) return warn(problem)
-    }
-    apply(state.mode === 'signals' ? { ...state, rebalance: 1 } : state)
+    apply(state)
   }
-  const numberField = (
-    k: 'topK' | 'rebalance' | 'feeBps' | 'longPct' | 'shortPct',
-    name: string,
-    min: number,
-    max: number,
-    step = 1,
-  ) => (
-    <div className="arc-ui studio-control studio-number">
-      <NumberField
-        key={state.dataset + k}
-        label={name}
-        min={min}
-        max={max}
-        step={step}
-        value={state[k] ?? defaultTailPct}
-        onValueChange={(v) => update({ [k]: v })}
-        validateDraft={(text) => {
-          const n = Number(text)
-          if (!/^(?:\d+\.?\d*|\.\d+)$/.test(text) || !Number.isFinite(n)) return tr('请输入有效数字')
-          if (n < min || n > max) return tr('请输入 {0} 至 {1} 的数值', min, max)
-          if (step === 1 && !Number.isInteger(n)) return tr('请输入整数')
-          if (step === 0.01 && Number(n.toFixed(2)) !== n) return tr('最多保留两位小数')
-          return ''
-        }}
-        locale={locale}
-        formatOptions={{ useGrouping: false, minimumFractionDigits: 0 }}
-        scrub={false}
-      />
-    </div>
-  )
   return (
     <Modal
       title={datesOnly ? tr('回测区间') : tr('回测配置')}
@@ -425,47 +389,28 @@ export function Settings({
           )}
           {!datesOnly && (
             <>
-              <div className={state.mode === 'long_short' ? 'fields ratio-fields' : 'fields'}>
-                <SelectField
-                  label={tr('组合构建')}
-                  value={state.mode}
-                  options={[
-                    { value: 'long_short', label: tr('按比例多空') },
-                    { value: 'top_k', label: tr('Top K 多头') },
-                    { value: 'signals', label: tr('条件交易') },
-                  ]}
-                  onValueChange={(value) => {
-                    const mode = value as Config['mode']
-                    if (mode !== 'long_short' && selectionIssue(state)) {
-                      update({ mode, longPct: config.longPct, shortPct: config.shortPct })
-                    } else update({ mode })
-                  }}
-                />
-                {state.mode === 'signals' ? (
-                  <p className="subtle signal-settings">
-                    {tr('每只标的分配等额初始资金，每日检查 buy 和 sell。空仓保留现金，持仓时不加仓。')}
-                  </p>
-                ) : state.mode === 'top_k' ? (
-                  numberField('topK', tr('持仓数量'), 1, source?.count ?? 10000)
-                ) : (
-                  <>
-                    {numberField('longPct', tr('做多比例（%）'), 0.01, 99.99, 0.01)}
-                    {numberField('shortPct', tr('做空比例（%）'), 0.01, 99.99, 0.01)}
-                    <p className="subtle">
-                      {tr(
-                        '按因子排名做多前 {0}%、做空后 {1}%。两侧各自等权，选股比例之和不能超过 100%。',
-                        state.longPct ?? defaultTailPct,
-                        state.shortPct ?? defaultTailPct,
-                      )}
-                    </p>
-                  </>
-                )}
-              </div>
-              {state.mode !== 'signals' && (
-                <div className="fields">{numberField('rebalance', tr('调仓周期（交易日）'), 1, 252)}</div>
-              )}
               <div className="fields backtest-options">
-                {numberField('feeBps', tr('单边费率（bp）'), 0, 500, 0.01)}
+                <div className="arc-ui studio-control studio-number">
+                  <NumberField
+                    label={tr('单边费率（bp）')}
+                    min={0}
+                    max={500}
+                    step={0.01}
+                    value={state.feeBps}
+                    onValueChange={(feeBps) => update({ feeBps })}
+                    validateDraft={(text) => {
+                      const n = Number(text)
+                      if (!/^(?:\d+\.?\d*|\.\d+)$/.test(text) || !Number.isFinite(n))
+                        return tr('请输入有效数字')
+                      if (n < 0 || n > 500) return tr('请输入 {0} 至 {1} 的数值', 0, 500)
+                      if (Number(n.toFixed(2)) !== n) return tr('最多保留两位小数')
+                      return ''
+                    }}
+                    locale={locale}
+                    formatOptions={{ useGrouping: false, minimumFractionDigits: 0 }}
+                    scrub={false}
+                  />
+                </div>
                 <SelectField
                   label={tr('信号成交时间')}
                   value={String(state.lag)}
@@ -485,11 +430,6 @@ export function Settings({
                   />
                 </div>
               </div>
-              {state.mode === 'signals' && (
-                <p className="subtle">
-                  {tr('切换模式会保留当前代码。可从策略模板新建金叉死叉策略，或在编辑器中写入 buy 和 sell。')}
-                </p>
-              )}
               {!state.lag && (
                 <Alert
                   className="arc-ui studio-control studio-alert"

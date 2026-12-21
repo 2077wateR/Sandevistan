@@ -3632,7 +3632,3 @@ meter::-moz-meter-bar {
 .trade-metrics {
   border-bottom: 1px solid var(--rule);
 }
-.signal-settings {
-  align-self: center;
-  margin: 0;
-}

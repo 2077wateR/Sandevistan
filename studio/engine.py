@@ -1,5 +1,6 @@
 """GPU-only strategy evaluation using the Sandevistan grid engine."""
 
+import ast
 import math
 import re
 import time
@@ -12,7 +13,48 @@ from . import parallel, remote_package
 from .devices import supports_cuda
 from .formula import Formula, number
 from .market import MAX_RANGES, REPLICA_REQUIRED, load_market, requested_ranges
-from .templates import DEFAULT_SELECTION
+from .templates import DEFAULT_SELECTION, DEFAULT_TOP_K
+
+
+def strategy_config(cfg, formula):
+    """Keep saved configurations compatible while using code for execution and reports."""
+    if formula.portfolio:
+        return {"topK": DEFAULT_TOP_K, **cfg, **formula.portfolio}
+    if formula.signals and cfg.get("mode") != "signals":
+        return {"topK": DEFAULT_TOP_K, **cfg, "mode": "signals", "rebalance": 1}
+    return cfg
+
+
+def portfolio_patch(cfg, changes):
+    """Translate assistant edits to the declaration when code owns the portfolio."""
+    if "code" in changes or not changes.keys() & {"mode", "rebalance", "topK", "longPct", "shortPct"}:
+        return changes
+    if not isinstance(cfg.get("code"), str) or "portfolio" not in cfg["code"]:
+        return changes
+    formula = Formula(cfg["code"], cfg.get("axes"), stream=True)
+    if formula.portfolio_node is None:
+        return changes
+    selected = strategy_config(cfg, formula) | changes
+    mode = selected["mode"]
+    if mode not in ("top_k", "long_short"):
+        return changes
+    score = formula.portfolio_score
+    args = [ast.get_source_segment(cfg["code"], score)] if score is not None else []
+    if mode == "top_k":
+        name = "long_top_k"
+        args.append(f"k={selected['topK']}")
+    else:
+        name = "long_short"
+        long_pct, short_pct = selection_percentages(selected)
+        args.extend((f"long_pct={long_pct / 100:.4f}", f"short_pct={short_pct / 100:.4f}"))
+    args.append(f"rebalance_every={selected['rebalance']}")
+    declaration = f"portfolio = {name}({', '.join(args)})"
+    lines = cfg["code"].splitlines(keepends=True)
+    node = formula.portfolio_node
+    before = lines[node.lineno - 1].encode()[:node.col_offset].decode()
+    after = lines[node.end_lineno - 1].encode()[node.end_col_offset:].decode()
+    code = "".join(lines[:node.lineno - 1]) + before + declaration + after + "".join(lines[node.end_lineno:])
+    return changes | {"code": code}
 
 
 def selection_percentages(cfg):
@@ -72,23 +114,29 @@ def validate(cfg, *, stream=False):
         r"daily|demo|csv-[a-f0-9]{20}", cfg["dataset"]
     ):
         raise ValueError("请先选择有效的数据集")
+    formula = Formula(cfg.get("code"), cfg.get("axes"), stream=stream, signals=cfg.get("mode") == "signals",
+                      infer_strategy=True)
+    cfg = strategy_config(cfg, formula)
     if cfg.get("mode") not in ("top_k", "long_short", "signals"):
         raise ValueError("请选择 Top K 多头、按比例多空或条件交易")
     if type(cfg.get("useBenchmark", True)) is not bool:
         raise ValueError("对照基准设置无效")
-    if cfg["mode"] == "long_short" or "longPct" in cfg or "shortPct" in cfg:
+    if cfg["mode"] == "long_short" or (not formula.portfolio and ("longPct" in cfg or "shortPct" in cfg)):
         selection_percentages(cfg)
     for key, low, high, label in (
-        ("topK", 1, 10000, "持仓数"),
         ("rebalance", 1, 252, "调仓周期"),
         ("lag", 0, 1, "信号滞后"),
     ):
         if type(cfg.get(key)) is not int or not low <= cfg[key] <= high:
             raise ValueError(f"{label}应为 {low} 至 {high} 之间的整数")
+    if (cfg["mode"] == "top_k" or not formula.portfolio) and (
+        type(cfg.get("topK")) is not int or not 1 <= cfg["topK"] <= 10000
+    ):
+        raise ValueError("持仓数应为 1 至 10000 之间的整数")
     if not number(cfg.get("feeBps"), 0, 500):
         raise ValueError("单边费率应为 0 到 500 个基点")
     _validate_ranges(cfg)
-    return Formula(cfg.get("code"), cfg.get("axes"), stream=stream, signals=cfg["mode"] == "signals")
+    return formula
 
 
 def batches(formula, assigned=None):
@@ -231,6 +279,7 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
     if emit is not None and (pull is None or mining_session is not None):
         raise ValueError("流式回测需要双向任务队列")
     formula = validate(cfg, stream=emit is not None)
+    cfg = strategy_config(cfg, formula)
     windows = requested_ranges(cfg)
     count = len(formula.combos)
     if shard is not None and (not isinstance(shard, list) or len(shard) != 2):

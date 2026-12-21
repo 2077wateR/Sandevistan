@@ -29,7 +29,7 @@ from .devices import (
     ssh_options,
     worker_command,
 )
-from .engine import custom_selection, validate
+from .engine import custom_selection, strategy_config, validate
 from .market import REPLICA_REQUIRED, ROOT, STATE, requested_ranges
 from .records import file_lock, remove_records
 from .streaming import Pipeline
@@ -421,6 +421,7 @@ class Scheduler:
             raise ValueError("请求格式无效")
         cfg = payload.get("config")
         formula = validate(cfg, stream=streaming)
+        cfg = strategy_config(cfg, formula)
         # Signal ledgers use the per-window fingerprints and transactional
         # storage of the streaming format, including for a single combination.
         streaming = streaming or formula.signals

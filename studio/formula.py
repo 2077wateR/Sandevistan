@@ -50,6 +50,11 @@ BINARY = {
 }
 RISK_FIELDS = ("stop_loss", "take_profit", "max_hold_days")
 SIGNALS = ("buy", "sell")
+PORTFOLIOS = {
+    "long_top_k": ("top_k", ("k",)),
+    "long_short": ("long_short", ("long_pct", "short_pct")),
+}
+DEFAULT_REBALANCE = 5
 NAME = re.compile(r"[a-zA-Z][a-zA-Z0-9_]{0,31}")
 MAX_GRID = 256
 STREAM_LIMIT = 1_000_000
@@ -155,12 +160,9 @@ class Info:
 class Formula:
     """Validate a restricted expression and lower its AST to a Sandevistan GPU graph."""
 
-    def __init__(self, code, axes, *, stream=False, signals=False):
+    def __init__(self, code, axes, *, stream=False, signals=False, infer_strategy=False):
         self.stream = stream
-        self.signals = signals
         self.params = check_axes(axes, stream=stream)
-        if signals and self.params.keys() & {*SIGNALS, *RISK_FIELDS}:
-            raise ValueError("买卖信号与风控字段不能用作参数名，请另取参数名后赋值")
         if not isinstance(code, str) or len(code) > 4096:
             raise ValueError("策略需要 1 至 4096 个字符")
         try:
@@ -169,6 +171,44 @@ class Formula:
             raise ValueError(f"第 {getattr(exc, 'lineno', 1)} 行语法错误，请检查括号和运算符") from None
         if not root.body or len(root.body) > 32 or len(list(ast.walk(root))) > 384:
             raise ValueError("请写入有效因子，最多 32 条语句、384 个语法节点")
+        assignments = [
+            (stmt.targets[0].id, stmt)
+            for stmt in root.body
+            if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)
+        ]
+        declarations = [
+            stmt for name, stmt in assignments
+            if name == "portfolio" and (
+                stmt is root.body[-1] or (
+                    isinstance(stmt.value, ast.Call) and isinstance(stmt.value.func, ast.Name)
+                    and stmt.value.func.id in PORTFOLIOS
+                )
+            )
+        ]
+        body = root.body
+        self.portfolio = {}
+        self.portfolio_node = declarations[0] if declarations else None
+        self.portfolio_score = None
+        if self.portfolio_node is not None:
+            if len(declarations) != 1 or self.portfolio_node is not body[-1]:
+                self.fail(self.portfolio_node, "portfolio 必须是最后一条语句且只能定义一次")
+            if "portfolio" in self.params:
+                self.fail(self.portfolio_node, "portfolio 不能用作网格参数名")
+            self.portfolio, self.portfolio_score = self._portfolio(self.portfolio_node.value)
+            signals = False
+            if self.portfolio_score is None:
+                body = body[:-1]
+                if not body:
+                    self.fail(self.portfolio_node, "请在 portfolio 中传入因子或在前面定义 score")
+            else:
+                body = [*body[:-1], ast.copy_location(ast.Expr(value=self.portfolio_score), self.portfolio_node)]
+        elif infer_strategy:
+            outputs = {name for name, _ in assignments}
+            ranked = bool(outputs & {"score", "factor"}) or isinstance(body[-1], ast.Expr)
+            signals = signals or (not ranked and bool(outputs.intersection(SIGNALS)))
+        self.signals = signals
+        if signals and self.params.keys() & {*SIGNALS, *RISK_FIELDS}:
+            raise ValueError("买卖信号与风控字段不能用作参数名，请另取参数名后赋值")
         self.static = set()
         self.period_params = set()
         self.steps = []
@@ -177,8 +217,8 @@ class Formula:
         outputs = {}
         env = {key: Info(True, names=frozenset({key})) for key in FIELDS}
         env.update({key: Info(False, names=frozenset({key})) for key in self.params})
-        for index, stmt in enumerate(root.body):
-            final = index == len(root.body) - 1
+        for index, stmt in enumerate(body):
+            final = index == len(body) - 1
             if (
                 isinstance(stmt, ast.Assign)
                 and len(stmt.targets) == 1
@@ -198,7 +238,7 @@ class Formula:
                     self.fail(stmt, "买卖信号不能重复赋值")
                 if not signals and final and name not in ("score", "factor"):
                     if name in (*SIGNALS, *RISK_FIELDS):
-                        self.fail(stmt, "请在回测配置中选择条件交易，分别输出 buy 和 sell")
+                        self.fail(stmt, "条件交易需要分别定义 buy 和 sell 两条行情条件")
                     self.fail(stmt, "请用 score = ... 输出因子，或以单个表达式结尾")
             elif not signals and final and isinstance(stmt, ast.Expr):
                 name = "score"
@@ -229,6 +269,40 @@ class Formula:
             if any(isinstance(node, ast.Name) and node.id == key for node in ast.walk(root))
         ]
         self.combos = Combinations(self.params, self.static)
+
+    def _portfolio(self, node):
+        if not (
+            isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id in PORTFOLIOS and len(node.args) <= 1
+        ):
+            self.fail(node, "portfolio 请使用 long_top_k(...) 或 long_short(...)")
+        mode, required = PORTFOLIOS[node.func.id]
+        options = {}
+        for arg in node.keywords:
+            if (
+                arg.arg not in (*required, "rebalance_every") or arg.arg in options
+                or not isinstance(arg.value, ast.Constant)
+            ):
+                self.fail(arg, "portfolio 参数需使用对应的关键字和固定数值")
+            options[arg.arg] = arg.value.value
+        if not options.keys() >= set(required):
+            self.fail(node, f"{node.func.id} 需要参数 {', '.join(required)}")
+        rebalance = options.get("rebalance_every", DEFAULT_REBALANCE)
+        if type(rebalance) is not int or not 1 <= rebalance <= 252:
+            self.fail(node, "rebalance_every 应为 1 至 252 之间的整数")
+        if mode == "top_k":
+            k = options["k"]
+            if type(k) is not int or not 1 <= k <= 10000:
+                self.fail(node, "k 应为 1 至 10000 之间的整数")
+            selection = {"topK": k}
+        else:
+            long, short = (options[key] for key in required)
+            if any(not number(v, 0.0001, 0.9999) or round(v, 4) != v for v in (long, short)):
+                self.fail(node, "long_pct 和 short_pct 应为 0.0001 至 0.9999 的小数，最多四位小数")
+            if round(long * 10000) + round(short * 10000) > 10000:
+                self.fail(node, "做多和做空比例之和不能超过 100%")
+            selection = {"longPct": round(long * 100, 2), "shortPct": round(short * 100, 2)}
+        return {"mode": mode, "rebalance": rebalance, **selection}, node.args[0] if node.args else None
 
     def _risk(self, name, node, used):
         if isinstance(node, ast.Name) and node.id in self.params:

@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from . import ai_settings, assistant, devices, market, stocks, stream_store, trades
-from .engine import validate
+from .engine import strategy_config, validate
 from .formula import FIELDS, FUNCTIONS, MAX_AXIS, MAX_GRID, STREAM_LIMIT
 from .gpu_metrics import GpuMetrics
 from .jobs import Scheduler, encode, history, remove_runs, run_path
@@ -22,7 +22,7 @@ from .plugins.rdagent import research, runtime
 from .plugins.rdagent import service as mining
 from .precompile import Precompiler
 from .records import file_lock
-from .templates import ALL_TEMPLATES, TEMPLATES, default_config
+from .templates import EDITOR_TEMPLATES, default_config
 
 WEB = Path(__file__).parent / "dist"
 # The Windows registry can map .js to text/plain. Module scripts and
@@ -76,14 +76,16 @@ def bootstrap():
     datasets = [d for d in all_datasets if not d.get("draft")]
     source = datasets[0]
     defaults = default_config(source["id"])
+    template = EDITOR_TEMPLATES[0]
     if defaults["start"] < source["start"] or defaults["end"] > source["end"]:
         defaults.update(start=source["start"], end=source["end"])
     if "volume" not in source["fields"]:
-        defaults.update({k: TEMPLATES[5][k] for k in ("name", "code", "axes")})
+        template = EDITOR_TEMPLATES[5]
+    defaults.update({k: template[k] for k in ("name", "code", "axes")})
     return {
         "datasets": datasets,
         "draftDatasets": [d for d in all_datasets if d.get("draft")],
-        "templates": ALL_TEMPLATES,
+        "templates": EDITOR_TEMPLATES,
         "fields": FIELDS,
         "functions": FUNCTIONS,
         "limit": MAX_GRID,
@@ -113,7 +115,12 @@ def _lock_dataset(key, check):
 def post(path, obj, *, precompiler=None):
     if path == "/api/validate":
         f = validate(obj, stream=obj.get("stream") is True)
-        check = {"count": len(f.combos), "warmup": f.warmup, "fields": f.fields}
+        effective = strategy_config(obj, f)
+        check = {
+            "count": len(f.combos), "warmup": f.warmup, "fields": f.fields,
+            "strategy": {key: effective[key] for key in ("mode", "topK", "rebalance", "longPct", "shortPct")
+                         if key in effective},
+        }
         # Importing a strategy or targeting another node must not require local data.
         if obj.get("extraRanges"):
             try:

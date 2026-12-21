@@ -63,6 +63,7 @@ import {
   datasetSelection,
   strategyDatasets,
   dateWindows,
+  editableStrategy,
   exportCsv,
   isStale,
   keyOf,
@@ -124,7 +125,7 @@ function currentPage(): Page {
 }
 const draft = (config: Config, runId?: string): Saved => ({
   id: crypto.randomUUID(),
-  config,
+  config: editableStrategy(config),
   runId,
   updated: Date.now(),
 })
@@ -135,7 +136,11 @@ function initialize(info: Bootstrap) {
     const available = new Set(info.history.map((s) => s.id))
     return {
       ...previous,
-      list: previous.list.map((s) => (s.runId && !available.has(s.runId) ? { ...s, runId: undefined } : s)),
+      list: previous.list.map((s) => ({
+        ...s,
+        config: editableStrategy(s.config),
+        runId: s.runId && available.has(s.runId) ? s.runId : undefined,
+      })),
     }
   }
   // A fresh browser should not adopt an automatically generated research candidate as its draft.
@@ -224,7 +229,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
   const [store, save] = useState(() => initialize(initial))
   const [stored, setStored] = useState(true)
   const active = store.list.find((s) => s.id === store.id)!
-  const cfg = active.config
+  const draftConfig = active.config
   const [undo, setUndo] = useState<Config | null>(null)
   const [modal, open] = useState<DialogName | null>(null)
   const [axisIndex, focusAxis] = useState(0)
@@ -281,10 +286,18 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
   }
   const [tab, setTab] = useState<Tab>('grid')
   const [mode, setMode] = useState<ChartMode>('gain')
-  const source = strategyDatasets(info, cfg.mode).find((d) => d.id === cfg.dataset)
-  const check = useStrategyCheck(cfg, source?.revision)
+  const dataset =
+    info.datasets.find((d) => d.id === draftConfig.dataset) ??
+    info.draftDatasets?.find((d) => d.id === draftConfig.dataset)
+  const check = useStrategyCheck(draftConfig, dataset?.revision)
   const validation = check?.error ?? null
   const checked = check?.result ?? null
+  const strategy = checked?.strategy
+  const cfg = useMemo(
+    () => (strategy ? { ...draftConfig, ...strategy } : draftConfig),
+    [draftConfig, strategy],
+  )
+  const source = strategyDatasets(info, cfg.mode).find((d) => d.id === cfg.dataset)
   const [notice, notify] = useState<{ text: string; bad: boolean; copyId?: string } | null>(null)
   const copied =
     notice?.copyId && page === 'library' ? store.list.find((s) => s.id === notice.copyId) : undefined
@@ -478,8 +491,8 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
       name: t.name,
       code: t.code,
       axes: t.axes,
-      mode: t.mode ?? (cfg.mode === 'signals' ? info.defaults.mode : cfg.mode),
-      rebalance: t.mode === 'signals' ? 1 : cfg.mode === 'signals' ? info.defaults.rebalance : cfg.rebalance,
+      mode: t.mode ?? info.defaults.mode,
+      rebalance: t.mode === 'signals' ? 1 : info.defaults.rebalance,
     })
   const duplicate = (source: Saved) => {
     const names = new Set(store.list.map((item) => strategyName(item.config)))
@@ -497,7 +510,9 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
   }
   const openSummary = (summary: Summary) => {
     const match = store.list.find(
-      (s) => s.runId === summary.id && JSON.stringify(s.config) === JSON.stringify(summary.config),
+      (s) =>
+        s.runId === summary.id &&
+        JSON.stringify(s.config) === JSON.stringify(editableStrategy(summary.config)),
     )
     if (match) pick(match)
     else create(summary.config, summary.id)
@@ -605,6 +620,11 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
   }, [pending, initial])
   async function submit(confirmed = false, resume?: string) {
     if (job || starting || (confirmed && waitingForCopy)) return
+    if (
+      resume &&
+      (!report || report.id !== resume || isStale(cfg, report, source) || cfg.name !== report.config.name)
+    )
+      return
     if (!participating.length || disabled) {
       toast(disabled || tr('请选择可用显卡'), true)
       return
@@ -619,7 +639,11 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     if (!syncView) close()
     try {
       const task = await api<Job>('jobs', {
-        ...jobPayload(cfg, participating, confirmed ? runOptions : undefined),
+        ...jobPayload(
+          resume && report ? report.config : cfg,
+          participating,
+          confirmed ? runOptions : undefined,
+        ),
         ...(info.streamLimit ? { stream: true, resume } : {}),
       })
       if (syncView) close()
@@ -967,9 +991,15 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
               <div className="warning" role="alert">
                 <CircleAlert size={16} />
                 {inputIssue}
-                <button type="button" className="plain" onClick={() => open('settings')}>
-                  {tr('调整配置')} <ArrowRight size={14} />
-                </button>
+                {source && cfg.mode === 'top_k' && cfg.topK > source.count ? (
+                  <button type="button" className="plain" onClick={() => handle.current?.focus()}>
+                    {tr('因子编辑器')} <ArrowRight size={14} />
+                  </button>
+                ) : (
+                  <button type="button" className="plain" onClick={() => open('settings')}>
+                    {tr('调整配置')} <ArrowRight size={14} />
+                  </button>
+                )}
               </div>
             )}
             <div className="workspace">
@@ -1123,7 +1153,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
                 code:
                   cfg.mode === 'signals'
                     ? 'a = rolling_mean(close, 5)\nb = rolling_mean(close, 20)\nbuy = cross_up(a, b)\nsell = cross_down(a, b)'
-                    : tr('# 在下方编写因子，最后一行输出 score') + '\nscore = cs_rank(pct_change(close, 20))',
+                    : 'score = cs_rank(pct_change(close, 20))\n\nportfolio = long_top_k(score, k=10, rebalance_every=5)',
               })
             }
             close={close}

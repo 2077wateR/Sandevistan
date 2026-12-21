@@ -20,6 +20,26 @@ export type Config = Omit<Template, 'description' | 'mode'> &
 // Strategies and reports saved before configurable cutoffs used the outer fifths.
 export const defaultTailPct = 20
 type Selection = Pick<Config, 'longPct' | 'shortPct'>
+type Execution = Selection & Pick<Config, 'mode' | 'topK' | 'rebalance'>
+
+export function editableStrategy(config: Config): Config {
+  if (
+    (config.mode !== 'top_k' && config.mode !== 'long_short') ||
+    typeof config.code !== 'string' ||
+    !config.code.trim() ||
+    /(?:^|;)[ \t]*portfolio\s*=/m.test(config.code) ||
+    config.axes.some((axis) => axis.name === 'portfolio') ||
+    config.code.split('\n').length >= 32
+  )
+    return config
+  const args =
+    config.mode === 'top_k'
+      ? `long_top_k(k=${config.topK}`
+      : `long_short(long_pct=${((config.longPct ?? defaultTailPct) / 100).toFixed(4)}, short_pct=${((config.shortPct ?? defaultTailPct) / 100).toFixed(4)}`
+  const code = `${config.code.trimEnd()}\n\nportfolio = ${args}, rebalance_every=${config.rebalance})`
+  return code.length <= 4096 ? { ...config, code } : config
+}
+
 export function portfolioLabel(cfg: Selection & Pick<Config, 'mode' | 'topK'>) {
   if (cfg.mode === 'signals') return tr('条件交易')
   return cfg.mode === 'top_k'
@@ -354,6 +374,7 @@ export type Check = {
   count: number
   warmup: number
   fields: string[]
+  strategy?: Execution
   rangeIssue?: string
   rangeDays?: number[]
 }
@@ -545,10 +566,12 @@ export const errorText = (e: unknown) => (e instanceof Error ? e.message : tr('�
 export const message = (e: unknown) => serviceText(errorText(e))
 export function isStale(cfg: Config, run: RunView, source?: Dataset) {
   const { config } = run
-  const settings = ['code', 'dataset', 'start', 'end', 'mode', 'topK', 'rebalance', 'feeBps', 'lag'] as const
+  const settings = ['dataset', 'start', 'end', 'mode', 'rebalance', 'feeBps', 'lag'] as const
   return (
     run.source?.revision !== source?.revision ||
     settings.some((key) => cfg[key] !== config[key]) ||
+    editableStrategy(cfg).code !== editableStrategy(config).code ||
+    (cfg.mode === 'top_k' && cfg.topK !== config.topK) ||
     (cfg.useBenchmark ?? true) !== (config.useBenchmark ?? true) ||
     (cfg.mode === 'long_short' &&
       ((cfg.longPct ?? defaultTailPct) !== (config.longPct ?? defaultTailPct) ||
