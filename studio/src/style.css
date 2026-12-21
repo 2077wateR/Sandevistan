@@ -1904,6 +1904,9 @@ textarea:user-invalid {
 .source-row {
   align-items: flex-end;
 }
+.backtest-options {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
+}
 .benchmark-option {
   align-self: end;
 }

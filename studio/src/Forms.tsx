@@ -460,8 +460,10 @@ export function Settings({
                   </>
                 )}
               </div>
-              <div className="fields">
-                {state.mode !== 'signals' && numberField('rebalance', tr('调仓周期（交易日）'), 1, 252)}
+              {state.mode !== 'signals' && (
+                <div className="fields">{numberField('rebalance', tr('调仓周期（交易日）'), 1, 252)}</div>
+              )}
+              <div className="fields backtest-options">
                 {numberField('feeBps', tr('单边费率（bp）'), 0, 500, 0.01)}
                 <SelectField
                   label={tr('信号成交时间')}
