@@ -9,7 +9,7 @@ import re
 from datetime import date, timedelta
 
 from . import agent_skills, jobs, market, stream_store
-from .engine import validate
+from .engine import portfolio_patch, strategy_config, validate
 from .plugins.rdagent import research, service
 from .records import file_lock
 from .templates import CROSS_TEMPLATES
@@ -525,7 +525,7 @@ def route(body, cfg, *, suggested=None, patch=None, earlier=None, goal=None, obj
         if optimize:
             prior = _research_plan(earlier, cfg, {}, False)
             prior.pop("goal")
-    changes = assistant._edits(text, cfg.get("axes", []))
+    changes = portfolio_patch(cfg, assistant._edits(text, cfg.get("axes", [])))
     source = _source(text, cfg, changes)
     count = _count(text, N + r"\s*(?:张\s*(?:显卡|卡|gpu)|卡|gpus?)", 0)
     if optimize and not grid:
@@ -558,7 +558,10 @@ def route(body, cfg, *, suggested=None, patch=None, earlier=None, goal=None, obj
             # A live reference is for conversation only, never part of the model request.
             result["tool"]["reference"] = {"kind": "research", "id": ref["id"], "factor": candidate["id"]}
         return result
-    supplied = re.search(r"(?<![a-zA-Z0-9_])((?:score|factor)\s*=(?!=)[^\n]+)", text)
+    supplied = re.search(
+        r"(?<![a-zA-Z0-9_])((?:score|factor)\s*=(?!=)[^\n]+(?:\n[ \t]*\n?[ \t]*portfolio\s*=[^\n]+)?)",
+        text,
+    )
     if supplied:
         # The same restricted compiler validates chat input and editor code.
         code = re.sub(r"(?:[，。 ]*(?:并)?(?:帮我)?(?:回测|跑一下)(?:一下)?)?[。！! ]*$", "", supplied[1])
@@ -593,7 +596,7 @@ def route(body, cfg, *, suggested=None, patch=None, earlier=None, goal=None, obj
     return _tool(
         "run_grid_search" if grid else "run_backtest",
         "核对策略和计算资源后，可直接在这里运行回测。",
-        config=cfg,
+        config=strategy_config(cfg, formula),
         count=len(formula.combos),
         requestedCards=count,
     )

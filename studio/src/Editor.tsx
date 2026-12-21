@@ -68,13 +68,24 @@ export default function Editor(props: Props) {
       return {
         from: token.from,
         options: [
-          ...(config.mode === 'signals'
-            ? ['buy', 'sell', 'stop_loss', 'take_profit', 'max_hold_days'].map((label) => ({
-                label,
-                type: 'keyword',
-                detail: tr('条件交易'),
-              }))
-            : []),
+          ...['buy', 'sell', 'stop_loss', 'take_profit', 'max_hold_days'].map((label) => ({
+            label,
+            type: 'keyword',
+            detail: tr('条件交易'),
+          })),
+          { label: 'portfolio', type: 'keyword', detail: tr('组合构建') },
+          {
+            label: 'long_top_k',
+            type: 'function',
+            detail: tr('Top K 多头'),
+            apply: 'long_top_k(score, k=10, rebalance_every=5)',
+          },
+          {
+            label: 'long_short',
+            type: 'function',
+            detail: tr('按比例多空'),
+            apply: 'long_short(score, long_pct=0.10, short_pct=0.15, rebalance_every=5)',
+          },
           ...config.axes.map((a) => ({ label: a.name, type: 'variable', detail: tr('网格参数') })),
           ...info.fields.map((f) => ({ label: f, type: 'property', detail: tr('行情字段') })),
           ...Object.entries(info.functions).map(([label, [, detail]]) => ({

@@ -204,6 +204,47 @@ export const serviceMessages = {
     'パラメーター {0} が出力に使われていません。式に使用するか削除してください。',
   ],
   '第 {0} 行 · {1}': ['Line {0} · {1}', '{0}행 · {1}', '{0} 行目 · {1}'],
+  'portfolio 必须是最后一条语句且只能定义一次': [
+    'Define portfolio once, on the final line.',
+    'portfolio는 마지막 줄에 한 번만 정의하세요.',
+    'portfolio は最後の行に一度だけ定義してください。',
+  ],
+  'portfolio 不能用作网格参数名': [
+    'Choose a different grid parameter name. portfolio is reserved.',
+    'portfolio는 예약어입니다. 다른 그리드 매개변수 이름을 선택하세요.',
+    'portfolio は予約済みです。別のグリッドパラメーター名を入力してください。',
+  ],
+  '请在 portfolio 中传入因子或在前面定义 score': [
+    'Pass a factor to portfolio or define score above it.',
+    'portfolio에 팩터를 전달하거나 위에 score를 정의하세요.',
+    'portfolio にファクターを渡すか、その上で score を定義してください。',
+  ],
+  'portfolio 请使用 long_top_k(...) 或 long_short(...)': [
+    'Use long_top_k(...) or long_short(...) for portfolio.',
+    'portfolio에는 long_top_k(...) 또는 long_short(...)를 사용하세요.',
+    'portfolio に long_top_k(...) または long_short(...) を使用してください。',
+  ],
+  'portfolio 参数需使用对应的关键字和固定数值': [
+    'Use the supported portfolio keyword arguments with numeric literals.',
+    'portfolio에 지원되는 키워드 인수와 고정 숫자를 사용하세요.',
+    'portfolio に対応するキーワード引数と固定の数値を使用してください。',
+  ],
+  '{0} 需要参数 {1}': ['{0} requires {1}.', '{0}에 {1} 인수가 필요합니다.', '{0} に {1} 引数が必要です。'],
+  'rebalance_every 应为 1 至 252 之间的整数': [
+    'Enter an integer from 1 to 252 for rebalance_every.',
+    'rebalance_every에는 1부터 252까지의 정수를 입력하세요.',
+    'rebalance_every に 1～252 の整数を入力してください。',
+  ],
+  'k 应为 1 至 10000 之间的整数': [
+    'Enter an integer from 1 to 10000 for k.',
+    'k에는 1부터 10000까지의 정수를 입력하세요.',
+    'k に 1～10000 の整数を入力してください。',
+  ],
+  'long_pct 和 short_pct 应为 0.0001 至 0.9999 的小数，最多四位小数': [
+    'Enter fractions from 0.0001 to 0.9999 with up to four decimal places for long_pct and short_pct.',
+    'long_pct와 short_pct는 0.0001부터 0.9999까지 소수점 이하 최대 네 자리로 입력하세요.',
+    'long_pct と short_pct は 0.0001～0.9999 の小数で、小数点以下 4 桁以内にしてください。',
+  ],
   '未定义 {0} 周期，请在参数网格中添加同名参数或填写正整数': [
     'Undefined period {0}. Add it to the grid or enter a positive integer.',
     '기간에 사용할 {0} 파라미터가 없습니다. 그리드에 추가하거나 양의 정수를 입력하세요.',
