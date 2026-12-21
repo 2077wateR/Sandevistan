@@ -30,6 +30,7 @@ from .devices import (
     worker_command,
 )
 from .engine import custom_selection, validate
+from .lot_account import MODE as LOT_MODE
 from .market import REPLICA_REQUIRED, ROOT, STATE, requested_ranges
 from .records import file_lock, remove_records
 from .streaming import Pipeline
@@ -236,6 +237,8 @@ def _targets(payload, cfg, width, periods, connected=(), *, mining=False):
         raise ValueError("请仅提交一份显卡选择")
     if not isinstance(choices, list) or not choices or not all(isinstance(c, dict) for c in choices):
         raise ValueError("请选择有效的显卡")
+    if cfg.get("mode") == LOT_MODE and (len(choices) != 1 or choices[0].get("node") is not None):
+        raise ValueError("Top 10 整手请选择一张本机显卡")
     if len(choices) > width * periods:
         raise ValueError("显卡多于可分配的任务，请增加参数组合或时段，或减少显卡")
     local = [c for c in choices if c.get("node") is None]

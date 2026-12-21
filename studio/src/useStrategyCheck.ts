@@ -12,7 +12,7 @@ export function useStrategyCheck(config: Config, revision?: string) {
   useEffect(() => {
     const controller = new AbortController()
     const id = setTimeout(() => {
-      api<Check>('validate', { ...config, stream: true }, controller.signal)
+      api<Check>('validate', { ...config, stream: config.mode !== 'top_10_lots' }, controller.signal)
         .then((result) => {
           if (!controller.signal.aborted) setCheck({ config, revision, result, error: '' })
         })

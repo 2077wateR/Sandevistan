@@ -166,7 +166,7 @@ function BacktestPlan({
       started(
         await api<Job>('jobs', {
           ...jobPayload(config, [{ gpu }, ...extras], { cache: false, replicas }),
-          stream: !!info.streamLimit,
+          stream: !!info.streamLimit && config.mode !== 'top_10_lots',
         }),
       )
     } catch (e) {

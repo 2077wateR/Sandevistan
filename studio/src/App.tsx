@@ -570,17 +570,19 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
   }, [reportId, store.id, streaming, openWindows, fail])
   const { row, loading: loadingRow, error: rowError, retry: retryRow } = useDetail(run, rangeIndex, rowId)
   const inputIssue =
-    usePackage && hardware && !hardware.cards.some((g) => g.available)
-      ? tr('自动准备需要本机 CUDA 显卡处理行情，请改用远端已有项目。')
-      : dataIssue(
-          cfg,
-          source,
-          checked,
-          hasRemote,
-          usePackage,
-          localData || !hasRemote,
-          participating.every((c) => !c.node || c.gpu.usePackage),
-        )
+    cfg.mode === 'top_10_lots' && participating.length !== 1
+      ? tr('Top 10 整手请选择一张本机显卡')
+      : usePackage && hardware && !hardware.cards.some((g) => g.available)
+        ? tr('自动准备需要本机 CUDA 显卡处理行情，请改用远端已有项目。')
+        : dataIssue(
+            cfg,
+            source,
+            checked,
+            hasRemote,
+            usePackage,
+            localData || !hasRemote,
+            participating.every((c) => !c.node || c.gpu.usePackage),
+          )
   const disabled = starting
     ? tr('正在提交任务')
     : !hardware
@@ -621,7 +623,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     try {
       const task = await api<Job>('jobs', {
         ...jobPayload(cfg, participating, confirmed ? runOptions : undefined),
-        ...(info.streamLimit ? { stream: true, resume } : {}),
+        ...(info.streamLimit && cfg.mode !== 'top_10_lots' ? { stream: true, resume } : {}),
       })
       if (sync.multi) close()
       owner.current = { job: task.id, strategy: store.id }

@@ -45,6 +45,7 @@ import {
   tone,
   colorOf,
   exportCsv,
+  exportAccount,
   paramsText,
   periodView,
   rangeLabel,
@@ -545,6 +546,16 @@ export function Reports({
               ) : tab !== 'ranges' ? (
                 <span className="subtle">{tr('组合 #{0}', idLabel(row.id))}</span>
               ) : null}
+              {tab === 'days' && row.account && (
+                <button
+                  className="button compact"
+                  type="button"
+                  onClick={() => exportAccount(report, row, rangeIndex)}
+                >
+                  <Download size={15} />
+                  {tr('导出整手账户')}
+                </button>
+              )}
               {tab !== 'trades' && (
                 <button
                   className="button compact"

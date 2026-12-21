@@ -326,10 +326,13 @@ def _import_prices(payload, name, kind, group, instruments=None):
             meta["group"] = group
     series = {code: [] for code in codes}
     panels = {k: np.full((len(days), len(codes)), np.nan, dtype="f") for k in keys}
+    execution = np.full((len(days), len(codes)), np.nan, dtype=np.float64)
     for (day, code), values in rows.items():
+        execution[days[day], codes[code]] = values["close"]
         series[code].append([day, *(values.get(k) for k in BASE)])
         for k in keys:
             panels[k][days[day], codes[code]] = values[k]
+    panels["execution_close"] = execution
     items = ({**details[code], "code": code, "bars": sorted(bars)} for code, bars in series.items())
     return store_csv(meta, dates, panels, items)
 
@@ -404,13 +407,18 @@ def remove_dataset(key):
 def load_market(cfg, formula, device):
     """Open one data source, then yield independent panels in request order."""
     key = cfg["dataset"]
+    from .lot_account import MODE, TOP_K
+
     codes = None
+    integer_lots = cfg["mode"] == MODE
+    want_codes = formula.signals or integer_lots
+    lot_sizes = None
     needed = {"close", *formula.fields}
     if key == "daily":
         if "vwap" in needed:
             needed.add("amount")
         dates, meta = daily_data()
-        if formula.signals:
+        if want_codes:
             path = DAILY / "codes.npy"
             if path.is_file():
                 names = np.load(path, allow_pickle=False)
@@ -418,6 +426,10 @@ def load_market(cfg, formula, device):
                     raise ValueError("标的清单与行情代码不匹配")
                 codes = [s.strip() for s in names.astype(str).tolist()]
         needed.update({"tradable_mask", "volume"})
+        if integer_lots:
+            needed.add("execution_close")
+            if (DAILY / "lot_sizes.npy").is_file():
+                lot_sizes = np.load(DAILY / "lot_sizes.npy", allow_pickle=False)
         source = {
             k: np.load(DAILY / f"{k}.npy", mmap_mode="r", allow_pickle=False)
             for k in needed
@@ -430,7 +442,7 @@ def load_market(cfg, formula, device):
         base = csv_path(key)
         with file_lock, np.load(base.with_suffix(".npz"), allow_pickle=False) as data:
             meta = saved_dataset(base, signals=formula.signals)
-            if formula.signals:
+            if want_codes:
                 from .stocks import _index
 
                 archive = base.with_suffix(".bars")
@@ -443,12 +455,26 @@ def load_market(cfg, formula, device):
             if "vwap" in needed:
                 needed.add("amount")
             source = {k: data[k] for k in BASE if k in needed and k in data.files}
+            if integer_lots and "execution_close" in data.files:
+                source["execution_close"] = data["execution_close"]
             if "tradable_mask" in data.files:
                 source["tradable_mask"] = data["tradable_mask"]
     if cfg["mode"] == "top_k" and cfg["topK"] > meta["count"]:
         raise ValueError(f"持仓数超过数据集的 {meta['count']} 个标的")
     close = source["close"]
-    if formula.signals:
+    execution_close = source.pop("execution_close", close)
+    if execution_close is not close and (
+        execution_close.shape != close.shape or execution_close.dtype.kind not in "fiu"
+    ):
+        raise ValueError("成交价矩阵须与收盘价矩阵对齐，且为数值类型")
+    if integer_lots and meta["count"] < TOP_K:
+        raise ValueError("Top 10 整手至少需要 10 个标的")
+    if lot_sizes is not None and (
+        lot_sizes.shape != (close.shape[1],) or lot_sizes.dtype.kind not in "iu"
+        or (lot_sizes < 1).any() or (lot_sizes > 1000000).any()
+    ):
+        raise ValueError("每只股票的整手股数无效")
+    if want_codes:
         if codes is None:
             prefix = "DEMO" if key == "demo" else "COL"
             codes = [f"{prefix}-{i + 1:04}" for i in range(meta["count"])]
@@ -468,7 +494,17 @@ def load_market(cfg, formula, device):
         return np.array(value, dtype=bool if mask else "f", order="C", copy=True)
 
     for left, start, last in plan_ranges(cfg, formula, dates):
+        execution = {}
+        if integer_lots:
+            execution_prices = execution_close[start:last + 1]
+            if key == "demo":
+                execution_prices = execution_prices.detach().cpu().numpy()
+            execution = {
+                "executionClose": np.array(execution_prices, dtype=np.float64, order="C", copy=True),
+                "lotSizes": lot_sizes,
+            }
         yield {
+            **execution,
             "panels": {
                 k: extract(v[left:last], k == "tradable_mask") for k, v in source.items() if k in needed
             },

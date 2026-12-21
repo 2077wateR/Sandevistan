@@ -82,7 +82,7 @@ export function Library({
     try {
       if (doc.size > 65536) throw Error(tr('策略文件超过 64 KiB'))
       const config = readStrategy(await doc.text())
-      await api('validate', { ...config, stream: true })
+      await api('validate', { ...config, stream: config.mode !== 'top_10_lots' })
       restore(config)
     } catch (e) {
       report(message(e))

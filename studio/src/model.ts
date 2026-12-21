@@ -8,7 +8,9 @@ export type Config = Omit<Template, 'description' | 'mode'> &
   DateWindow & {
     dataset: string
     extraRanges?: DateWindow[]
-    mode: 'top_k' | 'long_short' | 'signals'
+    mode: 'top_k' | 'long_short' | 'signals' | 'top_10_lots'
+    initialCash?: number
+    lotSize?: number
     longPct?: number
     shortPct?: number
     lag: 0 | 1
@@ -19,9 +21,12 @@ export type Config = Omit<Template, 'description' | 'mode'> &
   }
 // Strategies and reports saved before configurable cutoffs used the outer fifths.
 export const defaultTailPct = 20
+export const defaultInitialCash = 1_000_000
+export const defaultLotSize = 100
 type Selection = Pick<Config, 'longPct' | 'shortPct'>
 export function portfolioLabel(cfg: Selection & Pick<Config, 'mode' | 'topK'>) {
   if (cfg.mode === 'signals') return tr('条件交易')
+  if (cfg.mode === 'top_10_lots') return tr('Top 10 整手')
   return cfg.mode === 'top_k'
     ? 'Top ' + cfg.topK
     : tr('做多前 {0}% · 做空后 {1}%', cfg.longPct ?? defaultTailPct, cfg.shortPct ?? defaultTailPct)
@@ -274,6 +279,10 @@ export type Brief = {
 export type Row = Brief & {
   curves: Record<Mode, Metric[]>
   periods: Record<string, number>
+  account?: {
+    initialCash: number
+    daily: { date: string; cash: number; equity: number; fees: number; positions: [string, number][] }[]
+  }
 }
 type ReportBase = {
   stream?: boolean
@@ -542,6 +551,9 @@ export function isStale(cfg: Config, run: RunView, source?: Dataset) {
     run.source?.revision !== source?.revision ||
     settings.some((key) => cfg[key] !== config[key]) ||
     (cfg.useBenchmark ?? true) !== (config.useBenchmark ?? true) ||
+    (cfg.mode === 'top_10_lots' &&
+      ((cfg.initialCash ?? defaultInitialCash) !== (config.initialCash ?? defaultInitialCash) ||
+        (cfg.lotSize ?? defaultLotSize) !== (config.lotSize ?? defaultLotSize))) ||
     (cfg.mode === 'long_short' &&
       ((cfg.longPct ?? defaultTailPct) !== (config.longPct ?? defaultTailPct) ||
         (cfg.shortPct ?? defaultTailPct) !== (config.shortPct ?? defaultTailPct))) ||
@@ -564,9 +576,11 @@ export function dataIssue(
 ) {
   if (remote && cfg.dataset.startsWith('csv-') && !allowReplica)
     return tr('CSV、Parquet、下载行情和自建数据集仅支持本机显卡或已同步的自动准备节点。')
+  if (cfg.mode === 'top_10_lots' && remote) return tr('Top 10 整手请选择一张本机显卡')
   if (!needsLocalData) return ''
   if (!source) return tr('当前策略引用的数据集不可用，请重新导入或选择其他行情。')
   if (usePackage && source.count > 8192) return tr('轻量运行包最多支持 8192 个标的，请改用已有项目。')
+  if (cfg.mode === 'top_10_lots' && source.count < 10) return tr('Top 10 整手至少需要 10 个标的')
   const dates = rangeIssue(cfg, source)
   if (dates) return dates
   if (cfg.mode === 'top_k' && cfg.topK > source.count)
@@ -655,6 +669,31 @@ export function periodsCsv(run: RunView) {
       ])
     }),
   ])
+}
+
+export function exportAccount(run: RunView, row: Row, rangeIndex: number) {
+  if (!row.account) return
+  const { initialCash, daily } = row.account
+  const range = dateWindows(run.config)[rangeIndex]
+  const file =
+    strategyName(run.config) + '_' + tr('整手账户') + '_' + idLabel(row.id) + '_' + range.start + '.csv'
+  const rows: (string | number | null)[][] = [
+    [
+      tr('日期'),
+      tr('股票代码'),
+      tr('持股数'),
+      tr('现金余额'),
+      tr('账户权益'),
+      tr('单位净值'),
+      tr('当日费用'),
+    ],
+  ]
+  for (const { date, cash, equity, fees, positions } of daily) {
+    for (const [code, quantity] of positions.length ? positions : [['', 0] as const]) {
+      rows.push([date, code, quantity, cash, equity, equity / initialCash, fees])
+    }
+  }
+  download(csvText(rows), file, 'text/csv;charset=utf-8')
 }
 
 export function exportCsv(run: RunView, row: Row, tab: Exclude<Tab, 'trades'>, rangeIndex = 0) {
@@ -770,6 +809,8 @@ export function readStrategy(text: string): Config {
     rebalance,
     lag,
     useBenchmark,
+    initialCash,
+    lotSize,
   } = doc.config
   const issue = selectionIssue({ longPct, shortPct })
   if (issue) throw Error(issue)
@@ -802,6 +843,8 @@ export function readStrategy(text: string): Config {
     rebalance,
     lag,
     ...(useBenchmark !== undefined ? { useBenchmark } : {}),
+    ...(initialCash !== undefined ? { initialCash } : {}),
+    ...(lotSize !== undefined ? { lotSize } : {}),
   }
 }
 export type MarketIssues = Record<string, 'sync' | 'project' | 'unavailable' | 'busy'>
