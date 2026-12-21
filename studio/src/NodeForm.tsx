@@ -29,18 +29,14 @@ export default function NodeForm({
     { value: 'key', label: tr('SSH 密钥') },
     { value: 'password', label: tr('密码登录') },
   ] as const
-  const runtimeOptions = [
-    { value: 'auto', label: tr('自动准备') },
-    { value: 'project', label: tr('已有项目') },
-  ] as const
   const hintId = useId()
   const [auth, setAuth] = useState<NodeConfig['auth']>(node?.auth ?? 'key')
   const [remember, setRemember] = useState(node?.rememberPassword ?? true)
-  const [runtime, setRuntime] = useState<'auto' | 'project'>(!node || autoPrepare(node) ? 'auto' : 'project')
   const [root, setRoot] = useState(node?.root ?? '')
   const [platform, setPlatform] = useState(node ? nodePlatform(node) : 'linux')
-  const auto = runtime === 'auto'
-  const existing = node && autoPrepare(node) && platform === 'linux' ? node.root : ''
+  // New nodes always use automatic setup. Preserve the runtime of saved profiles.
+  const auto = !node || autoPrepare(node)
+  const existing = auto && platform === 'linux' ? root : ''
   const [host, setHost] = useState(node?.host ?? '')
   const [port, setPort] = useState(String(node?.port ?? 22))
   const sameAddress = node?.host === host && node.port === Number(port)
@@ -182,16 +178,6 @@ export default function NodeForm({
               />
             </div>
           )}
-          <div className="field node-auth">
-            <span aria-hidden="true">{tr('回测环境')}</span>
-            <SegmentedSwitch
-              label={tr('回测环境')}
-              options={runtimeOptions}
-              value={runtime}
-              onChange={setRuntime}
-              className="auth-switch"
-            />
-          </div>
           {auto ? (
             <>
               <div className="field node-auth">
@@ -205,15 +191,13 @@ export default function NodeForm({
                 />
               </div>
               <p className="subtle">
-                {platform === 'windows' ? (
-                  tr(
-                    '原生 Windows x64 需启用 OpenSSH，默认终端为 cmd.exe，并提供 PowerShell 5.1。无需安装 WSL 或远端 Python。',
-                  )
-                ) : existing ? (
-                  <>{tr('优先使用 {0}，缺少环境时启用轻量运行包。', existing)}</>
-                ) : (
-                  tr('Linux 节点无需预装项目。')
-                )}
+                {platform === 'windows'
+                  ? tr(
+                      '原生 Windows x64 需启用 OpenSSH，默认终端为 cmd.exe，并提供 PowerShell 5.1。无需安装 WSL 或远端 Python。',
+                    )
+                  : existing
+                    ? tr('优先使用 {0}，缺少环境时启用轻量运行包。', existing)
+                    : tr('Linux 节点无需预装项目。')}{' '}
                 {tr('确认回测后，本机 GPU 准备行情，远端用户目录按需保存运行包。')}
               </p>
             </>

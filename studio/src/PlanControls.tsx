@@ -229,7 +229,7 @@ export function usePlanDevices(
           )}
           {tooLarge ? (
             <p role="alert" className="error-text">
-              {tr('轻量运行包最多支持 8192 个标的，请改用已有项目。')}
+              {tr('轻量运行包最多支持 8192 个标的，请缩小股票池。')}
             </p>
           ) : (
             remote.length > 0 &&

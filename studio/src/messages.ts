@@ -49,10 +49,10 @@ export const messages = {
     '로컬 시세 사본을 삭제했습니다',
     'ローカルの相場データを削除しました',
   ],
-  '自动准备需要本机 CUDA 显卡处理行情，请改用远端已有项目。': [
-    'Automatic setup needs a local CUDA GPU to process prices. Use an existing remote project.',
-    '자동 준비에는 시세 데이터를 처리할 로컬 CUDA GPU가 필요합니다. 원격 노드의 기존 프로젝트를 사용하세요.',
-    '自動セットアップには相場データを処理するローカルの CUDA GPU が必要です。リモートの既存プロジェクトを使用してください。',
+  '自动准备需要本机有可用的 CUDA 显卡来处理行情。': [
+    'Automatic setup requires a local CUDA GPU to process market data.',
+    '자동 준비에는 시세 데이터를 처리할 수 있는 로컬 CUDA GPU가 필요합니다.',
+    '自動セットアップには相場データを処理できるローカルの CUDA GPU が必要です。',
   ],
   正在校验策略: ['Checking strategy', '전략 확인 중', '戦略を確認中'],
   '需要可用的 CUDA 显卡': [
@@ -1173,7 +1173,6 @@ export const messages = {
     '운영체제가 보호하며 Studio를 다시 시작해도 사용할 수 있습니다.',
     'OS によって保護され、Studio の再起動後も使用できます。',
   ],
-  回测环境: ['Backtest environment', '백테스트 환경', 'バックテスト環境'],
   远端项目目录: ['Remote project folder', '원격 프로젝트 폴더', 'リモートのプロジェクトフォルダー'],
   '例如 /home/user/Sandevistan 或 D:\\Sandevistan': [
     'e.g. /home/user/Sandevistan or D:\\Sandevistan',
@@ -1187,7 +1186,7 @@ export const messages = {
   ],
   远端系统: ['Remote OS', '원격 운영체제', 'リモート OS'],
   'Linux 节点无需预装项目。': [
-    'Linux nodes need no project preinstallation.',
+    'You don’t need to install Studio on the Linux host.',
     'Linux 노드에는 프로젝트를 미리 설치할 필요가 없습니다.',
     'Linux ノードにプロジェクトを事前インストールする必要はありません。',
   ],
@@ -1203,7 +1202,7 @@ export const messages = {
       'ネイティブ Windows x64 では OpenSSH を有効にし、既定のシェルを cmd.exe に設定し、PowerShell 5.1 を用意してください。WSL やリモートの Python は不要です。',
     ],
   '确认回测后，本机 GPU 准备行情，远端用户目录按需保存运行包。': [
-    'After you confirm the backtest, the local GPU prepares the data. The runtime is saved in the remote user folder as needed.',
+    'After you confirm the backtest, your local GPU prepares the data. Studio copies the runtime to the remote home directory as needed.',
     '백테스트를 확인하면 로컬 GPU가 시세를 준비하고 필요에 따라 원격 사용자 폴더에 실행 패키지를 저장합니다.',
     'バックテストの確認後にローカル GPU が相場データを準備し、必要に応じてリモートのユーザーフォルダーに実行パッケージを保存します。',
   ],
@@ -1520,10 +1519,10 @@ export const messages = {
     '현재 전략의 데이터 세트를 사용할 수 없습니다. 다시 가져오거나 다른 데이터를 선택하세요.',
     'この戦略のデータセットを利用できません。再度読み込むか、別のデータを選択してください。',
   ],
-  '轻量运行包最多支持 8192 个标的，请改用已有项目。': [
-    'The lightweight runtime supports up to 8,192 instruments. Use an existing project.',
-    '경량 실행 패키지는 최대 8,192개 종목을 지원합니다. 기존 프로젝트를 사용하세요.',
-    '軽量実行パッケージの上限は 8,192 銘柄です。既存プロジェクトを使用してください。',
+  '轻量运行包最多支持 8192 个标的，请缩小股票池。': [
+    'The lightweight runtime supports up to 8,192 instruments. Select a smaller universe.',
+    '경량 실행 패키지는 최대 8,192개 종목을 지원합니다. 종목 수를 줄이세요.',
+    '軽量実行パッケージの上限は 8,192 銘柄です。対象銘柄を減らしてください。',
   ],
   '持仓数量超出行情标的数量，请调低至 {0} 以内。': [
     'Holdings exceed the available instruments. Reduce the count to {0} or fewer.',

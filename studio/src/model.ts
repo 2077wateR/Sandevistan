@@ -566,7 +566,7 @@ export function dataIssue(
     return tr('CSV、Parquet、下载行情和自建数据集仅支持本机显卡或已同步的自动准备节点。')
   if (!needsLocalData) return ''
   if (!source) return tr('当前策略引用的数据集不可用，请重新导入或选择其他行情。')
-  if (usePackage && source.count > 8192) return tr('轻量运行包最多支持 8192 个标的，请改用已有项目。')
+  if (usePackage && source.count > 8192) return tr('轻量运行包最多支持 8192 个标的，请缩小股票池。')
   const dates = rangeIssue(cfg, source)
   if (dates) return dates
   if (cfg.mode === 'top_k' && cfg.topK > source.count)

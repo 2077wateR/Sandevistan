@@ -166,11 +166,11 @@
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-gpu-picker-dark.png">
   <img src="./assets/studio/zh-gpu-picker-light.png" alt="选择计算设备窗口，已勾选本机 GPU 0" width="540" loading="lazy"></picture></p>
 
-点击**添加远程 GPU**填写连接信息。确认传输前请阅读[多卡并行指南](./studio/README.md#本机和远程显卡一起回测)。多卡运行前，工作台会核验每台参与主机上的策略行情。副本缺失或过期时，可在确认框里向列出的自动准备节点[同步行情](./studio/README.md#提前同步日线行情)。已有项目节点需手动更新行情目录。全部就绪后再次确认运行。自建、CSV、Parquet 和 Twelve Data 行情即使只选一张卡，也须使用本机显卡或已同步的自动准备节点。
+点击**添加远程 GPU**，填写 SSH 连接信息并选择 Linux 或 Windows。新节点统一使用自动准备。确认传输前请阅读[多卡并行指南](./studio/README.md#本机和远程显卡一起回测)。多卡运行前，工作台会核验每台参与主机上的策略行情。副本缺失或过期时，可在确认框里向列出的自动准备节点[同步行情](./studio/README.md#提前同步日线行情)。已有项目节点需手动更新行情目录。全部就绪后再次确认运行。自建、CSV、Parquet 和 Twelve Data 行情即使只选一张卡，也须使用本机显卡或已同步的自动准备节点。
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-node-dark.png">
-  <img src="./assets/studio/zh-node-light.png" alt="添加远程 GPU 的空白表单，包括 SSH 认证、回测环境与远程系统选项" width="540" loading="lazy"></picture></p>
+  <img src="./assets/studio/zh-node-light.png" alt="添加远程 GPU 表单，可选择 SSH 认证方式和远端系统 Linux 或 Windows" width="540" loading="lazy"></picture></p>
 
 </details>
 

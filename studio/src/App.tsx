@@ -571,7 +571,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
   const { row, loading: loadingRow, error: rowError, retry: retryRow } = useDetail(run, rangeIndex, rowId)
   const inputIssue =
     usePackage && hardware && !hardware.cards.some((g) => g.available)
-      ? tr('自动准备需要本机 CUDA 显卡处理行情，请改用远端已有项目。')
+      ? tr('自动准备需要本机有可用的 CUDA 显卡来处理行情。')
       : dataIssue(
           cfg,
           source,

@@ -305,7 +305,7 @@ Studio 调用 [Microsoft RD-Agent](https://github.com/microsoft/RD-Agent) 1.0.0 
 ## 使用远程显卡
 
 1. 打开**计算资源 → 添加远程 GPU**，或编辑已有节点。填写名称、SSH 别名或 `user@host`、端口。
-2. 选择 **SSH 密钥**或**密码登录**。新节点默认启用**自动准备**。将**远端系统**设为 **Linux** 或 **Windows**，无需填写项目目录。已在远端安装同版 Studio 的用户也可以选择**已有项目**。
+2. 选择 **SSH 密钥**或**密码登录**。将**远端系统**设为 **Linux** 或 **Windows**。新节点统一使用**自动准备**，无需填写项目目录。编辑旧节点会保留原有运行方式。
 3. 普通 SSH 节点需先在本机核对远端主机指纹并将其加入 OpenSSH 已知主机，密钥和密码登录均校验主机密钥并关闭转发。保存和刷新页面都不会连接远端。点击**检测显卡**并确认主机和端口后，工作台才会通过 SSH 只读检查环境，不会创建运行包。检测成功后，支持 `nvidia-smi` 的节点会在**计算资源**页显示实时读数。同一节点的显卡共用一条只读监控连接，空闲数秒后自动断开。编辑节点后需重新检测。
 4. 选择显卡，点击**运行回测**。核对目标主机、端口、显卡和传输内容后点**确认运行**。建议首次选用**模拟市场**。刷新页面后需重新检测并选择远端显卡。
 
@@ -402,7 +402,7 @@ Host colab
 
 CLI 默认查找本机的 Ed25519 或 ECDSA 公钥。使用专用密钥时，在 `ProxyCommand` 末尾加上 `-i /密钥绝对路径`，并在该别名下设置相同路径的 `IdentityFile` 和 `IdentitiesOnly yes`。此处仅对 Colab 的临时主机使用官方代理的身份验证，不保存该主机的 SSH 指纹。
 
-工作台选择 **SSH 密钥**，填写 `colab`、端口 `22`，开启**自动准备**。工作台识别上述别名后，通过 `colab ssh -s colab -- 命令` 检测和运行，仅连接已有会话。直接从终端运行 `ssh colab` 时，代理可能在会话缺失时新建 CPU 实例。
+工作台选择 **SSH 密钥**，填写 `colab`、端口 `22`，将**远端系统**设为 **Linux**。工作台识别上述别名后，通过 `colab ssh -s colab -- 命令` 检测和运行，仅连接已有会话。直接从终端运行 `ssh colab` 时，代理可能在会话缺失时新建 CPU 实例。
 
 ### 自动准备轻量运行包
 
@@ -432,7 +432,7 @@ CLI 默认查找本机的 Ed25519 或 ECDSA 公钥。使用专用密钥时，在
 
 ### 已有项目
 
-远端项目根目录应包含同版 `studio/worker.py`、可执行的 `.venv/bin/python` 或 `.venv\Scripts\python.exe`、项目依赖和同名行情。Linux 可填 `/home/user/Sandevistan`，Windows 可填 `D:\Quant Research\Sandevistan`，需使用 Windows OpenSSH 默认的 `cmd.exe`。通过 SSH 在该目录执行 `python -m studio.worker`，发送策略代码、配置和显卡标识，使用远端数据集计算。无需启动远端前端。此模式不会创建轻量运行包。若提示“回测环境尚未就绪”，检查目录和虚拟环境，或切换到**自动准备**并选择远端系统。
+仅先前保存的项目节点可在编辑时修改**远端项目目录**。目录应包含同版 `studio/worker.py`、可执行的 `.venv/bin/python` 或 `.venv\Scripts\python.exe`、项目依赖和同名行情。Linux 路径示例为 `/home/user/Sandevistan`，Windows 路径示例为 `D:\Quant Research\Sandevistan`，需使用 Windows OpenSSH 默认的 `cmd.exe`。通过 SSH 在该目录执行 `python -m studio.worker`，发送策略代码、配置和显卡标识，使用远端数据集计算。无需启动远端前端。此模式不会创建轻量运行包。若提示“回测环境尚未就绪”，请检查目录和虚拟环境。
 
 ### 密码和检测
 
