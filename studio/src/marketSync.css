@@ -1,4 +1,9 @@
 /* The controller's local receipt is separate from the optional short-lived cache. */
+.run-market {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
 .daily-sync {
   container-type: inline-size;
   padding-block-end: 0;

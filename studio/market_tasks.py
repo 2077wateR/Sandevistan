@@ -5,10 +5,11 @@ import os
 import subprocess
 import sys
 import uuid
+from contextlib import contextmanager
 from copy import deepcopy
 from threading import Lock, Thread
 
-from . import devices, market, market_sync
+from . import devices, market, market_check, market_sync
 from .jobs import _terminate
 
 
@@ -48,6 +49,32 @@ class MarketTasks:
         self.job = None
         self.proc = None
         self.thread = None
+        self.checks = set()
+
+    @contextmanager
+    def checking(self, payload, *, research=False):
+        """Reserve only the chosen replicas, without holding the lock during SSH."""
+        config = payload if research else payload.get("config")
+        targets = payload.get("devices")
+        dataset = config.get("dataset") if isinstance(config, dict) else None
+        if (not isinstance(dataset, str) or not isinstance(targets, list)
+                or len(targets) + int(research) < 2):
+            yield
+            return
+        slots = {(dataset, target["node"]) for target in targets
+                 if isinstance(target, dict) and isinstance(target.get("node"), str)}
+        with self.lock:
+            busy = slots & self.checks
+            if self.job and self.job["running"]:
+                busy.update(slots.intersection((self.job["dataset"], key) for key in self.job["items"]))
+            if busy:
+                raise market_check.MarketNotReady({key: "busy" for _, key in busy})
+            self.checks.update(slots)
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.checks.difference_update(slots)
 
     def update_profile(self, obj, *, remove=False):
         # A profile edit must not detach the address of an in-flight replica.
@@ -108,6 +135,8 @@ class MarketTasks:
             if self.job and self.job["running"]:
                 raise ValueError("已有行情操作正在进行")
             dataset, action, stamp, nodes = _settings(obj)
+            if any((dataset, key) in self.checks for key in nodes):
+                raise ValueError("请等待当前节点的行情操作结束")
             job = {
                 "dataset": dataset,
                 "id": uuid.uuid4().hex, "action": action, "running": True, "cancelled": False,

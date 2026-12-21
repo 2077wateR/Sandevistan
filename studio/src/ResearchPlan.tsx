@@ -58,7 +58,7 @@ export default function ResearchPlan({
   const [dates, setDates] = useState<{ id: string; preview?: ResearchPreview; issue?: string }>()
   const [error, setError] = useState('')
   const [starting, setStarting] = useState(false)
-  const { gpu, extras, controls, ready, source } = usePlanDevices(
+  const { gpu, extras, controls, ready, source, rejectMarket } = usePlanDevices(
     tools,
     info,
     settings,
@@ -141,7 +141,7 @@ export default function ResearchPlan({
     try {
       started(await api<Job>('mining', miningPayload(draft, gpu, ai.version, extras)))
     } catch (e) {
-      setError(message(e))
+      if (!rejectMarket(e)) setError(message(e))
     } finally {
       setStarting(false)
     }

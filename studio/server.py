@@ -16,6 +16,7 @@ from .engine import validate
 from .formula import FIELDS, FUNCTIONS, MAX_AXIS, MAX_GRID, STREAM_LIMIT
 from .gpu_metrics import GpuMetrics
 from .jobs import Scheduler, encode, history, remove_runs, run_path
+from .market_check import MarketNotReady
 from .market_tasks import MarketTasks
 from .plugins.rdagent import research, runtime
 from .plugins.rdagent import service as mining
@@ -143,7 +144,8 @@ def post(path, obj):
             devices.check_platform(node, obj)
         return GPU_METRICS.register(node, devices.probe(node))
     if path == "/api/jobs":
-        return SCHEDULER.submit(obj)
+        with MARKET_TASKS.checking(obj):
+            return SCHEDULER.submit(obj)
     if path == "/api/jobs/gpu-metrics":
         started_at = obj.get("startedAt")
         targets = SCHEDULER.monitor_targets(obj.get("id"), started_at)
@@ -157,7 +159,8 @@ def post(path, obj):
     if path == "/api/mining/install":
         return runtime.start_install()
     if path == "/api/mining":
-        return mining.submit(SCHEDULER, obj)
+        with MARKET_TASKS.checking(obj, research=True):
+            return mining.submit(SCHEDULER, obj)
     if path == "/api/mining/remove":
         return mining.remove(SCHEDULER, obj.get("id"))
     if path == "/api/runs/trades":
@@ -371,6 +374,8 @@ class Handler(BaseHTTPRequestHandler):
             if method == "POST" and path in ("/api/runs/remove", "/api/datasets/remove"):
                 error = "所选数据已不存在或文件不完整，请刷新后重新选择。"
             self.respond({"error": error}, status=404)
+        except MarketNotReady as exc:
+            self.respond({"error": str(exc), "marketIssues": exc.issues}, status=409)
         except (KeyError, TypeError, ValueError, csv.Error, RecursionError, OverflowError) as exc:
             self.respond({"error": str(exc)[:600]}, status=400)
         except Exception:

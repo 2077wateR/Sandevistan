@@ -152,12 +152,14 @@ export function GpuPicker({
 }
 
 export function RunTargets({
+  disabled,
   cards,
   tasks,
   source,
   options,
   change,
 }: {
+  disabled: boolean
   cards: Choice[]
   tasks: number
   source?: string
@@ -222,6 +224,7 @@ export function RunTargets({
               description={tr(
                 '仅对可信节点启用。保留行情、因子和内核，后续只传变化的部分。每个账号最多 2 GiB，闲置 7 天的内容在下次使用时清理。',
               )}
+              disabled={disabled}
               checked={options.cache}
               onCheckedChange={(value) => change({ cache: value === true })}
             />

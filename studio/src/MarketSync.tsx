@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { CloudUpload, Database, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
 import { Alert } from './prism/shared/arc/free/alert/alert'
 import { Button } from './prism/shared/arc/free/button/button'
@@ -77,6 +77,185 @@ function SmallButton({
   )
 }
 
+async function postOperation({ action, nodes, dataset, stamp }: Request) {
+  await api('market-sync', {
+    action,
+    confirmAction: action,
+    dataset,
+    stamp,
+    targets: nodes.map((n) => ({
+      id: n.id,
+      confirmHost: n.host,
+      confirmPort: n.port,
+      ...confirmPlatform(n),
+    })),
+  })
+}
+
+function syncSummary(source?: NonNullable<SyncControl['data']>['source']) {
+  return (
+    source && (
+      <>
+        <span>
+          {source.start} – {source.end}
+        </span>
+        <span>{tr('共 {0} 个交易日', source.days.toLocaleString(locale))}</span>
+        <span>{tr('每台 {0}', byteSize(source.size))}</span>
+      </>
+    )
+  )
+}
+
+function SyncDialog({
+  request,
+  control,
+  close,
+  done,
+}: {
+  request: Request
+  control: SyncControl
+  close: () => void
+  done: () => void
+}) {
+  const [posting, setPosting] = useState(false)
+  const [issue, setIssue] = useState('')
+  const source = control.data?.source
+  if (!source || request.dataset !== source.id || request.stamp !== source.stamp) return null
+  const label = datasetLabel(source, control.datasets, true)
+  const start = async () => {
+    if (posting) return
+    setPosting(true)
+    setIssue('')
+    try {
+      await postOperation(request)
+      done()
+      control.refresh()
+    } catch (e) {
+      setIssue(message(e))
+    } finally {
+      setPosting(false)
+    }
+  }
+  return (
+    <Modal
+      title={request.action === 'verify' ? tr('校验行情副本') : tr('确认同步行情')}
+      icon={Database}
+      close={close}
+      busy={posting}
+    >
+      <div className="modal-body">
+        <div className="sync-source">
+          <strong>{label}</strong>
+          {syncSummary(source)}
+        </div>
+        <ul className="sync-targets">
+          {request.nodes.map((node) => (
+            <li key={node.id}>
+              <strong>{node.name}</strong>{' '}
+              <code>
+                {node.host} · {node.port} · {platformName(node)}
+              </code>
+            </li>
+          ))}
+        </ul>
+        <p>{tr('将通过 SSH 检测显卡并校验运行包，缺失时自动创建。')}</p>
+        {request.action === 'verify' ? (
+          <p>{tr('按 SHA-256 校验远端数据块，不上传行情正文。')}</p>
+        ) : (
+          <p>
+            {tr(
+              '仅同步到可信节点。每日行情、标的顺序、交易日、收益和交易掩码将保留到手动清除。更新时只传缺失或变化的部分。',
+            )}
+          </p>
+        )}
+        {request.action === 'sync' && request.dataset.startsWith('csv-') && (
+          <p>{tr('只同步对齐后的日线数据，原始 CSV、Parquet 文件和标的详情保留在本机。')}</p>
+        )}
+        {issue && <Alert className="arc-ui studio-control studio-alert" tone="danger" title={issue} />}
+      </div>
+      <Actions close={close} busy={posting}>
+        <Button
+          type="button"
+          variant="primary"
+          className="arc-ui studio-control button primary"
+          disabled={posting}
+          onClick={start}
+        >
+          {request.action === 'verify' ? tr('开始校验') : tr('开始同步 · {0} 台', request.nodes.length)}
+        </Button>
+      </Actions>
+    </Modal>
+  )
+}
+
+export function RunMarketStatus({ control, checking }: { control: SyncControl; checking: boolean }) {
+  const { data, missing, multi, loading, syncing, replicaIssue, error, refresh } = control
+  const [request, ask] = useState<Request | null>(null)
+  const source = data?.source
+  const task = data?.task
+  const close = () => ask(null)
+  const issue = replicaIssue || error
+  const warning = useRef<HTMLDivElement>(null)
+  const wasBusy = useRef(false)
+  useEffect(() => {
+    // A failed check replaces the now-disabled submit button as the next step.
+    if (wasBusy.current && issue && !checking && !syncing) warning.current?.focus()
+    wasBusy.current = checking || syncing
+  }, [checking, syncing, issue])
+  if (checking && multi) return <p role="status">{tr('正在核验各主机的行情…')}</p>
+  if (loading) return <p role="status">{tr('正在读取同步记录…')}</p>
+  if (syncing && task && source) {
+    const items = control.eligible.flatMap((n) => task.items[n.id] ?? [])
+    const label = tr('正在处理 {0} 台节点，可离开此页', items.length)
+    return (
+      <div role="status">
+        <p>{label}</p>
+        {task.action !== 'clear' && (
+          <Progress
+            label={label}
+            value={items.reduce((sum, i) => sum + i.done, 0)}
+            max={source.size * items.length}
+          />
+        )}
+      </div>
+    )
+  }
+  if (issue) {
+    const details = missing.flatMap((n) => {
+      const item = task && task.dataset === source?.id && task.items[n.id]
+      return item && item.state === 'failed' && item.error ? [n.name + ' · ' + serviceText(item.error)] : []
+    })
+    return (
+      <div className="run-market" ref={warning} tabIndex={-1}>
+        <Alert className="arc-ui studio-control studio-alert" tone="danger" title={issue}>
+          {details.map((detail, i) => (
+            <p key={i}>{detail}</p>
+          ))}
+        </Alert>
+        <div className="sync-actions">
+          {source && missing.length > 0 && (
+            <SmallButton
+              primary
+              disabled={!!task?.running || missing.some(needsPassword)}
+              click={() => ask({ action: 'sync', nodes: missing, dataset: source.id, stamp: source.stamp })}
+            >
+              <CloudUpload size={15} />
+              {tr('同步行情 · {0} 台', missing.length)}
+            </SmallButton>
+          )}
+          <SmallButton disabled={false} click={refresh}>
+            <RefreshCw size={15} />
+            {tr('重新检查')}
+          </SmallButton>
+        </div>
+        {task?.running && <p role="status">{tr('另一份行情正在处理，完成后可操作当前行情。')}</p>}
+        {request && <SyncDialog request={request} control={control} close={close} done={close} />}
+      </div>
+    )
+  }
+  return multi ? <p role="status">{tr('确认后将只读核验各主机的行情，全部就绪后才开始计算。')}</p> : null
+}
+
 export function MarketSync({ control }: { control: SyncControl }) {
   const { data, datasets, selected, selectDataset, eligible, error, loading, refresh } = control
   const [ids, setIds] = useState<string[]>([])
@@ -101,33 +280,12 @@ export function MarketSync({ control }: { control: SyncControl }) {
     setIssue('')
     ask({ action, nodes, dataset: selected.id, stamp: source?.stamp })
   }
-  const start = async () => {
-    if (!request || posting || request.dataset !== selected?.id) return
-    const { action, nodes, dataset, stamp } = request
-    setPosting(true)
-    setIssue('')
-    try {
-      await api('market-sync', {
-        action,
-        confirmAction: action,
-        dataset,
-        stamp,
-        targets: nodes.map((n) => ({
-          id: n.id,
-          confirmHost: n.host,
-          confirmPort: n.port,
-          ...confirmPlatform(n),
-        })),
-      })
-      ask(null)
-      setIds([])
-      refresh()
-    } catch (e) {
-      if (action === 'clear') throw e
-      setIssue(message(e))
-    } finally {
-      setPosting(false)
-    }
+  const clear = async () => {
+    if (!request || request.action !== 'clear' || request.dataset !== selected?.id) return
+    await postOperation(request)
+    ask(null)
+    setIds([])
+    refresh()
   }
   const cancel = async () => {
     if (!task || posting) return
@@ -149,15 +307,7 @@ export function MarketSync({ control }: { control: SyncControl }) {
   const notice = error || (!request && issue) || (data?.error && serviceText(data.error))
   const failed = task && Object.values(task.items).filter((i) => i.state === 'failed').length
   const label = selected ? datasetLabel(source ?? selected, datasets, true) : ''
-  const summary = source && (
-    <>
-      <span>
-        {source.start} – {source.end}
-      </span>
-      <span>{tr('共 {0} 个交易日', source.days.toLocaleString(locale))}</span>
-      <span>{tr('每台 {0}', byteSize(source.size))}</span>
-    </>
-  )
+  const summary = syncSummary(source)
   return (
     <section className="panel page-section daily-sync" aria-label={tr('行情预同步')}>
       <div className="panel-head">
@@ -224,7 +374,9 @@ export function MarketSync({ control }: { control: SyncControl }) {
               ? tr('正在处理 {0} 台节点，可离开此页', Object.keys(task.items).length)
               : failed
                 ? tr('{0} 台节点操作失败，请查看下方原因', failed)
-                : tr('只显示自动准备节点的本机记录。同步后，日线回测会优先读取远端副本。')}
+                : tr(
+                    '这里只显示自动准备节点的本机记录。多卡运行前须同步当前行情，临时缓存与行情副本分开管理。',
+                  )}
       </p>
       <Table className="sync-table" aria-label={tr('节点行情副本')}>
         <TableHeader>
@@ -332,7 +484,7 @@ export function MarketSync({ control }: { control: SyncControl }) {
             title={tr('清除远端行情副本')}
             confirmLabel={tr('确认清除')}
             close={close}
-            remove={start}
+            remove={clear}
             detail={tr(
               '只清除此节点上「{0}」的副本。其他行情、本机数据、回测报告和临时缓存不受影响。',
               label,
@@ -343,54 +495,15 @@ export function MarketSync({ control }: { control: SyncControl }) {
             </code>
           </ConfirmDelete>
         ) : (
-          <Modal
-            title={request.action === 'verify' ? tr('校验行情副本') : tr('确认同步行情')}
-            icon={Database}
+          <SyncDialog
+            request={request}
+            control={control}
             close={close}
-            busy={posting}
-          >
-            <div className="modal-body">
-              <div className="sync-source">
-                <strong>{label}</strong>
-                {summary}
-              </div>
-              <ul className="sync-targets">
-                {request.nodes.map((node) => (
-                  <li key={node.id}>
-                    <strong>{node.name}</strong>{' '}
-                    <code>
-                      {node.host} · {node.port} · {platformName(node)}
-                    </code>
-                  </li>
-                ))}
-              </ul>
-              <p>{tr('将通过 SSH 检测显卡并校验运行包，缺失时自动创建。')}</p>
-              {request.action === 'verify' ? (
-                <p>{tr('按 SHA-256 校验远端数据块，不上传行情正文。')}</p>
-              ) : (
-                <p>
-                  {tr(
-                    '仅同步到可信节点。每日行情、标的顺序、交易日、收益和交易掩码将保留到手动清除。更新时只传缺失或变化的部分。',
-                  )}
-                </p>
-              )}
-              {request.action === 'sync' && request.dataset.startsWith('csv-') && (
-                <p>{tr('只同步对齐后的日线数据，原始 CSV、Parquet 文件和标的详情保留在本机。')}</p>
-              )}
-              {issue && <Alert className="arc-ui studio-control studio-alert" tone="danger" title={issue} />}
-            </div>
-            <Actions close={close}>
-              <Button
-                type="button"
-                variant="primary"
-                className="arc-ui studio-control button primary"
-                disabled={posting}
-                onClick={start}
-              >
-                {request.action === 'verify' ? tr('开始校验') : tr('开始同步 · {0} 台', request.nodes.length)}
-              </Button>
-            </Actions>
-          </Modal>
+            done={() => {
+              close()
+              setIds([])
+            }}
+          />
         ))}
     </section>
   )

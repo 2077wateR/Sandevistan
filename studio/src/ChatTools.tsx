@@ -137,7 +137,7 @@ function BacktestPlan({
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState('')
   const width = count * dateWindows(config).length
-  const { gpu, extras, remote, controls, ready, source, replicas } = usePlanDevices(
+  const { gpu, extras, remote, controls, ready, source, replicas, rejectMarket } = usePlanDevices(
     tools,
     info,
     config,
@@ -170,7 +170,7 @@ function BacktestPlan({
         }),
       )
     } catch (e) {
-      setError(message(e))
+      if (!rejectMarket(e)) setError(message(e))
     } finally {
       setStarting(false)
     }

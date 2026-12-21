@@ -166,7 +166,7 @@ Use the GPU picker in the top bar to combine local GPUs with GPUs on trusted rem
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-gpu-picker-dark.png">
   <img src="./assets/studio/en-gpu-picker-light.png" alt="Device picker with GPU 0 checked and a Use only this GPU button" width="540" loading="lazy"></picture></p>
 
-**Add remote GPU** opens the connection form. Review the [multi-GPU setup guide](./studio/README.md#本机和远程显卡一起回测) before approving a transfer. For custom datasets, CSV, Parquet and Twelve Data backtests, use local GPUs or [sync the selected dataset](./studio/README.md#提前同步日线行情) to each trusted auto-setup node first.
+**Add remote GPU** opens the connection form. Review the [multi-GPU setup guide](./studio/README.md#本机和远程显卡一起回测) before approving a transfer. For multi-GPU runs, Studio verifies the strategy’s market data on every participating host before starting. If a copy is missing or out of date, [sync the selected dataset](./studio/README.md#提前同步日线行情) to the listed auto-setup nodes, or update existing project directories manually, then confirm again. Custom, CSV, Parquet and Twelve Data backtests require local GPUs or synced auto-setup nodes even for a single GPU.
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/en-node-dark.png">

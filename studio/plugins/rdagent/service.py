@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from threading import Thread, Timer
 
-from ... import ai_settings, devices, jobs, market
+from ... import ai_settings, devices, jobs, market, market_check
 from . import research, runtime
 
 logger = logging.getLogger(__name__)
@@ -109,6 +109,7 @@ def submit(scheduler, payload):
     device = {k: targets[0][1][k] for k in primary}
     if any(node for node, _ in targets) and spec["count"] > 8192:
         raise ValueError("轻量运行包最多支持 8192 个标的，请改用已有项目")
+    market_check.require_ready(spec["settings"]["dataset"], targets, research=True)
     lanes = []
     labels = []
     for node, target in targets:

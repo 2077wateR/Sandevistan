@@ -1,5 +1,15 @@
 import { useEffect, useState } from 'react'
-import { api, autoPrepare, message, type Bootstrap, type Choice, type Dataset } from './model.ts'
+import {
+  api,
+  autoPrepare,
+  message,
+  MarketCheckError,
+  type MarketIssues,
+  type Bootstrap,
+  type Choice,
+  type Dataset,
+} from './model.ts'
+import { serviceText } from './serviceText.ts'
 import { datasetLabel } from './display.ts'
 import { listSeparator, tr } from './i18n.ts'
 
@@ -45,12 +55,26 @@ export function useMarketSync(
   const strategy = datasets.find((d) => d.id === strategyDataset)
   const selected = datasets.find((d) => d.id === selection) ?? strategy ?? datasets[0]
   const dataset = view === 'run' ? strategyDataset : selected?.id
-  const eligible = nodes.filter(autoPrepare)
+  // Several GPUs may share one replica. Use the probed execution mode, since
+  // legacy installations can support both a package and an existing project.
+  const remote = [
+    ...new Map(
+      cards.flatMap(({ node, gpu }) =>
+        node ? [[node.id, { node, managed: !!gpu.usePackage }] as const] : [],
+      ),
+    ).values(),
+  ]
+  const multi = view === 'run' && cards.length > 1 && remote.length > 0
+  const eligible =
+    view === 'run' ? remote.filter((r) => r.managed).map((r) => r.node) : nodes.filter(autoPrepare)
   const scope =
-    view && eligible.length && dataset ? JSON.stringify([view, dataset, eligible, generation]) : ''
+    view && dataset ? JSON.stringify([view, dataset, view === 'run' ? remote : eligible, generation]) : ''
+  const [failure, setFailure] = useState<{ scope: string; issues: MarketIssues }>()
+  const readCopies = !!scope && eligible.length > 0
   const [snapshot, setSnapshot] = useState<{ scope: string; data?: SyncStatus; error?: string }>()
   useEffect(() => {
-    if (!scope || !dataset) {
+    setFailure(undefined)
+    if (!readCopies || !dataset) {
       setSnapshot(undefined)
       return
     }
@@ -59,7 +83,13 @@ export function useMarketSync(
     let timer: ReturnType<typeof setTimeout>
     async function load() {
       try {
-        const data = await api<SyncStatus>(path, undefined, controller.signal)
+        const timeout = setTimeout(() => {
+          setSnapshot({ scope, error: tr('读取同步记录超时，请重试。') })
+          controller.abort()
+        }, 15000)
+        const data = await api<SyncStatus>(path, undefined, controller.signal).finally(() =>
+          clearTimeout(timeout),
+        )
         if (controller.signal.aborted) return
         if (
           (data.dataset ?? data.source?.id ?? 'daily') !== dataset ||
@@ -77,28 +107,64 @@ export function useMarketSync(
       controller.abort()
       clearTimeout(timer)
     }
-  }, [scope, dataset])
+  }, [scope, dataset, readCopies])
   const ready = scope && snapshot?.scope === scope ? snapshot : undefined
   const data = ready?.data
+  const issues = failure?.scope === scope ? failure.issues : {}
   const replicas: Record<string, string> = {}
+  const task = data?.task
+  const currentTask = (task?.dataset ?? 'daily') === dataset ? task : null
   for (const node of eligible) {
-    const copy = data?.copies[node.id]
-    if (data?.source && copy?.state === 'ready' && copy.version) replicas[node.id] = copy.version
+    const copy = data?.copies?.[node.id]
+    // A failed repair can leave its old, still current receipt on disk.
+    const last = currentTask?.items[node.id]?.state
+    if (multi && (last === 'failed' || last === 'cancelled')) continue
+    if (
+      data?.source &&
+      copy?.state === 'ready' &&
+      copy.version &&
+      /^[0-9a-f]{64}$/.test(copy.version) &&
+      issues[node.id] !== 'sync'
+    )
+      replicas[node.id] = copy.version
   }
-  const loading = !!scope && !ready
-  const requiresReplica = strategyDataset.startsWith('csv-')
-  const missing =
-    view === 'run' && requiresReplica && !loading
-      ? [...new Set(cards.flatMap(({ node }) => (node && !replicas[node.id] ? [node.name] : [])))]
-      : []
+  const loading = readCopies && !ready
+  const requiresReplica = multi || strategyDataset.startsWith('csv-')
+  const required = view === 'run' && requiresReplica
+  const syncing = !!(required && currentTask?.running && eligible.some((n) => currentTask.items[n.id]))
+  const error = ready?.error || (data?.error && serviceText(data.error))
+  const missing = required && !loading && !error && !syncing ? eligible.filter((n) => !replicas[n.id]) : []
+  const label = strategy ? datasetLabel(strategy, datasets) : strategyDataset
+  const hostLabel = (node: Bootstrap['nodes'][number]) =>
+    remote.some(({ node: n }) => n.name === node.name && n.id !== node.id)
+      ? node.name + ' (' + node.host + ':' + node.port + ')'
+      : node.name
+  const names = (reason: MarketIssues[string]) =>
+    remote
+      .filter(({ node }) => issues[node.id] === reason)
+      .map(({ node }) => hostLabel(node))
+      .join(listSeparator())
+  const projects = names('project')
+  const unavailable = names('unavailable')
   const replicaIssue =
-    missing.length && strategy
-      ? tr(
-          '请先在计算资源的「行情预同步」中将「{0}」同步到 {1}。',
-          datasetLabel(strategy, datasets),
-          missing.join(listSeparator()),
-        )
+    required && !loading && !syncing
+      ? [
+          error || (readCopies && !data?.source && tr('本机行情已变化，请刷新后再确认')),
+          missing.length &&
+            data?.source &&
+            tr('请先将「{0}」同步到 {1}。', label, missing.map(hostLabel).join(listSeparator())),
+          projects && tr('请手动将「{0}」同步到已有项目节点 {1}，然后重试。', label, projects),
+          unavailable && tr('无法核验 {0} 的行情，请检查连接和读取权限后重试。', unavailable),
+        ]
+          .filter(Boolean)
+          .join(' ')
       : ''
+  function rejectMarket(e: unknown) {
+    if (!(e instanceof MarketCheckError)) return false
+    if (Object.values(e.issues).includes('busy')) setGeneration((g) => g + 1)
+    else setFailure({ scope, issues: e.issues })
+    return true
+  }
   return {
     data,
     datasets,
@@ -109,7 +175,12 @@ export function useMarketSync(
     replicaIssue,
     eligible,
     loading,
-    error: ready?.error,
+    error,
+    multi,
+    missing,
+    syncing,
+    blocked: loading || syncing || !!replicaIssue,
+    rejectMarket,
     refresh: () => setGeneration((g) => g + 1),
   }
 }

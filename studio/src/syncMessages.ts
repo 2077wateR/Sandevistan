@@ -13,10 +13,52 @@ export const syncMessages = {
     '다른 시세를 처리 중입니다. 작업이 끝나면 이 시세를 관리할 수 있습니다.',
     '別のデータセットを処理中です。完了後にこのデータセットを操作できます。',
   ],
-  '请先在计算资源的「行情预同步」中将「{0}」同步到 {1}。': [
-    'In Compute resources, use Market data sync to sync “{0}” to {1} first.',
-    '컴퓨팅 리소스의 시세 사전 동기화에서 먼저 “{0}”을(를) {1}에 동기화하세요.',
-    '先に計算リソースの「相場データの事前同期」で「{0}」を {1} に同期してください。',
+  '请先将「{0}」同步到 {1}。': [
+    'Sync “{0}” to {1} first.',
+    '먼저 “{0}”을(를) {1}에 동기화하세요.',
+    '先に「{0}」を {1} に同期してください。',
+  ],
+  '同步行情 · {0} 台': ['Sync data · {0} node{0:s}', '시세 동기화 · {0}대', '相場データを同期 · {0} 台'],
+  重新检查: ['Check again', '다시 확인', '再確認'],
+  '读取同步记录超时，请重试。': [
+    'Reading sync history timed out. Try again.',
+    '동기화 기록을 읽는 시간이 초과되었습니다. 다시 시도하세요.',
+    '同期履歴の読み込みがタイムアウトしました。再試行してください。',
+  ],
+  '正在核验各主机的行情…': [
+    'Verifying market data on each host…',
+    '각 호스트의 시세를 확인하는 중…',
+    '各ホストの相場データを確認中…',
+  ],
+  '确认后将只读核验各主机的行情，全部就绪后才开始计算。': [
+    'After confirmation, a read-only check verifies market data on every host. Computation starts once all are ready.',
+    '확인 후 각 호스트의 시세를 읽기 전용으로 검증합니다. 모두 준비되면 계산을 시작합니다.',
+    '確定後、各ホストの相場データを読み取り専用で検証します。すべての準備が整うと計算を開始します。',
+  ],
+  '请手动将「{0}」同步到已有项目节点 {1}，然后重试。': [
+    'Manually sync “{0}” to the existing project on {1}, then try again.',
+    '기존 프로젝트 노드 {1}에 “{0}”을(를) 직접 동기화한 후 다시 시도하세요.',
+    '既存のプロジェクトがある {1} に「{0}」を手動で同期してから再試行してください。',
+  ],
+  '无法核验 {0} 的行情，请检查连接和读取权限后重试。': [
+    'Could not verify market data on {0}. Check the connection and read permissions, then try again.',
+    '{0}의 시세를 확인할 수 없습니다. 연결과 읽기 권한을 확인하고 다시 시도하세요.',
+    '{0} の相場データを確認できません。接続と読み取り権限を確認してから再試行してください。',
+  ],
+  '多卡行情检查未通过，请检查节点连接并同步行情后重试': [
+    'Multi-GPU data check failed. Check the connection and sync data before retrying.',
+    '다중 GPU 시세 검증에 실패했습니다. 연결을 확인하고 시세를 동기화한 후 다시 시도하세요.',
+    '複数 GPU の相場データの確認に失敗しました。接続を確認し、データを同期してから再試行してください。',
+  ],
+  '本机行情不可用，无法核对已有项目节点': [
+    'Local market data is unavailable. Cannot verify existing projects.',
+    '로컬 시세가 없어 기존 프로젝트 노드를 확인할 수 없습니다.',
+    'ローカルの相場データが利用できないため、既存プロジェクトのノードを確認できません。',
+  ],
+  同一节点不能混用运行包和已有项目: [
+    'Select one execution mode per node.',
+    '노드당 하나의 실행 방식만 선택하세요.',
+    'ノードごとに実行方式を 1 つ選択してください。',
   ],
   'CSV、Parquet、下载行情和自建数据集仅支持本机显卡或已同步的自动准备节点。': [
     'CSV, Parquet, downloaded and custom datasets require a local GPU or a synced auto-setup node.',
@@ -78,19 +120,19 @@ export const syncMessages = {
   '同步所选 · {0}': ['Sync selected · {0}', '선택 동기화 · {0}', '選択を同期 · {0}'],
   '同步全部 · {0}': ['Sync all · {0}', '전체 동기화 · {0}', 'すべて同期 · {0}'],
   '正在处理 {0} 台节点，可离开此页': [
-    'Processing {0} nodes. You can leave this page.',
+    'Processing {0} node{0:s}. You can leave this page.',
     '노드 {0}개 처리 중입니다. 이 페이지를 나가도 됩니다.',
     '{0} 台を処理中です。このページを離れても構いません。',
   ],
   '{0} 台节点操作失败，请查看下方原因': [
-    'Failed on {0} nodes. See details below.',
+    'Failed on {0} node{0:s}. See details below.',
     '노드 {0}개에서 실패했습니다. 아래 원인을 확인하세요.',
     '{0} 台で失敗しました。下記の原因をご確認ください。',
   ],
-  '只显示自动准备节点的本机记录。同步后，日线回测会优先读取远端副本。': [
-    'Local records for auto-setup nodes. Daily backtests use synced copies first.',
-    '자동 준비 노드의 로컬 기록입니다. 일봉 백테스트는 동기화된 사본을 우선 사용합니다.',
-    '自動準備ノードのローカル記録です。日足バックテストでは同期済みのコピーを優先します。',
+  '这里只显示自动准备节点的本机记录。多卡运行前须同步当前行情，临时缓存与行情副本分开管理。': [
+    'Local records for auto-setup nodes. Sync current data before using multiple GPUs. Temporary caches are managed separately.',
+    '자동 준비 노드의 로컬 기록입니다. 여러 GPU를 사용하기 전에 현재 시세를 동기화하세요. 임시 캐시는 별도로 관리됩니다.',
+    '自動準備ノードのローカル記録です。複数 GPU を使う前に現在の相場データを同期してください。一時キャッシュは別に管理されます。',
   ],
   节点行情副本: ['Market data copies', '노드별 시세 사본', 'ノード別の相場データ'],
   副本状态: ['Copy status', '사본 상태', 'コピーの状態'],
@@ -134,7 +176,7 @@ export const syncMessages = {
       '信頼できるノードにのみ同期してください。日足、銘柄順、取引日、リターン、取引マスクは手動削除まで保存されます。更新時は不足分や変更分だけを送信します。',
     ],
   开始校验: ['Start verification', '검증 시작', '検証を開始'],
-  '开始同步 · {0} 台': ['Start sync · {0} nodes', '동기화 시작 · {0}대', '同期を開始 · {0} 台'],
+  '开始同步 · {0} 台': ['Start sync · {0} node{0:s}', '동기화 시작 · {0}대', '同期を開始 · {0} 台'],
   '读取副本 {0} · 面板上传 {1}': [
     'Read from copy {0} · Panels sent {1}',
     '사본 읽기 {0} · 패널 전송 {1}',

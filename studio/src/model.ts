@@ -804,6 +804,14 @@ export function readStrategy(text: string): Config {
     ...(useBenchmark !== undefined ? { useBenchmark } : {}),
   }
 }
+export type MarketIssues = Record<string, 'sync' | 'project' | 'unavailable' | 'busy'>
+export class MarketCheckError extends Error {
+  issues: MarketIssues
+  constructor(reason: string, issues: MarketIssues) {
+    super(reason)
+    this.issues = issues
+  }
+}
 export async function api<T>(
   path: string,
   data?: unknown,
@@ -837,6 +845,7 @@ export async function api<T>(
   }
   if (!response.headers.get('Content-Type')?.includes('application/json')) throw Error('未连接本机工作台服务')
   const json = await response.json()
+  if (response.status === 409 && json.marketIssues) throw new MarketCheckError(json.error, json.marketIssues)
   if (!response.ok) throw Error(json.error || tr('请求失败'))
   return json
 }

@@ -151,14 +151,22 @@ export function Actions({
   close,
   children,
   cancel = tr('取消'),
+  busy = false,
 }: {
   close: () => void
   children: ReactNode
   cancel?: string
+  busy?: boolean
 }) {
   return (
     <div className="actions">
-      <Button type="button" variant="secondary" className="arc-ui studio-control button" onClick={close}>
+      <Button
+        type="button"
+        variant="secondary"
+        className="arc-ui studio-control button"
+        onClick={close}
+        disabled={busy}
+      >
         {cancel}
       </Button>
       {children}

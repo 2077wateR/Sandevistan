@@ -166,7 +166,7 @@
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-gpu-picker-dark.png">
   <img src="./assets/studio/zh-gpu-picker-light.png" alt="选择计算设备窗口，已勾选本机 GPU 0，右侧提供仅使用此卡按钮" width="540" loading="lazy"></picture></p>
 
-点击**添加远程 GPU**填写连接信息。确认传输前请阅读[多卡并行指南](./studio/README.md#本机和远程显卡一起回测)。用自建数据集、CSV、Parquet 或 Twelve Data 行情回测时，可选择本机显卡，也可先将[选定的行情同步](./studio/README.md#提前同步日线行情)到各台可信的自动准备节点。
+点击**添加远程 GPU**填写连接信息。确认传输前请阅读[多卡并行指南](./studio/README.md#本机和远程显卡一起回测)。多卡运行前，工作台会核验每台参与主机上的策略行情。副本缺失或过期时，可在确认框里向列出的自动准备节点[同步行情](./studio/README.md#提前同步日线行情)。已有项目节点需手动更新行情目录。全部就绪后再次确认运行。自建、CSV、Parquet 和 Twelve Data 行情即使只选一张卡，也须使用本机显卡或已同步的自动准备节点。
 
 <p align="center"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/studio/zh-node-dark.png">

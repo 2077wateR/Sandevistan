@@ -82,6 +82,7 @@ import { Reports } from './Reports.tsx'
 import { PeriodSwitch } from './PeriodSwitch.tsx'
 import { Editor, StudioEditor, WorkHeading } from './Workspace.tsx'
 import { useStrategyCheck } from './useStrategyCheck.ts'
+import { RunMarketStatus } from './MarketSync.tsx'
 import { useMarketSync } from './useMarketSync.ts'
 import { useDetail } from './useStream.ts'
 import { Checkpoint, JobProgress } from './StreamControls.tsx'
@@ -407,7 +408,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
   const participating = selected.slice(0, tasks)
   const hasRemote = participating.some((c) => c.node)
   const usePackage = participating.some((c) => c.node && c.gpu.usePackage)
-  const syncView = modal === 'run' && usePackage
+  const syncView = modal === 'run' && hasRemote
   const sync = useMarketSync(
     syncView ? 'run' : page === 'devices' ? 'devices' : null,
     info,
@@ -421,7 +422,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
         requiresReplica: sync.requiresReplica,
       }
     : transferOptions
-  const waitingForCopy = syncView && (sync.loading || !!sync.replicaIssue)
+  const waitingForCopy = syncView && sync.blocked
   const localData = participating.some((c) => !c.node || c.gpu.usePackage)
   const staleCards = pool !== null && pool.length !== selected.length
   const picker: Picker = {
@@ -616,16 +617,21 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
       return
     }
     setStarting(true)
-    close()
+    if (!sync.multi) close()
     try {
       const task = await api<Job>('jobs', {
         ...jobPayload(cfg, participating, confirmed ? runOptions : undefined),
         ...(info.streamLimit ? { stream: true, resume } : {}),
       })
+      if (sync.multi) close()
       owner.current = { job: task.id, strategy: store.id }
       setStorage('sdv-job', owner.current)
       setJob(task)
     } catch (e) {
+      if (sync.multi) {
+        if (sync.rejectMarket(e)) return
+        close()
+      }
       fail(e)
     } finally {
       setStarting(false)
@@ -1235,7 +1241,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
         </Modal>
       )}
       {modal === 'run' && (
-        <Modal title={tr('确认运行回测')} close={close} icon={Play}>
+        <Modal title={tr('确认运行回测')} close={close} icon={Play} busy={starting}>
           <div className="modal-body">
             <p>
               {tr(
@@ -1245,25 +1251,20 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
                 dateWindows(cfg).length,
               )}
             </p>
+            {syncView && <RunMarketStatus control={sync} checking={starting} />}
             <ul>
               {dateWindows(cfg).map((r) => (
                 <li key={rangeText(r)}>{rangeText(r)}</li>
               ))}
             </ul>
             <RunTargets
+              disabled={starting}
               cards={participating}
               tasks={tasks}
               source={source && datasetLabel(source, strategyDatasets(info, cfg.mode))}
               options={runOptions}
               change={setTransferOptions}
             />
-            {syncView && sync.loading && <p role="status">{tr('正在读取同步记录…')}</p>}
-            {syncView && sync.error && <p role="alert">{sync.error}</p>}
-            {sync.replicaIssue && !sync.error && (
-              <p className="error-text" role="alert">
-                {sync.replicaIssue}
-              </p>
-            )}
             {selected.length > participating.length && (
               <p>
                 {tr(
@@ -1273,9 +1274,9 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
                 )}
               </p>
             )}
-            {disabled && <p className="error-text">{disabled}</p>}
+            {disabled && !starting && <p className="error-text">{disabled}</p>}
           </div>
-          <Actions close={close}>
+          <Actions close={close} busy={starting}>
             <button
               type="button"
               disabled={!!disabled || !!job || waitingForCopy}
