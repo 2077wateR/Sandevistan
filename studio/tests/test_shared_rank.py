@@ -19,6 +19,9 @@ def test_rank_dispatch_is_bounded_and_can_be_disabled(monkeypatch):
     assert shared.shared_rank(70, 5718) is None
     assert shared.shared_rank(89, 8193) is None
     assert shared.shared_rank(70, 2048, "factor_rank64") is None
+    assert shared.shared_rank(89, 0, "factor_rank64") is None
+    assert shared.shared_rank(89, 1, "factor_rank64") == (89, 1, 12, "factor_rank64")
+    assert shared.shared_rank(89, 8192, "factor_rank64") is None
     assert shared.shared_rank(89, 8193, "factor_rank64") is None
     tiles = set()
     for width in range(4097, 8193):

@@ -24,7 +24,7 @@ def _reference(values, keep):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-@pytest.mark.parametrize("width", [2048, 4096, 4097, 5951, 6144, 6145, 8192])
+@pytest.mark.parametrize("width", [1, 160, 1024, 2048, 4096, 4097, 5951, 6144, 6145, 8191])
 def test_wide_double_radix_matches_stable_cpu_sort(width, monkeypatch):
     driver = pytest.importorskip("cuda.bindings.driver")
     nvrtc = pytest.importorskip("cuda.bindings.nvrtc")
@@ -45,7 +45,8 @@ def test_wide_double_radix_matches_stable_cpu_sort(width, monkeypatch):
     data[:, 2] = rng.integers(-3, 4, size=(batch, width))
     data[:, 3] = 1 + np.spacing(1.) * rng.integers(-1000, 1000, size=(batch, width))
     data[:, 4] = rng.integers(0, 2**64, size=(batch, width), dtype=np.uint64).view(np.float64)
-    data[:, 5, :8] = [0., -0., np.inf, -np.inf, np.nan, 1., np.nextafter(1., 2.), -1.e-310]
+    edge_values = [0., -0., np.inf, -np.inf, np.nan, 1., np.nextafter(1., 2.), -1.e-310]
+    data[:, 5, :len(edge_values)] = edge_values[:width]
     labels = data[1].copy()
     labels[1, ::3] = np.nan
     mask = rng.random(labels.shape) > .2
@@ -100,9 +101,9 @@ def test_wide_double_radix_matches_stable_cpu_sort(width, monkeypatch):
 
 
 @pytest.mark.parametrize("width,algo,enabled", [
-    (1024, "auto", False), (2047, "auto", False), (2048, "auto", True),
+    (160, "auto", True), (1024, "auto", True), (2047, "auto", True), (2048, "auto", True),
     (4096, "auto", True), (4096, "bitonic", False), (4096, "radix", False),
-    (5951, "bitonic", False), (5951, "auto", True),
+    (5951, "bitonic", False), (5951, "auto", True), (8191, "auto", True), (8192, "auto", False),
 ])
 def test_fp64_tile_dispatch_and_fallback(width, algo, enabled, monkeypatch):
     from types import SimpleNamespace

@@ -104,7 +104,9 @@ def _paired_returns(x_rank, indices, bounds, out, N: tl.int64, stride: tl.int64,
     count = valid.to(tl.int32)
     inclusive = tl.cumsum(count, 0)
     before = tl.gather(inclusive - count, edges >> 16, axis=0)
-    through = tl.gather(inclusive, edges & 0xffff, axis=0)
+    # The shared sorter uses 8191 for excluded rows. On a power-of-two tile
+    # this mask maps the sentinel to the final column and preserves valid indices.
+    through = tl.gather(inclusive, edges & (BLOCK - 1), axis=0)
     rank = (before + through + 1).to(out.dtype.element_ty) * 0.5
     row = combo * tl.num_programs(0) + day
     tl.store(out + row * N + original, tl.where(valid, rank, float("nan")), col < N)
