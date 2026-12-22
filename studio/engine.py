@@ -9,7 +9,7 @@ from contextlib import ExitStack
 from datetime import date
 from itertools import islice, pairwise
 
-from . import parallel, remote_package, risk_free
+from . import market_sync, parallel, remote_package, risk_free
 from .devices import supports_cuda
 from .formula import Formula, number
 from .market import MAX_RANGES, REPLICA_REQUIRED, load_market, requested_ranges
@@ -378,6 +378,8 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
             cached = session.begin(key)
         markets = (cached.market,) if cached else load_market(cfg, formula, origin)
         for i, market in enumerate(markets):
+            if package:
+                market_sync.require_supported_width(market["dataset"]["count"])
             panels = None
             if emit is not None:
                 if cached:

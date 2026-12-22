@@ -14,6 +14,7 @@ from studio import (
     engine,
     jobs,
     market,
+    market_check,
     market_sync,
     market_tasks,
     remote_package,
@@ -446,7 +447,8 @@ def test_daily_receipts_from_before_selection_are_accepted_only_for_daily(fixtur
     assert market_tasks.MarketTasks().status()["copies"][node["id"]]["state"] == "ready"
 
 
-def test_saved_close_only_needs_no_daily_data_and_has_a_clear_size_limit(fixture):
+@pytest.mark.parametrize("width", [8191, 8192, 8193])
+def test_saved_close_only_needs_no_daily_data_and_has_a_clear_size_limit(fixture, width, monkeypatch):
     node, _ = fixture
     raw = b"date,code,close\n2024-03-01,A,10\n2024-03-01,B,3\n2024-03-04,A,11\n2024-03-05,B,6\n"
     key = market.import_csv(raw, "Close")["id"]
@@ -459,12 +461,36 @@ def test_saved_close_only_needs_no_daily_data_and_has_a_clear_size_limit(fixture
     assert tasks.status(key)["source"] == info
     path = market.csv_path(key)
     dates = market.calendar_dates(key)
-    np.savez(path.with_suffix(".npz"), dates=dates, close=np.ones((3, 8193), dtype="f"))
-    meta = market.dataset_meta(key, "Large", dates, 8193, ["close", "returns"])
+    np.savez(path.with_suffix(".npz"), dates=dates, close=np.ones((3, width), dtype="f"))
+    meta = market.dataset_meta(key, "Large", dates, width, ["close", "returns"])
     path.with_suffix(".json").write_text(json.dumps(meta))
-    assert "8192" in tasks.status(key)["error"]
-    with pytest.raises(ValueError, match="8192"):
-        tasks.start({"action": "sync", "confirmAction": "sync", "dataset": key, "targets": [node]})
+    target = {"node": node["id"], "confirmPackage": key}
+    payload = {"config": {"dataset": key}, "devices": [target]}
+    monkeypatch.setattr(server, "MARKET_TASKS", tasks)
+
+    def submit(obj):
+        assert obj == payload and tasks.checks == {(key, node["id"])}
+        return "accepted"
+
+    monkeypatch.setattr(server.SCHEDULER, "submit", submit)
+    if width == 8191:
+        assert tasks.status(key)["source"]["count"] == width
+        with pytest.raises(market_check.MarketNotReady):
+            server.post("/api/jobs", payload)
+    else:
+        assert f"{width:,}" in tasks.status(key)["error"]
+        with pytest.raises(market_sync.MarketTooWide, match="8,192"):
+            tasks.start({"action": "sync", "confirmAction": "sync", "dataset": key, "targets": [node]})
+        with pytest.raises(market_sync.MarketTooWide, match="8,192"):
+            server.post("/api/jobs", payload)
+    target["confirmReplica"] = "existing-replica"
+    if width == 8191:
+        assert server.post("/api/jobs", payload) == "accepted"
+    else:
+        with pytest.raises(market_sync.MarketTooWide, match="8,192"):
+            server.post("/api/jobs", payload)
+    with tasks.checking({"config": {"dataset": key}, "devices": [{"ordinal": 0}]}):
+        assert not tasks.checks
     assert not tasks.job
 
 

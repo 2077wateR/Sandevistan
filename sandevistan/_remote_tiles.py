@@ -12,13 +12,12 @@ from . import _backtest_triton as bt
 from . import eval as evaluation
 from ._grid_tiles import DAY_BLOCK, FactorTiles, day_blocks, history_rows
 from ._order_cache import load_orders, save_orders
-from ._remote_kernels import _paired_returns, _rank, _return_order, _targets
+from ._remote_kernels import _paired_returns
 from ._remote_plan import _batch, _fused, _rank_width, _Rows, _standalone
 from ._remote_program import Program, ResidentPrograms, ReturnOrder
 from ._shared_rank import shared_rank
 from .backtest import _TRITON_MASK_MAX_WIDTH, PortfolioConfig, _rank_parameters
 from .codegen import _tile_states
-from .epilogue import IDENTITY_EPILOGUE
 from .ir import OpCategory
 from .partition import CompileConfig, FusedStage, RollingMeanStdStage, StandaloneStage
 from .runtime import _parameter_vectors
@@ -82,7 +81,7 @@ class _Factors:
         if isinstance(stage, FusedStage):
             _fused(self.program, stage, inputs, outputs, self.bindings, self.config, shape, self.device, carry=carry)
         else:
-            _standalone(self.program, stage, inputs, outputs, shape, self.config)
+            _standalone(self.program, stage, inputs, outputs, shape, self.config, shared_only=True)
 
     def _buffer(self, key, rows, batched):
         if key not in self.buffers:
@@ -210,19 +209,17 @@ class _Scores:
         self.y = program.array(length * n, np.float64)
         self.ranks = program.array(length * n, np.int32)
         self.counts = program.array(length, np.int32)
-        self.pair_rank = shared_rank(program.worker.sm, n, "pair_rank64")
-        self.targets = (shared_rank(program.worker.sm, n, "portfolio_order64")
-                        if self.mask.dtype in (np.bool_, np.uint8) else None)
+        if self.mask.dtype not in (np.bool_, np.uint8):
+            raise ValueError("远端 CUDA FP64 排序需要布尔交易掩码。")
+        self.pair_rank = shared_rank(program.worker.sm, n, "pair_rank64", required=True)
+        self.targets = shared_rank(program.worker.sm, n, "portfolio_order64", required=True)
         self.order = None
         if optimize:
             order = program.array(days * n, np.int32, fixed=True)
             bounds = program.array(days * n, np.int32, fixed=True)
             before = len(program._launches)
-            if kernel := shared_rank(program.worker.sm, n, "return_order64"):
-                program.add_shared(kernel, (days, 1), self.returns, order, bounds, n)
-            else:
-                program.add(_return_order, (days, 1), self.returns, order, bounds, n,
-                            BLOCK=self.rank_block, warps=self.warps)
+            kernel = shared_rank(program.worker.sm, n, "return_order64", required=True)
+            program.add_shared(kernel, (days, 1), self.returns, order, bounds, n)
             program.mark_fixed(before, [self.returns], [order, bounds])
             program.return_order = ReturnOrder(before, order.size + bounds.size, 0)
             self.order = order, bounds
@@ -251,13 +248,7 @@ class _Scores:
                        COMBINED=self.combined, BLOCK=512, warps=8)
 
     def _rank_pair(self, factor, labels, out, length, *, reverse):
-        grid = length, _batch
-        if self.pair_rank:
-            self.p.add_shared(self.pair_rank, grid, factor, labels, out, length, self.n, int(reverse))
-        else:
-            x, y = (labels, factor) if reverse else (factor, labels)
-            self.p.add(_rank, grid, x, y, out, length, self.n, *IDENTITY_EPILOGUE, RETURNS=reverse,
-                       BLOCK=self.rank_block, AVERAGE=True, PAIR=True, warps=self.warps)
+        self.p.add_shared(self.pair_rank, (length, _batch), factor, labels, out, length, self.n, int(reverse))
 
     def block(self, factor, first, length):
         p, n = self.p, self.n
@@ -279,13 +270,9 @@ class _Scores:
         period = 1 if self.cache else self.period
         begin = -first % period
         rows = len(range(begin, length, period))
-        if rows and self.targets:
+        if rows:
             p.add_shared(self.targets, (rows, _batch), factor, _at(self.mask, first * n),
                          self.ranks, self.counts, length, n, begin, period, rows, int(not self.combined))
-        elif rows:
-            p.add(_targets, (_Rows(rows), 1), factor, _at(self.mask, first * n), self.ranks, self.ranks,
-                  self.counts, length, n, begin, period, rows, BLOCK=self.rank_block,
-                  MASKED=True, TOP=not self.combined, warps=self.warps)
         if self.cache:
             p.add(save_orders, grid, *self.cache, first, BLOCK=512)
         else:
@@ -319,7 +306,7 @@ def precompile_tiles(sm, widths):
         StandaloneStage("rolling_mean", OpCategory.STANDALONE_TS, (0,), 1, {"window": 2}),
     )
     for n in widths:
-        if not 4096 < n <= 8192:
+        if not 4096 < n < 8192:
             raise ValueError("Invalid precompile width")
         shape = DAY_BLOCK, n
         data = SimpleNamespace(
@@ -330,7 +317,7 @@ def precompile_tiles(sm, widths):
         factor = program.array(DAY_BLOCK * n, np.float64)
         _copy_batch(program, src, factor, DAY_BLOCK * n, 0, DAY_BLOCK * n)
         for stage in stages:
-            _standalone(program, stage, [src], [factor], shape, config)
+            _standalone(program, stage, [src], [factor], shape, config, shared_only=True)
         for mode in ("long_short", "top_k"):
             scores = _Scores(program, data, 0, PortfolioConfig(mode=mode), optimize=True, slots=0)
             scores.block(factor, 0, DAY_BLOCK)

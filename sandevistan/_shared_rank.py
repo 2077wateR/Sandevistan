@@ -82,18 +82,28 @@ def _kernel(sm, warps, items, name):
     except (ImportError, OSError, RuntimeError) as exc:
         # Some Torch distributions omit CUDA Python or the matching NVRTC.
         # Never fall back after launching a kernel or submitting a batch.
-        _LOG.debug("Using Triton ranking for sm_%s: %s", sm, exc)
+        _LOG.debug("CUDA shared ranking unavailable for sm_%s: %s", sm, exc)
         return None
 
 
-def shared_rank(sm, width, name="ordered_spearman"):
+def shared_rank(sm, width, name="ordered_spearman", *, required=False):
     valid_width = 0 < width < 8192 if name.endswith("64") else 4096 < width <= 8192
-    if not valid_width or sm < 75 or getenv("SANDEVISTAN_RANK_ALGO", "auto") != "auto":
+    if not required and getenv("SANDEVISTAN_RANK_ALGO", "auto") != "auto":
         return None
-    items = 12 if width <= 6144 else 16
-    stripe = 32 * items
-    with _LOCK:
-        return _kernel(sm, (width + stripe - 1) // stripe, items, name)
+    kernel = None
+    if valid_width and sm >= 75:
+        items = 12 if width <= 6144 else 16
+        stripe = 32 * items
+        with _LOCK:
+            kernel = _kernel(sm, (width + stripe - 1) // stripe, items, name)
+    if kernel is None and required:
+        if not valid_width:
+            raise ValueError(f"当前股票池有 {width:,} 只标的。远端 FP64 排序要求少于 8,192 只。")
+        raise ValueError(
+            f"远端 CUDA FP64 排序不可用（{name}, SM {sm}）。"
+            "请检查控制端 cuda.bindings、NVRTC 和远端显卡架构，或使用本机 GPU。"
+        )
+    return kernel
 
 
 @cache

@@ -67,6 +67,8 @@ class MarketTasks:
             return
         slots = {(dataset, target["node"]) for target in remote}
         managed = [t for t in remote if not research and "confirmPackage" in t]
+        if managed:
+            market_sync.check_backtest_width(dataset)
         with self.lock:
             busy = slots & self.checks
             if self.job and self.job["running"]:

@@ -113,6 +113,15 @@ def _paired_returns(x_rank, indices, bounds, out, N: tl.int64, stride: tl.int64,
 
 
 @triton.jit
+def _rank_epilogue(out, size: tl.int64, scale: tl.float64, bias: tl.float64, flags: tl.int32,
+                   BLOCK: tl.constexpr):
+    col = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
+    index = tl.program_id(1).to(tl.int64) * size + col
+    value = tl.load(out + index, col < size, other=0.)
+    tl.store(out + index, _finish_as(value, scale, bias, flags, out.dtype.element_ty), col < size)
+
+
+@triton.jit
 def _rank(source, paired, out, T: tl.int64, N: tl.int64, scale: tl.float64, bias: tl.float64, flags: tl.int32,
           BLOCK: tl.constexpr, AVERAGE: tl.constexpr, PAIR: tl.constexpr, RETURNS: tl.constexpr):
     row = tl.program_id(0).to(tl.int64)

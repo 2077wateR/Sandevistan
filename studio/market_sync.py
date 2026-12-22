@@ -14,7 +14,7 @@ from . import devices, market
 
 _NAMES = ("dates", "codes", *market.FIELDS, "tradable_mask")
 _STALE = "本机行情已变化，请重新同步后再使用远端副本"
-_MAX_SYMBOLS = 8192
+_MAX_SYMBOLS = 8191
 
 
 class MarketTooWide(ValueError):
@@ -114,6 +114,30 @@ def _demo(load):
     return market.DEMO_DATES, market.demo_meta(), arrays
 
 
+def require_supported_width(count):
+    if count > _MAX_SYMBOLS:
+        raise MarketTooWide(
+            f"当前股票池有 {count:,} 只标的。远端 FP64 回测要求少于 8,192 只"
+            "（最多 8,191 只），请选择更小的股票池或使用本机 GPU。"
+        )
+
+
+def check_backtest_width(dataset):
+    try:
+        if dataset == "daily":
+            meta = market.daily_data()[1]
+        elif dataset == "demo":
+            meta = market.demo_meta()
+        else:
+            meta = market.saved_dataset(market.csv_path(dataset), signals=True)
+        count = meta["count"]
+    except (OSError, ValueError, KeyError, TypeError):
+        # Missing or invalid data keeps the existing validation path.
+        return
+    if type(count) is int:
+        require_supported_width(count)
+
+
 def _source(dataset="daily", *, load=True):
     stamp = _stamp(dataset)
     if dataset == "daily":
@@ -128,8 +152,7 @@ def _source(dataset="daily", *, load=True):
     if dates.ndim != 1:
         raise ValueError("日线日期维度不匹配")
     n, t = meta["count"], meta["days"]
-    if n > _MAX_SYMBOLS:
-        raise MarketTooWide("远端行情副本最多支持 8192 个标的，请选择更小的股票池。")
+    require_supported_width(n)
     for name, a in arrays.items():
         if name == "codes":
             if a.shape != (n,) or a.dtype.kind not in "USiu" or a.itemsize > 1024:
