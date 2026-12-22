@@ -793,7 +793,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
         showGrid(0)
         break
       case 'export':
-        if (report && row) exportCsv(report, row, 'grid', rangeIndex)
+        if (report) exportCsv(report, row, 'grid', rangeIndex)
         break
       default:
         openDialog(a.target)

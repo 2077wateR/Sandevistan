@@ -191,6 +191,8 @@ def test_batch_transaction_rolls_back_even_after_inserting_ranking():
 def test_unfinished_results_have_stable_snapshots_and_full_precision():
     with closing(create(config())) as s:
         s.register(0, calendar())
+        with pytest.raises(ValueError, match="暂无已保存结果"):
+            next(store.export_rows(s.db, 0, "grid", "zh-CN"))
         s.append(0, [row(3)])
         with store.reader(s.path) as db:
             assert store.summary(db)["bestId"] == 3
@@ -199,8 +201,11 @@ def test_unfinished_results_have_stable_snapshots_and_full_precision():
             assert store.detail(db, 0, 3) == row(3)
             with pytest.raises(ValueError, match="尚未完成"):
                 store.detail(db, 0, 2)
+            rows = list(store.export_rows(db, 0, "grid", "zh-CN"))
+            assert rows[0][:3] == ["组合", "param__weight", "total"]
+            assert [r[:3] for r in rows[1:]] == [[4, 3, 2.0]]
             with pytest.raises(ValueError, match="完成后"):
-                next(store.export_rows(db, 0, "grid", "zh-CN"))
+                next(store.export_rows(db, 0, "ic", "zh-CN"))
         with store.reader(s.path) as db:
             def ids(**kwargs):
                 page = store.page(db, kwargs)

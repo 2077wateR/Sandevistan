@@ -10,6 +10,7 @@ import {
   TableRow,
 } from './prism/shared/dashboardcn/primitives/table'
 import { Checkbox } from './prism/shared/arc/free/checkbox/checkbox'
+import { Button } from './prism/shared/arc/free/button/button'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from './prism/shared/arc/free/tabs/tabs'
 import { Input } from './prism/shared/dashboardcn/primitives/input'
 import { useEffect, useRef, useState } from 'react'
@@ -531,6 +532,9 @@ export function Reports({
   const filters = Number(filter.ic) + Number(filter.profit) + Number(!!filter.sharpe)
   const canFilter = tab === 'grid' || tab === 'ic'
   const partial = run?.stream && run.state !== 'done'
+  const gridCount = run?.counts?.[rangeIndex] ?? run?.rows.length ?? 0
+  const partialGrid = partial && tab === 'grid'
+  const exportBlocked = partial && tab !== 'grid' && tab !== 'days' && tab !== 'months'
   const reportFrame = useRef<HTMLDivElement>(null)
   const [minHeight, setMinHeight] = useState(0)
 
@@ -575,8 +579,7 @@ export function Reports({
           <div className="arc-ui studio-control report-tabs">
             <TabsList className="tabs" aria-label={tr('回测报表')}>
               <TabsTrigger value="grid">
-                {tr('网格结果')}{' '}
-                <span className="count">{run?.counts?.[rangeIndex] ?? run?.rows.length ?? 0}</span>
+                {tr('网格结果')} <span className="count">{gridCount}</span>
               </TabsTrigger>
               {!!report?.extraResults?.length && <TabsTrigger value="ranges">{tr('时段对比')}</TabsTrigger>}
               <TabsTrigger value="heat">{tr('参数热图')}</TabsTrigger>
@@ -589,9 +592,9 @@ export function Reports({
               <TabsTrigger value="days">{tr('逐日明细')}</TabsTrigger>
             </TabsList>
           </div>
-          {report && row && (
+          {report && (row || (tab === 'grid' && gridCount > 0)) && (
             <div className="row end">
-              {canFilter ? (
+              {canFilter && row ? (
                 <button
                   className={'button compact' + (show || filters ? ' active' : '')}
                   type="button"
@@ -603,24 +606,22 @@ export function Reports({
                   {filters > 0 ? ' ' + filters : ''}
                   {show ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
                 </button>
-              ) : tab !== 'ranges' ? (
+              ) : row && tab !== 'ranges' ? (
                 <span className="subtle">{tr('组合 #{0}', idLabel(row.id))}</span>
               ) : null}
               {tab !== 'trades' && (
-                <button
-                  className="button compact"
+                <Button
+                  className="arc-ui studio-control button compact"
+                  variant="secondary"
+                  size="sm"
                   type="button"
-                  disabled={partial && tab !== 'days' && tab !== 'months'}
-                  title={
-                    partial && tab !== 'days' && tab !== 'months'
-                      ? tr('请在回测完成后导出全量网格')
-                      : undefined
-                  }
+                  disabled={exportBlocked || (tab === 'grid' && gridCount === 0)}
+                  title={exportBlocked ? tr('请在回测完成后导出全量网格') : undefined}
                   onClick={() => exportCsv(report, row, tab, rangeIndex)}
                 >
-                  <Download size={15} />
-                  {tr('导出 CSV')}
-                </button>
+                  <Download size={15} aria-hidden="true" />
+                  {partialGrid ? tr('导出已完成 CSV') : tr('导出 CSV')}
+                </Button>
               )}
             </div>
           )}
@@ -669,7 +670,9 @@ export function Reports({
             <button type="button" className="plain accent" onClick={() => setFilter(clean)}>
               {tr('清空筛选')}
             </button>
-            <span className="subtle">{tr('导出包含全部组合')}</span>
+            <span className="subtle">
+              {partialGrid ? tr('导出包含全部已保存组合') : tr('导出包含全部组合')}
+            </span>
             <IconButton icon={X} label={tr('收起筛选')} className="end" onClick={() => setShow(false)} />
           </div>
         )}
