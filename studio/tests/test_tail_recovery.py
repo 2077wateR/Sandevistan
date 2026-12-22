@@ -76,7 +76,7 @@ def test_tail_keeps_committed_rows_and_reassigns_only_missing_ids(case, monkeypa
         if case == "reading":
             assert queue.begin_batch(1)
         elif case == "pending":
-            queue.pending[1] = Future()
+            queue.pending[1].append(Future())
         elif case == "pausing":
             job["pausing"] = True
         elif case == "healthy":
@@ -90,8 +90,9 @@ def test_tail_keeps_committed_rows_and_reassigns_only_missing_ids(case, monkeypa
             assert not stops
             return
         elif case == "write_error":
-            queue.pending[1] = Future()
-            queue.pending[1].set_exception(OSError("disk full"))
+            failed = Future()
+            failed.set_exception(OSError("disk full"))
+            queue.pending[1].append(failed)
             with pytest.raises(OSError, match="disk full"):
                 queue.claim(0, 0)
             assert not stops

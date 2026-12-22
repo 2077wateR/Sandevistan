@@ -5,9 +5,11 @@ import math
 import re
 import sqlite3
 import zlib
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
+from itertools import chain
 
 import numpy as np
 
@@ -115,6 +117,10 @@ def _pack(row):
     if np.isinf(values).any():
         raise ValueError("显卡返回的逐日结果无效")
     return zlib.compress(values, level=1)
+
+
+def _pack_block(rows):
+    return [_pack(row) for row in rows]
 
 
 def _unpack(blob, days):
@@ -270,22 +276,27 @@ class Store:
                     return
 
     def append(self, w, rows):
-        if w not in self.parts or not 1 <= len(rows) <= 32:
+        self.commit([self.prepare(w, rows)])
+
+    def prepare(self, w, rows):
+        part = self.parts.get(w)
+        if part is None or not 1 <= len(rows) <= 32:
             raise ValueError("显卡返回的批次无效")
         ids = [row["id"] for row in rows]
-        parallel.check_part(dict(self.parts[w], rows=rows), ids, self.combos, self.windows[w],
+        parallel.check_part(dict(part, rows=rows), ids, self.combos, self.windows[w],
                             use_benchmark=self.cfg.get("useBenchmark", True))
-        # At most one validated batch (32 rows) is in flight. zlib releases
-        # the GIL while the single writer serializes metadata. Only that
-        # writer ever touches SQLite, after all compression has succeeded.
-        if len(rows) >= 4 and len(rows) * len(self.parts[w]["dates"]) >= 2048:
+        # zlib releases the GIL. Use at most four tasks per batch to avoid
+        # dispatching one future for each result.
+        if len(rows) >= 4 and len(rows) * len(part["dates"]) >= 2048:
             if self._compressors is None:
                 self._compressors = ThreadPoolExecutor(max_workers=4, thread_name_prefix="studio-compress")
-            packed = self._compressors.map(_pack, rows)
+            size = (len(rows) + 3) // 4
+            blocks = (rows[i : i + size] for i in range(0, len(rows), size))
+            packed = chain.from_iterable(self._compressors.map(_pack_block, blocks))
         else:
             packed = map(_pack, rows)
         records, periods = [], []
-        adjustment = risk_free.annualized_daily_rate(self.parts[w].get("riskFree", {}).get("annualRate", 0.0))
+        adjustment = risk_free.annualized_daily_rate(part.get("riskFree", {}).get("annualRate", 0.0))
         for row in rows:
             metrics, i = row["metrics"], row["id"]
             if self.cfg["mode"] == "signals" and not metrics.keys() >= set(TRADE_FIELDS):
@@ -300,12 +311,22 @@ class Store:
                             metrics["ic_mean"], metrics["total"], _json(_preview(row))))
             periods.append(_json(row["periods"]))
         details = [(w, i, period, blob) for i, period, blob in zip(ids, periods, packed, strict=True)]
+        return w, records, details
+
+    def commit(self, batches):
+        counts = Counter()
+        for w, records, _ in batches:
+            counts[w] += len(records)
         # Publish full curves, ranking and the checkpoint atomically, even on disk-full or process death.
         with self.db:
-            self.db.executemany("INSERT INTO ranking VALUES(?,?,?,?,?,?,?,?)", records)
-            self.db.executemany("INSERT INTO details VALUES(?,?,?,?)", details)
-            self.db.execute("UPDATE windows SET done=done+? WHERE w=?", (len(rows), w))
-        self.counts[w] += len(rows)
+            self.db.executemany("INSERT INTO ranking VALUES(?,?,?,?,?,?,?,?)",
+                                chain.from_iterable(records for _, records, _ in batches))
+            self.db.executemany("INSERT INTO details VALUES(?,?,?,?)",
+                                chain.from_iterable(details for _, _, details in batches))
+            self.db.executemany("UPDATE windows SET done=done+? WHERE w=?",
+                                ((count, w) for w, count in counts.items()))
+        for w, count in counts.items():
+            self.counts[w] += count
 
     def finish(self, stats, elapsed, complete):
         if complete and self.counts != [len(self.combos)] * len(self.windows):
