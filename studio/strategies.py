@@ -54,7 +54,7 @@ def strategy_settings(identifier, *, axes=None, config=None):
     } | config | {"strategyId": strategy.id, "code": strategy.code, "axes": grid}
 
 
-def strategy_templates():
+def strategy_library():
     keys = ("name", "strategyId", "code", "axes", "runtimePeriods", "warmupBars")
     return [
         {key: settings[key] for key in keys} | {"description": "World Alpha"}

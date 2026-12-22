@@ -2081,10 +2081,17 @@ kbd {
   margin: 4px 21px;
 }
 .cards,
-.library-cards {
+.library-cards,
+.strategy-catalog-cards {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(400px, 100%), 1fr));
   gap: var(--gap);
+}
+.strategy-catalog {
+  margin-block-start: var(--gap);
+}
+.strategy-catalog > h2 {
+  margin: 0 0 var(--gap);
 }
 .cards {
   padding: 0 20px;

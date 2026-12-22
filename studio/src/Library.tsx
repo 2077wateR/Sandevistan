@@ -19,10 +19,13 @@ import { lazy, Suspense, useRef, useState } from 'react'
 import {
   ArrowUpRight,
   BookOpen,
+  Check,
+  ChevronRight,
   Pencil,
   Copy,
   FileClock,
   FolderCode,
+  Layers3,
   Plus,
   Star,
   Trash2,
@@ -36,6 +39,7 @@ import {
   type Bootstrap,
   type Summary,
   type Config,
+  type LibraryStrategy,
   type RiskFreeCurve,
   countGrid,
   when,
@@ -49,7 +53,7 @@ import {
   message,
   download,
 } from './model.ts'
-import { IconButton, ConfirmDelete, Empty, Loading } from './ui.tsx'
+import { IconButton, ConfirmDelete, Empty, Loading, Modal } from './ui.tsx'
 import { Compare } from './Compare.tsx'
 
 const LibraryEditor = lazy(() => import('./LibraryEditor.tsx'))
@@ -63,6 +67,7 @@ export function Library({
   edit,
   copy,
   restore,
+  openBuiltin,
   onCurveImported,
 }: {
   items: Saved[]
@@ -73,6 +78,7 @@ export function Library({
   edit: (id: string, config: Config) => void
   copy: (s: Saved) => void
   restore: (c: Config) => void
+  openBuiltin: (entry: LibraryStrategy) => void
   onCurveImported: (curve: RiskFreeCurve) => void
 }) {
   const file = useRef<HTMLInputElement>(null)
@@ -101,6 +107,9 @@ export function Library({
   const results = items
     .filter((s) => matches(strategyName(s.config)) && (!star || s.star))
     .sort((a, b) => Number(!!b.star) - Number(!!a.star) || b.updated - a.updated)
+  const builtins = star
+    ? []
+    : (info.worldAlpha ?? []).filter((entry) => matches(`${entry.name} ${entry.description}`))
   return (
     <>
       <div className="titlebar">
@@ -137,7 +146,7 @@ export function Library({
           <Star size={15} />
           {tr('只看收藏')}
         </button>
-        <span className="subtle end">{tr('共 {0} 个策略', results.length)}</span>
+        <span className="subtle end">{tr('共 {0} 个策略', results.length + builtins.length)}</span>
         <input
           ref={file}
           hidden
@@ -210,7 +219,34 @@ export function Library({
           </article>
         ))}
       </div>
-      {!results.length && (
+      {!!builtins.length && (
+        <section className="strategy-catalog" aria-labelledby="world-alpha-library">
+          <h2 id="world-alpha-library">World Alpha</h2>
+          <div className="strategy-catalog-cards">
+            {builtins.map((entry) => (
+              <article className="panel strategy" key={entry.strategyId}>
+                <div className="row">
+                  <FolderCode size={20} className="accent" />
+                  <h3>{entry.name}</h3>
+                </div>
+                <p className="row subtle">{tr('{0} 组参数', countGrid(entry.axes))}</p>
+                <div className="row strategy-actions">
+                  <button
+                    type="button"
+                    className="button compact"
+                    aria-label={`${tr('打开工作台')} · ${entry.name}`}
+                    onClick={() => openBuiltin(entry)}
+                  >
+                    <ArrowUpRight size={15} />
+                    {tr('打开工作台')}
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
+      {!results.length && !builtins.length && (
         <Empty icon={FolderCode} title={tr('没有匹配的策略')}>
           <button
             type="button"
@@ -251,6 +287,80 @@ export function Library({
         />
       )}
     </>
+  )
+}
+
+export function StrategyPicker({
+  items,
+  builtins,
+  active,
+  pick,
+  openBuiltin,
+  create,
+  close,
+}: {
+  items: Saved[]
+  builtins: LibraryStrategy[]
+  active: string
+  pick: (item: Saved) => void
+  openBuiltin: (entry: LibraryStrategy) => void
+  create: () => void
+  close: () => void
+}) {
+  const [query, setQuery] = useState('')
+  const term = query.trim().toLowerCase()
+  const saved = items.filter((item) => strategyName(item.config).toLowerCase().includes(term))
+  const registered = builtins.filter((entry) =>
+    `${entry.name} ${entry.description}`.toLowerCase().includes(term),
+  )
+  return (
+    <Modal title={tr('切换策略')} icon={Layers3} close={close}>
+      <div className="modal-body">
+        <div className="arc-ui studio-control search">
+          <SearchField
+            data-focus
+            label={tr('搜索策略')}
+            clearLabel={tr('清空搜索')}
+            autoComplete="off"
+            placeholder={tr('搜索策略名称')}
+            value={query}
+            onValueChange={setQuery}
+          />
+        </div>
+        <div className="operator-list">
+          {saved.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              aria-current={item.id === active || undefined}
+              onClick={() => pick(item)}
+            >
+              <FolderCode size={19} />
+              <div>
+                <b>{tr('{0} · {1} 组', strategyName(item.config), countGrid(item.config.axes))}</b>
+                <span>{tr('已保存')}</span>
+              </div>
+              {item.id === active ? <Check size={17} /> : <ChevronRight size={17} />}
+            </button>
+          ))}
+          {registered.map((entry) => (
+            <button key={entry.strategyId} type="button" onClick={() => openBuiltin(entry)}>
+              <FolderCode size={19} />
+              <div>
+                <b>{tr('{0} · {1} 组', entry.name, countGrid(entry.axes))}</b>
+                <span>{entry.description}</span>
+              </div>
+              <ChevronRight size={17} />
+            </button>
+          ))}
+        </div>
+        {!saved.length && !registered.length && <Empty icon={FolderCode} title={tr('没有匹配的策略')} />}
+        <button type="button" className="button dashed" onClick={create}>
+          <Plus size={16} />
+          {tr('新建策略')}
+        </button>
+      </div>
+    </Modal>
   )
 }
 

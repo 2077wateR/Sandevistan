@@ -18,32 +18,59 @@ test.beforeEach(async ({ page }) => {
   )
 })
 
-test('策略库可搜索并创建 Alpha031，保留登记的运行时参数', async ({ page }) => {
+test('策略库直接展示 World Alpha，因子编辑器从库中选择策略', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/')
+  const heading = page.locator('.work-name h1')
+  const originalName = await heading.innerText()
+  const savedId = () => page.evaluate(() => JSON.parse(localStorage.getItem('sdv-studio-1') ?? '{}').id)
+  const originalId = await savedId()
+  expect(originalId).toBeTruthy()
   await button(page, '导航菜单').click()
   await page.getByRole('link', { name: '策略库', exact: true }).click()
+  const librarySearch = page.getByRole('searchbox', { name: '搜索策略' })
+  const catalog = page.getByRole('region', { name: 'World Alpha' })
+  await librarySearch.fill('World Alpha')
+  await expect(catalog.getByRole('article')).toHaveCount(82)
+
   await button(page, '策略模板').click()
-  const dialog = page.getByRole('dialog', { name: '策略模板' })
-  const search = dialog.getByRole('searchbox', { name: '搜索策略' })
-  await search.fill('无此模板')
-  await expect(dialog.getByText('没有匹配的策略')).toBeVisible()
-  await dialog.getByRole('button', { name: '清空搜索' }).click()
-  await expect(search).toBeFocused()
-  await search.fill('alpha031')
-  await expect(dialog.locator('.operator-list button')).toHaveCount(1)
+  const templates = page.getByRole('dialog', { name: '策略模板' })
+  await templates.getByRole('searchbox', { name: '搜索策略' }).fill('World Alpha')
+  await expect(templates.getByText('没有匹配的策略')).toBeVisible()
+  await templates.getByRole('button', { name: '关闭', exact: true }).click()
+  await librarySearch.fill('Alpha031')
+  await expect(catalog.getByRole('article')).toHaveCount(1)
 
   const checked = page.waitForResponse(
     (response) =>
       response.url().endsWith('/api/validate') &&
       response.request().postDataJSON()?.strategyId === 'alpha031',
   )
-  await dialog.getByRole('button', { name: /Alpha031/ }).press('Enter')
+  await catalog.getByRole('button', { name: '打开工作台 · Alpha031' }).press('Enter')
   const reply = await checked
   expect(reply.ok()).toBeTruthy()
   expect((await reply.json()).count).toBe(2000)
   expect(reply.request().postDataJSON().runtimePeriods).toBe(true)
-  await expect(page.locator('.work-name h1')).toHaveText('Alpha031')
+  await expect(heading).toHaveText('Alpha031')
+  const alphaId = await savedId()
+  expect(alphaId).not.toBe(originalId)
+
+  await button(page, '选择策略').click()
+  const picker = page.getByRole('dialog', { name: '切换策略' })
+  const pickerSearch = picker.getByRole('searchbox', { name: '搜索策略' })
+  await expect(pickerSearch).toBeFocused()
+  await pickerSearch.fill('World Alpha')
+  await expect(picker.locator('.operator-list button')).toHaveCount(82)
+  await pickerSearch.fill(originalName)
+  await picker.locator('.operator-list button').filter({ hasText: originalName }).press('Enter')
+  await expect(heading).toHaveText(originalName)
+  expect(await savedId()).toBe(originalId)
+
+  await button(page, '选择策略').click()
+  await pickerSearch.fill('Alpha031')
+  await picker.locator('.operator-list button').filter({ hasText: 'World Alpha' }).press('Enter')
+  await expect(heading).toHaveText('Alpha031')
+  expect(await savedId()).toBe(alphaId)
 })
 
 test('模板弹窗点击遮罩或按 Esc 保持打开，点击关闭后加载完成也不会再次打开', async ({ page }) => {
@@ -57,6 +84,7 @@ test('模板弹窗点击遮罩或按 Esc 保持打开，点击关闭后加载完
     await r.continue()
   })
   await page.goto('/')
+  await page.getByRole('link', { name: '策略库', exact: true }).click()
   const trigger = button(page, '策略模板')
   const modal = page.getByRole('dialog', { name: '策略模板' })
   const request = page.waitForRequest(forms)

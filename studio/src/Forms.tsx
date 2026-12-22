@@ -636,7 +636,7 @@ export function OperatorList({
 export function Templates({ info, create }: { info: Bootstrap; create: (t: Template) => void }) {
   const [query, setQuery] = useState('')
   const term = query.trim().toLowerCase()
-  const results = [...info.templates, ...(info.worldAlpha ?? [])].filter((template) =>
+  const results = info.templates.filter((template) =>
     `${strategyName(template)} ${description(template.description)}`.toLowerCase().includes(term),
   )
   return (

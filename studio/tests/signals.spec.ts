@@ -1,7 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import AxeBuilder from '@axe-core/playwright'
 import { readFile } from 'node:fs/promises'
-import { choose } from './controls.ts'
 import type { Bootstrap, Devices, RunView } from '../src/model.ts'
 
 const button = (p: Page, name: string) => p.getByRole('button', { name, exact: true })
@@ -16,28 +15,30 @@ async function open(p: Page) {
   await expect(p.getByText('语法通过', { exact: true })).toBeVisible()
 }
 
-test('条件交易设置保留编辑器草稿，切换模板自动切换输出模式', async ({ page: p }) => {
-  await open(p)
-  const before = await p.locator('.cm-content').innerText()
-  await button(p, '回测配置').click()
-  await choose(p, '组合构建', '条件交易')
-  await expect(p.getByRole('spinbutton', { name: '调仓周期（交易日）' })).toHaveCount(0)
-  await expect(p.getByRole('spinbutton', { name: '做多比例（%）' })).toHaveCount(0)
-  await expect(p.getByRole('dialog')).toContainText('每日检查 buy 和 sell')
-  await button(p, '应用配置').click()
-  await expect(p.getByText(/条件交易请分别输出 buy 和 sell/)).toBeVisible()
-  expect(await p.locator('.cm-content').innerText()).toEqual(before)
+async function openTemplates(p: Page) {
+  await p.getByRole('link', { name: '策略库', exact: true }).click()
   await button(p, '策略模板').click()
+}
+
+test('从策略库创建条件交易策略，并能切回原草稿', async ({ page: p }) => {
+  await open(p)
+  const original = await p.locator('.work-name h1').innerText()
+  const before = await p.locator('.cm-content').innerText()
+  await openTemplates(p)
   await p.getByRole('button', { name: /MACD 金叉死叉/ }).click()
   await expect(p.getByText('语法通过', { exact: true })).toBeVisible()
   await expect(p.locator('.cm-content')).toContainText('buy = cross_up(hist, 0)')
+  await expect(p.getByRole('heading', { name: '条件交易', exact: true })).toBeVisible()
   await button(p, '回测配置').click()
-  await expect(p.getByRole('combobox', { name: '组合构建' })).toContainText('条件交易')
+  await expect(p.getByRole('spinbutton', { name: '调仓周期（交易日）' })).toHaveCount(0)
+  await expect(p.getByRole('spinbutton', { name: '做多比例（%）' })).toHaveCount(0)
   await button(p, '取消').click()
-  await button(p, '策略模板').click()
-  await p.getByRole('button', { name: /双均线动量/ }).click()
+  await button(p, '选择策略').click()
+  const picker = p.getByRole('dialog', { name: '切换策略' })
+  await picker.getByRole('searchbox', { name: '搜索策略' }).fill(original)
+  await picker.locator('.operator-list button').filter({ hasText: original }).click()
+  await expect.poll(() => p.locator('.cm-content').innerText()).toBe(before)
   await expect(p.getByText('语法通过', { exact: true })).toBeVisible()
-  await expect(p.locator('.cm-content')).toContainText('score = cs_rank')
 })
 
 test('CUDA 金叉死叉网格、逐笔核对、键盘筛选和 CSV 导出', async ({ page: p }) => {
@@ -46,7 +47,7 @@ test('CUDA 金叉死叉网格、逐笔核对、键盘筛选和 CSV 导出', asyn
   const fatal: string[] = []
   p.on('pageerror', (e) => fatal.push(e.message))
   await open(p)
-  await button(p, '策略模板').click()
+  await openTemplates(p)
   await p.getByRole('button', { name: /双均线金叉死叉/ }).click()
   await expect(p.getByText('语法通过', { exact: true })).toBeVisible()
   const response = p.waitForResponse(

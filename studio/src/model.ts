@@ -2,20 +2,19 @@ import { tr, locale, listSeparator } from './i18n.ts'
 import { strategyName } from './display.ts'
 import { serviceText } from './serviceText.ts'
 export type Axis = { name: string; values: number[] }
-export type Template = {
+type StrategySource = {
   name: string
   code: string
   axes: Axis[]
-  description: string
-  mode?: 'signals'
-  strategyId?: string
-  runtimePeriods?: boolean
-  warmupBars?: number
 }
+type RegisteredStrategy = { strategyId: string; runtimePeriods: boolean; warmupBars: number }
+export type Template = StrategySource & { description: string; mode?: 'signals' }
+export type LibraryStrategy = StrategySource & RegisteredStrategy & { description: string }
 export type DateWindow = { start: string; end: string }
 export type RiskFreeCurve = DateWindow & { id: `curve-${string}`; name: string }
 export type RiskFreeCurveId = 'auto' | 'CNY' | 'USD' | RiskFreeCurve['id']
-export type Config = Omit<Template, 'description' | 'mode'> &
+export type Config = StrategySource &
+  Partial<RegisteredStrategy> &
   DateWindow & {
     dataset: string
     extraRanges?: DateWindow[]
@@ -383,7 +382,7 @@ export type Bootstrap = {
   defaults: Config
   nodes: NodeConfig[]
   templates: Template[]
-  worldAlpha?: Template[]
+  worldAlpha?: LibraryStrategy[]
   datasets: Dataset[]
   draftDatasets?: Dataset[]
   riskFreeCurves?: RiskFreeCurve[]

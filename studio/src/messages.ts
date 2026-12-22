@@ -56,6 +56,7 @@ export const messages = {
   // App
   策略工作台: ['Workbench', '전략 작업실', 'ワークスペース'],
   策略库: ['Strategies', '전략 보관함', '戦略一覧'],
+  选择策略: ['Choose strategy', '전략 선택', '戦略を選択'],
   数据库: ['Database', '데이터베이스', 'データベース'],
   回测记录: ['History', '백테스트 기록', '実行履歴'],
   计算资源: ['Compute', '컴퓨팅 자원', '計算リソース'],
