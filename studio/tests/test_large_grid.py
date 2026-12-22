@@ -46,7 +46,7 @@ def test_large_grid_tiles_share_inner_periods_without_storing_the_product():
 @pytest.mark.parametrize("adaptive", [False, True])
 @pytest.mark.parametrize("group", [9, 16, 20, 32])
 def test_long_weights_realign_after_late_probe_and_during_prefetch(adaptive, group):
-    from studio.parallel import Guided
+    from studio.parallel import REMOTE_CLAIM, Guided
 
     width = 1024 * group
     queue = Guided(width, 1, 3, pending=[width], adaptive=adaptive, group=group)
@@ -55,9 +55,9 @@ def test_long_weights_realign_after_late_probe_and_during_prefetch(adaptive, gro
     for i in (1, 2):
         chunk = queue.claim(0, 0, i * .1, bulk=True)
         assert chunk and (chunk[-1] + 1) % group == 0
-        assert len(chunk) <= (32 if i == 1 else 256)
+        assert len(chunk) <= (32 if i == 1 else REMOTE_CLAIM)
         assert len(queue.claim(i, 0, i * .1)) == 8
-    assert 0 < queue.reserve_next(0, 0) <= 256
+    assert 0 < queue.reserve_next(0, 0) <= REMOTE_CLAIM
     assert queue.remaining % group == 0
     assert queue.left == [queue.remaining]
 

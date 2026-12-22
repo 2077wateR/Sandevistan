@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import struct
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from weakref import ref
 
@@ -17,6 +17,7 @@ from triton.experimental.gluon import _runtime as gluon_runtime
 from ._device_model import memory_reserve
 from ._remote_cuda import Buffer
 from ._remote_factors import FactorCache
+from ._runtime_period import RUNTIME_VALUES, RuntimeScalar
 
 # Launch dimensions and explicit kernel arguments can depend on the final
 # (possibly partial) batch. All other dimensions are fixed for the sweep.
@@ -26,6 +27,15 @@ _POINTER = {
     "int32": "*i32", "bool": "*i1", "uint8": "*u8", "uint16": "*u16", "uint32": "*u32",
 }
 _SCALAR = {"i64": "q", "i32": "i", "fp64": "d", "fp32": "f"}
+
+
+@dataclass(frozen=True)
+class RuntimeArgument:
+    slot: object
+    dtype: str
+
+    def bits(self, value):
+        return int.from_bytes(struct.pack("<" + _SCALAR[self.dtype], value), "little")
 
 
 def _compile(fn, arguments, constants, arch, warps, fp_fusion, *, compiler=None):
@@ -41,8 +51,12 @@ def _compile(fn, arguments, constants, arch, warps, fp_fusion, *, compiler=None)
         else:
             ty = param.annotation or "i64"
             signature[param.name] = ty
-            if arg is BATCH:
-                operands.append(BATCH)
+            if isinstance(arg, RUNTIME_VALUES):
+                if ty not in ("i64", "fp64") or (isinstance(arg, RuntimeScalar) and ty != "fp64"):
+                    raise TypeError("Unexpected runtime slot launch argument type")
+                operands.append(RuntimeArgument(arg, ty))
+            elif arg is BATCH:
+                operands.append(arg)
             else:
                 operands.append(int.from_bytes(struct.pack("<" + _SCALAR[ty], arg), "little"))
     signature.update(dict.fromkeys(constants, "constexpr"))
@@ -110,6 +124,7 @@ class _FixedState:
     panels: dict
     stages: dict
     complete: bool = False
+    prefixes: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -244,6 +259,7 @@ class ResidentPrograms:
         reuse = layout == self.layout and limit <= self.limit
         if not reuse:
             self.close()
+            self.stats["nativeLayoutBuilds"] = self.stats.get("nativeLayoutBuilds", 0) + 1
             for i, args in enumerate(modules):
                 if worker.module(*args) != i:
                     raise RuntimeError("Inconsistent worker kernel numbering")
@@ -279,6 +295,7 @@ class ResidentPrograms:
         # A preceding producer in the same ordered queue is safe to use.
         # Across submissions only successfully downloaded results count.
         same_panels = False
+        valid = set()
         if reuse and prior is not None and (prior.complete or prior is queued) and program._stages:
             valid = {i for i, token in tokens.items() if prior.panels.get(i) is token}
             same_panels = len(valid) == len(tokens)
@@ -290,6 +307,22 @@ class ResidentPrograms:
         if not same_panels:
             self.order_ids.clear()
         unused = self.factors.bind(program, same_panels, bindings, skip)
+        for i, (window, arg) in program._prefixes.items():
+            if i in skip or i in unused:
+                # A cache hit provides a result but does not write raw moments.
+                continue
+            op, inputs, _, _ = program._stages[i]
+            # The first seven arguments of extend identify both input slots,
+            # the scratch/output layout, shape and lag. Epilogues and divisors
+            # affect only the published result, never the saved moments.
+            key = op.kernel, op.grid, op.args[:7]
+            state.prefixes[i] = key, window
+            if inputs <= valid and prior is not None and i in prior.prefixes:
+                previous, end = prior.prefixes[i]
+                if previous == key and end < window:
+                    args = (*op.args[:arg], end, *op.args[arg + 1:])
+                    program._launches[i] = replace(op, args=args)
+                    self.stats["windowExtensions"] = self.stats.get("windowExtensions", 0) + 1
         if unused:
             # No fresh contents were written for these ancestors. A later
             # program must not treat them as valid adjacent-stage hits.
@@ -331,6 +364,7 @@ class Program:
         self.before_launch = None
         self._modules = {}
         self._stages = {}
+        self._prefixes = {}
         self.cache_inputs = {}
         self.return_order = None
         self.score_factor = None
@@ -376,7 +410,7 @@ class Program:
         pointers, scalars = {
             "ordered_spearman": (5, 3), "portfolio_order": (5, 7), "factor_rank": (2, 4),
             "pair_rank64": (3, 3), "portfolio_order64": (4, 6), "return_order64": (3, 1),
-            "factor_rank64": (2, 4),
+            "factor_rank64": (2, 4), "pair_portfolio_order64": (6, 5),
         }[kernel.name]
         if (len(args) != pointers + scalars or any(not isinstance(arg, Buffer) for arg in args[:pointers])
                 or any(not isinstance(arg, int) or not 0 <= arg < 2**63 for arg in args[pointers:])):

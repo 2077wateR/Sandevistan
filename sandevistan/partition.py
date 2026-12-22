@@ -397,6 +397,10 @@ class EpilogueFusePass:
         if literal.op != "const":
             return None
         value = literal.attrs["val"]
+        if not isinstance(value, (int, float)):
+            # Placeholder scalars become launch parameters in the pointwise
+            # stage. Avoid compile-time transforms or constant folding.
+            return None
         if node.op == "mul":
             return Epilogue(value, bias, MULTIPLY) if flags == 0 else None
         if flags & (ADD | REVERSE_SUBTRACT):

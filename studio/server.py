@@ -32,6 +32,7 @@ from .plugins.rdagent import research, runtime
 from .plugins.rdagent import service as mining
 from .precompile import Precompiler
 from .records import file_lock
+from .strategies import strategy_library
 from .templates import EDITOR_TEMPLATES, default_config
 
 WEB = Path(__file__).parent / "dist"
@@ -97,6 +98,7 @@ def bootstrap():
         "draftDatasets": [d for d in all_datasets if d.get("draft")],
         "riskFreeCurves": risk_free.catalog(),
         "templates": EDITOR_TEMPLATES,
+        "worldAlpha": strategy_library(),
         "fields": FIELDS,
         "functions": FUNCTIONS,
         "limit": MAX_GRID,

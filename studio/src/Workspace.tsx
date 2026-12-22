@@ -249,9 +249,9 @@ export function StudioEditor({
             {config.mode === 'signals' ? tr('条件交易') : tr('因子编辑器')}
           </h2>
           <div className="row end editor-tools">
-            <button type="button" className="plain small" onClick={() => open('templates')}>
+            <button type="button" className="plain small" aria-haspopup="dialog" onClick={() => open('pick')}>
               <BookOpen size={15} />
-              {tr('策略模板')}
+              {tr('选择策略')}
               <ChevronDown size={13} />
             </button>
             <i className="divider" />

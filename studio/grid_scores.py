@@ -5,12 +5,14 @@ import torch
 from sandevistan import _backtest_triton as bt
 from sandevistan import _order_cache as orders
 from sandevistan import runtime as rt
+from sandevistan._fixed_ranks import FixedRanks
 from sandevistan._grid_ranks import WideRanks
 from sandevistan._grid_tiles import DAY_BLOCK, PARAM_BATCH, FactorTiles, day_blocks
 from sandevistan.backtest import (
     _TRITON_MASK_MAX_WIDTH,
     _rank_parameters,
     _rank_tile,
+    _wide_masked_block,
     _wide_masked_tile,
 )
 
@@ -32,9 +34,12 @@ class _Orders:
         self.ranks = labels.new_empty((count, days, n), dtype=torch.uint16)
         self.stats = labels.new_empty((count, days, 3), dtype=torch.float64)
 
-    def store(self, ids, scores, mask, ic, ric, top, first=0):
+    def store(self, ids, scores, mask, ic, ric, top, first=0, *, ordered=None):
         size, length, n = scores.shape
-        _, counts, ranks = _rank_tile(scores, mask, descending=top)
+        if ordered is None:
+            _, counts, ranks = _rank_tile(scores, mask, descending=top)
+        else:
+            counts, ranks = ordered
         keys = torch.as_tensor(ids, dtype=torch.int32, device=scores.device)
         orders.save_orders[(length, size)](
             keys, self.ranks, self.stats, ranks, counts, ic, ric, self.ranks.shape[1], n, first,
@@ -78,6 +83,26 @@ class _Portfolio:
         if counts.shape[1] == 0:
             return
         day = first + (-first % self.period)
+        if self.wide and self.period > 1 and self.config.return_mode == "daily":
+            width = self.labels.shape[1]
+            dims = width, len(self.labels), self.period, day, counts.shape[1]
+            days = min(len(self.labels) - day, self.period * counts.shape[1])
+            # Reuse the allocator's just-released rank scratch. Allocation
+            # failure is safe to handle here, before any state has changed.
+            try:
+                weights = self.labels.new_empty(ranks.shape)
+            except torch.OutOfMemoryError:
+                weights = None
+            if weights is not None:
+                opts = {"BLOCK": _wide_masked_block(), "num_warps": 8, "enable_fp_fusion": False}
+                bt._wide_weights[(1, len(counts))](
+                    ranks, counts, self.mask, self.state, weights, self.turnover,
+                    *dims, *self.parameters, *self.mask.stride(), COMBINED=not self.top, **opts,
+                )
+                bt._wide_daily_returns[(days, len(counts))](
+                    weights, self.labels, self.gross, self.turnover, *dims, *self.labels.stride(), **opts,
+                )
+                return
         if self.wide:
             _wide_masked_tile(ranks, counts, self.labels, self.mask, self.state, self.gross, self.turnover,
                               day, self.period, self.config, self.parameters)
@@ -95,6 +120,9 @@ class _Portfolio:
 
 class WindowScores:
     def __init__(self, fwd, mask, start, portfolio, fixed_ranks=None, *, window=None, count=0, stats=None):
+        self.fixed = fixed_ranks
+        if self.fixed is None and count > 1:
+            self.fixed = FixedRanks()
         self.source = fwd
         self.fwd = fwd.double()
         self.labels = self.fwd[start:]
@@ -103,6 +131,7 @@ class WindowScores:
         self.capacity = _capacity(fwd, portfolio, True)
         self.first = True
         self.order = self.version = self.cache = None
+        self.period_plan = None
         self.window, self.stats = window, stats
         if window is not None:
             if self.capacity and window.orders is None:
@@ -151,8 +180,11 @@ class WindowScores:
         plans = []
         for expr, ids, vectors in tasks:
             params = vectors or {"combination": ids}
-            if self.capacity:
-                plan = rt._grid_search(expr, params, self.fwd, metrics=metrics, defer_scores=True)
+            if self.period_plan is not None:
+                plan = self.period_plan.local(expr, self.fixed if self.capacity else None, vectors=vectors)
+            elif self.capacity:
+                plan = rt._grid_search(expr, params, self.fwd, metrics=metrics, defer_scores=True,
+                                       fixed_ranks=self.fixed)
                 if plan is None:
                     raise MemoryError("Factor batch does not fit")
             else:
@@ -185,7 +217,7 @@ class WindowScores:
             plans = self._factors(tasks, metrics)
             version = None if self.source.is_inference() else self.source._version
             if self.capacity and (version is None or version != self.version):
-                if self.cache is None and 4096 < self.labels.shape[1] <= 8192:
+                if 4096 < self.labels.shape[1] <= 8192:
                     self.order = WideRanks(self.labels)
                 else:
                     self.order = rt._prepare_return_order(self.labels)
@@ -202,7 +234,7 @@ class WindowScores:
                 del parts
                 x, y, ordered = self._metrics(scores, first, stop, mask[first:stop], account.top)
                 if self.cache is not None:
-                    self.cache.store(ids, scores, mask[first:stop], x, y, account.top, first)
+                    self.cache.store(ids, scores, mask[first:stop], x, y, account.top, first, ordered=ordered)
                 else:
                     begin = -first % account.period
                     if begin < stop - first:
@@ -228,6 +260,8 @@ class WindowScores:
         return ic, ric, *account.finish()
 
     def _discard_cache(self):
+        if self.fixed is not None:
+            self.fixed.clear()
         self.capacity = 0
         self.order = self.version = None
         if self.cache is not None:
@@ -279,7 +313,9 @@ class WindowScores:
 
         aligned = {"all": (self.start, len(self.fwd))}
         ic, ric = padded(ic, torch.nan), padded(ric, torch.nan)
-        width = len(tasks[0][1])
+        # CUDA uses per-portfolio scans and a fixed per-row moment tree.
+        # Summarize the full batch in one launch even for short parameter vectors.
+        width = None if self.fwd.is_cuda else len(tasks[0][1])
         report = rt._portfolio_result(
             padded(daily, 0.), padded(traded, 0.), self.portfolio.annual_periods, aligned,
             reduction_rows=width,

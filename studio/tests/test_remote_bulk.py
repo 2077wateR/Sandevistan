@@ -56,14 +56,14 @@ def test_native_claims_grow_after_probe_and_preserve_the_tail():
         assert len(chunk := q.claim(1, 0, .04, bulk=True)) <= 32
         got.append(chunk)
         got.append(q.claim(1, 0, .08, bulk=True))
-        assert 32 < len(got[-1]) <= 256
+        assert 32 < len(got[-1]) <= parallel.REMOTE_CLAIM
         running = {0, 1}
         for now in itertools.count(1):
             if not running:
                 break
             for rank in sorted(running):
                 ids = q.claim(rank, 0, now, bulk=rank == 1)
-                assert len(ids) <= (256 if rank else 32)
+                assert len(ids) <= (parallel.REMOTE_CLAIM if rank else 32)
                 if not ids:
                     running.remove(rank)
                 got.append(ids)
@@ -181,6 +181,7 @@ def test_capacity_limited_slices_different_layouts_and_two_windows(fixture, monk
     package = package_for(node)
     package["marketVersion"] = run_action(package, "sync")["version"]
     cfg = default_config() | {
+        "runtimePeriods": False,
         "start": "2023-02-15", "end": "2023-03-10",
         "extraRanges": [{"start": "2023-06-01", "end": "2023-07-24"}],
         "axes": [{"name": "window", "values": [3, 4]},
@@ -477,6 +478,7 @@ def test_ordered_prefetch_across_layout_switches_and_windows(fixture, monkeypatc
     package = package_for(node)
     package["marketVersion"] = run_action(package, "sync")["version"]
     cfg = default_config() | {
+        "runtimePeriods": False,
         "start": "2023-02-15", "end": "2023-04-10",
         "extraRanges": [{"start": "2023-06-01", "end": "2023-07-24"}],
         "axes": [{"name": "window", "values": [3, 4, 5, 6]},
@@ -526,6 +528,42 @@ def test_ordered_prefetch_across_layout_switches_and_windows(fixture, monkeypatc
             assert stats["scoreBatches"] == 16 and stats["scoreGroups"] == 56
     else:
         assert not offers and stats["bulkRequests"] == old_stats["bulkRequests"]
+
+
+@NATIVE
+def test_volume_reversal_automatically_loads_one_layout_per_window(fixture):
+    node, _ = fixture
+    source()
+    package = package_for(node)
+    package["marketVersion"] = run_action(package, "sync")["version"]
+    cfg = default_config() | {
+        "start": "2023-02-15", "end": "2023-04-10",
+        "extraRanges": [{"start": "2023-06-01", "end": "2023-07-24"}],
+        "axes": [{"name": "window", "values": [1, 4]},
+                 {"name": "period", "values": [1, 7]},
+                 {"name": "weight", "values": [.2, .4]}],
+    }
+
+    def run(config):
+        rows, cursor = [], [iter(range(8)), iter(range(8))]
+
+        def claim(window):
+            return list(itertools.islice(cursor[window], 4))
+
+        outcome = engine.evaluate(config, 0, package=package, shard=[0, 1], pull=claim, prefetch=claim,
+                                  emit=lambda **event: rows.extend(event.get("batch", ())))
+        assert [r["id"] for r in rows] == list(range(8)) * 2
+        return outcome, rows
+
+    reference, expected = run(cfg | {"runtimePeriods": False})
+    result, actual = run(cfg)
+    assert "periodExecution" not in reference
+    assert actual == expected
+    execution = result["periodExecution"]
+    assert execution["periodFormulaBuilds"] == execution["periodPlanBuilds"] == 2
+    assert execution["periodProgramAttempts"] == execution["periodProgramBuilds"] == 2
+    assert execution["nativeLayoutBuilds"] == execution["returnOrderBuilds"] == 2
+    assert execution["periodFallbackWindows"] == 0
 
 
 @NATIVE
@@ -625,6 +663,42 @@ def test_prefetch_restores_only_durable_rows(fixture, monkeypatch, tmp_path, int
 
 
 @NATIVE
+def test_native_summary_overlaps_preparation_and_finishes_before_next_claim():
+    from threading import Event
+
+    import torch
+
+    from studio.remote_package import _publish_async
+
+    started, prepared = Event(), Event()
+    published = []
+
+    def summarize(part, result):
+        if part == [0]:
+            started.set()
+            assert prepared.wait(5), "preparation waited for the previous summary"
+        return result["gross"]
+
+    def publish(part, value):
+        published.append((part, value.item()))
+
+    def prefetch():
+        # The scheduler sees these rows before the next control message.
+        assert published == [([0], 1.0), ([1], 2.0)]
+
+    def responses(reserve):
+        yield [0], {"gross": np.array([1.0])}
+        assert started.wait(5), "the summary did not start on its own thread"
+        prepared.set()
+        yield [1], {"gross": np.array([2.0])}
+        reserve()
+        yield [2], {"gross": np.array([3.0])}
+
+    _publish_async(responses, prefetch, summarize, publish, torch.device("cuda", 0), {})
+    assert published == [([0], 1.0), ([1], 2.0), ([2], 3.0)]
+
+
+@NATIVE
 @pytest.mark.parametrize("fallback", ["partial_oom", "slot", "reply_limit", "thread"])
 def test_pipeline_resource_limits_preserve_order_and_values(fixture, tmp_path, monkeypatch, fallback):
     from pathlib import Path
@@ -684,9 +758,9 @@ def test_pipeline_resource_limits_preserve_order_and_values(fixture, tmp_path, m
     actual, offers, stats = run()
     assert actual == expected
     if fallback == "slot":
-        assert not offers and not stats.get("asyncPackets") and stats["bulkRequests"] == 2
+        assert offers == [0, 0] and not stats.get("asyncPackets") and stats["bulkRequests"] == 2
     elif fallback == "reply_limit":
-        assert not offers and stats["asyncBatches"] == 8
+        assert offers == [0, 0] and stats["asyncBatches"] == 8 and stats["prefetchHits"] == 0
     elif fallback == "thread":
         assert offers and stats["inlinePackets"] == 2 and stats["asyncBatches"] == 8
     else:
@@ -732,14 +806,14 @@ def test_guided_lookahead_preserves_reservations_and_sparse_windows(adaptive, sp
                 heappush(clock, (now, rank))
                 continue
             assign(w, n)
-        assert 0 < n <= (256 if rank else 32)
+        assert 0 < n <= (parallel.REMOTE_CLAIM if rank else 32)
         reserved[rank] += n
         if rank:
             before = (list(q.samples), list(q.inflight), q.reserved)
             extra = q.reserve_next(rank, w)
             assert before == (q.samples, q.inflight, q.reserved)
             if extra:
-                assert q.samples[rank] >= 2 and 0 < extra <= 256 and extra % q.group == 0
+                assert q.samples[rank] >= 2 and 0 < extra <= parallel.REMOTE_CLAIM and extra % q.group == 0
                 assert q.remaining >= q.reserved and q.left[w] >= q.reserved
                 assign(w, extra)
                 pending[rank] = extra

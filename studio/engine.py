@@ -7,13 +7,28 @@ import time
 from collections import defaultdict
 from contextlib import ExitStack
 from datetime import date
+from functools import partial
 from itertools import islice, pairwise
 
 from . import market_sync, parallel, remote_package, risk_free
 from .devices import supports_cuda
 from .formula import Formula, number
 from .market import MAX_RANGES, REPLICA_REQUIRED, load_market, requested_ranges
-from .templates import DEFAULT_SELECTION, DEFAULT_TOP_K
+from .templates import DEFAULT_SELECTION, DEFAULT_TOP_K, VOLUME_REVERSAL_CODE
+
+
+def _factor_operator(sdv, op, *args):
+    if op == "macd":
+        return sdv.macd(*args)[2]
+    if op == "cs_rank_avg":
+        return sdv.cs_rank(*args, ties="average")
+    if op in ("finite_or_zero", "finite_or"):
+        value = args[0]
+        replacement = 0.0 if op == "finite_or_zero" else args[1]
+        return sdv.where(sdv.le(sdv.abs(value), float.fromhex("0x1.fffffffffffffp1023")), value, replacement)
+    if op == "pow_value":
+        return sdv.power(*args)
+    return getattr(sdv, op)(*args)
 
 
 def strategy_config(cfg, formula):
@@ -103,6 +118,26 @@ def _validate_ranges(cfg):
         seen[key] = index
 
 
+def _step_signature(steps):
+    return tuple((name, ast.dump(node)) for name, node in steps)
+
+
+_VOLUME_REVERSAL = _step_signature(
+    (stmt.targets[0].id, stmt.value) for stmt in ast.parse(VOLUME_REVERSAL_CODE).body
+)
+
+
+def _auto_volume_reversal(formula):
+    if (not formula.stream or formula.signals or formula.static != {"window", "period"}
+            or formula.params.keys() != {"window", "period", "weight"}
+            or any(type(value) is not int for key in formula.static for value in formula.params[key])):
+        return False
+    steps = formula.steps
+    if isinstance(formula.portfolio_score, ast.Name) and formula.portfolio_score.id == "score":
+        steps = steps[:-1]
+    return _step_signature(steps) == _VOLUME_REVERSAL
+
+
 def validate(cfg, *, stream=False):
     if (
         not isinstance(cfg, dict)
@@ -114,13 +149,30 @@ def validate(cfg, *, stream=False):
         r"daily|demo|csv-[a-f0-9]{20}", cfg["dataset"]
     ):
         raise ValueError("请先选择有效的数据集")
+    registered = None
+    if "strategyId" in cfg:
+        from .strategies import get_strategy
+
+        registered = get_strategy(cfg["strategyId"])
+        if cfg.get("code") != registered.code or cfg.get("mode") == "signals":
+            raise ValueError("策略库条目需要使用登记的公式和组合回测模式")
     formula = Formula(cfg.get("code"), cfg.get("axes"), stream=stream, signals=cfg.get("mode") == "signals",
-                      infer_strategy=True)
+                      infer_strategy=True, registered=registered is not None)
+    if registered is not None:
+        registered.check_grid(formula.params)
     cfg = strategy_config(cfg, formula)
     if cfg.get("mode") not in ("top_k", "long_short", "signals"):
         raise ValueError("请选择 Top K 多头、按比例多空或条件交易")
     if type(cfg.get("useBenchmark", True)) is not bool:
         raise ValueError("对照基准设置无效")
+    if type(cfg.get("runtimePeriods", False)) is not bool:
+        raise ValueError("运行时周期设置无效")
+    formula.auto_runtime_periods = "runtimePeriods" not in cfg and _auto_volume_reversal(formula)
+    enabled = cfg.get("runtimePeriods", formula.auto_runtime_periods)
+    formula.period_slots = formula.runtime_periods() if enabled else None
+    history = cfg.get("warmupBars", 0)
+    if type(history) is not int or not 0 <= history <= 4096:
+        raise ValueError("预热交易日应为 0 至 4096 之间的整数")
     risk_free.validate_selection(cfg.get("riskFreeCurve", risk_free.DEFAULT_CURVE))
     if cfg["mode"] == "long_short" or (not formula.portfolio and ("longPct" in cfg or "shortPct" in cfg)):
         selection_percentages(cfg)
@@ -281,6 +333,7 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
         raise ValueError("流式回测需要双向任务队列")
     formula = validate(cfg, stream=emit is not None)
     cfg = strategy_config(cfg, formula)
+    runtime_periods = formula.period_slots
     windows = requested_ranges(cfg)
     count = len(formula.combos)
     if shard is not None and (not isinstance(shard, list) or len(shard) != 2):
@@ -434,6 +487,7 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
                 panels=panels, emit=emit, reuse_stats=reuse_stats, binary_curves=binary_curves,
                 prefetch=(lambda w=i: claim(w, ahead=True)) if worker and emit is not None and prefetch else None,
                 cached=cached, stats=session.stats if session is not None else None,
+                runtime_periods=runtime_periods,
             )
             del panels
             if emit is None:
@@ -464,6 +518,12 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
             **({"packageReused": worker.reused, "transfer": reuse_stats} if worker else {}),
             **({"reuse": session.stats} if session is not None else {}),
         }
+        if runtime_periods is not None:
+            result["periodExecution"] = {
+                key: reuse_stats.get(key, 0) for key in
+                ("periodFormulaBuilds", "periodPlanBuilds", "periodProgramBuilds", "periodProgramAttempts",
+                 "periodBinds", "returnOrderBuilds", "nativeLayoutBuilds", "periodFallbackWindows")
+            }
         if emit is not None:
             return dict(result, shard=shard, completed=completed)
         if shard is not None:
@@ -495,14 +555,14 @@ def _signal_inputs(cfg, formula, raw, mask, market):
     return SimpleNamespace(close=raw["close"], terminal=terminal, tradable_mask=mask, lag=cfg["lag"], rules=rules)
 
 
-def _signal_batches(expr, vectors, indices, data, start, *, capture=False):
+def _signal_batches(expr, vectors, indices, data, start, *, capture=False, fixed=None):
     import torch
 
     from sandevistan._grid_tiles import FactorTiles
     from sandevistan.signals import _run_signals
 
     def execute():
-        plan = FactorTiles.prepare(expr, vectors or {"combination": indices})
+        plan = FactorTiles.prepare(expr, vectors or {"combination": indices}, fixed_ranks=fixed)
         controls = torch.tensor(data.rules(indices), dtype=torch.float64, device=data.close.device)
         return _run_signals(plan, data.close, data.terminal, data.tradable_mask, controls, start,
                             data.lag, capture=capture)
@@ -510,10 +570,14 @@ def _signal_batches(expr, vectors, indices, data, start, *, capture=False):
     try:
         result = execute()
     except (torch.OutOfMemoryError, MemoryError):
-        if len(indices) == 1:
+        if fixed is None and len(indices) == 1:
             raise
     else:
         yield indices, result
+        return
+    if fixed is not None:
+        fixed.clear()
+        yield from _signal_batches(expr, vectors, indices, data, start, capture=capture)
         return
     # No orders were published. Retry with independent, smaller FP64 batches.
     width = len(indices) // 2
@@ -525,7 +589,7 @@ def _signal_batches(expr, vectors, indices, data, start, *, capture=False):
 
 def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, groups, sample,
                      *, panels=None, emit=None, reuse_stats=None, capture=None, binary_curves=False, prefetch=None,
-                     cached=None, stats=None):
+                     cached=None, stats=None, runtime_periods=None):
     """Keep GPU tensors scoped to one fresh portfolio, including its own warmup."""
     import torch
 
@@ -543,12 +607,15 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
     # Wrap raw leaves in lazy expressions even for formulas such as close / open.
     inputs = {field: sdv.Expr("input", attrs={"tensor": raw[field]}) for field in formula.fields}
 
-    def call(op, *args):
-        if op == "macd":
-            return sdv.macd(*args)[2]
-        return getattr(sdv, op)(*args)
+    call = partial(_factor_operator, sdv)
 
     resident = None
+    period_grid = None
+    if runtime_periods is not None:
+        if cached is not None or signals is not None:
+            raise ValueError("Experimental periods require a fresh portfolio window")
+        if reuse_stats is None:
+            reuse_stats = {}
     if worker:
         from sandevistan._remote_program import ResidentPrograms
 
@@ -581,7 +648,39 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
         scores = WindowScores(fwd, mask, start, portfolio, window=cached,
                               count=len(formula.combos), stats=stats)
 
+    if runtime_periods is not None:
+        from sandevistan._period_grid import PeriodGridPlan
+
+        arguments = {period.name: period for period in runtime_periods}
+        if arguments.keys() != formula.static:
+            raise ValueError("Runtime periods must match the scalar formula axes")
+        vectors = {name: sdv.param(name) for name in formula.params if name not in arguments}
+        expr = formula.build(inputs, arguments | vectors, call)
+        reuse_stats["periodFormulaBuilds"] = reuse_stats.get("periodFormulaBuilds", 0) + 1
+        if cfg["lag"]:
+            expr = sdv.delay(expr, cfg["lag"])
+        if sdv.infer_lookback(expr) > start:
+            raise ValueError("预热数据不足，请缩短窗口")
+        template = PeriodGridPlan(expr, runtime_periods, reuse_stats)
+        if worker is None:
+            scores.period_plan = template
+        else:
+            from sandevistan._remote_period_grid import (
+                RemotePeriodGrid,
+                RuntimePeriodCapacityError,
+            )
+
+            try:
+                period_grid = RemotePeriodGrid(resident, template, fwd, mask, start, portfolio)
+            except RuntimePeriodCapacityError:
+                if not formula.auto_runtime_periods:
+                    raise
+                runtime_periods = None
+                reuse_stats["periodFallbackWindows"] = reuse_stats.get("periodFallbackWindows", 0) + 1
+
     def build(fixed, indices, vectors):
+        if runtime_periods is not None:
+            return fixed, indices, vectors
         args = fixed | {key: sdv.param(key) for key in vectors}
         expr = formula.build(inputs, args, call)
         if cfg["lag"] and not formula.signals:
@@ -591,7 +690,8 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
         return expr, indices, vectors
 
     def next_tasks():
-        return [build(*group) for group in batches(formula, prefetch())]
+        ids = prefetch()
+        return (build(*group) for group in batches(formula, ids)) if ids else ()
 
     def bundles():
         # Preserve assignment boundaries for native packets and local scoring.
@@ -604,6 +704,11 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
                 for group in claim:
                     yield (group,)
 
+    signal_cache = None
+    if signals is not None and worker is None and len(formula.combos) > 1:
+        from sandevistan._fixed_ranks import FixedRanks
+
+        signal_cache = FixedRanks()
     for bundle in bundles():
         begin = time.monotonic()
         before = finished
@@ -618,17 +723,19 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
             combined = scores.run(tasks, metrics)
         sync = 0.
         if worker:
-            for part, result in remote_package.run_batches(
+            remote_package.run_batches(
                 worker, tasks, fwd, mask, start, portfolio,
                 resident=resident, signals=signals, stats=stats,
+                fixed_windows=len(formula.combos) > 1,
+                period_grid=period_grid,
                 prefetch=next_tasks if prefetch else None,
-            ):
-                collect(result, part, "正在汇总远端组合表现")
-                del result
+                publish=lambda part, result: collect(result, part, "正在汇总远端组合表现"),
+            )
             sync = worker.transfer_stats()["syncSeconds"] - previous_sync
         elif signals is not None:
             (expr, indices, vectors), = tasks
-            for part, result in _signal_batches(expr, vectors, indices, signals, start, capture=capture is not None):
+            for part, result in _signal_batches(expr, vectors, indices, signals, start,
+                                                capture=capture is not None, fixed=signal_cache):
                 if capture is not None:
                     capture(result, signals)
                 collect(result, part, "正在汇总条件交易")

@@ -20,11 +20,7 @@ def example(name, description, code, **axes):
     }
 
 
-TEMPLATES = [
-    example(
-        "量价反转策略",
-        "结合短期反转与相对成交量，降低放量标的的权重。",
-        """# 计算短期反转因子
+VOLUME_REVERSAL_CODE = """# 计算短期反转因子
 ret = pct_change(close, window)
 rev = -cs_rank(ret)
 
@@ -32,7 +28,14 @@ rev = -cs_rank(ret)
 vol = volume / rolling_mean(volume, period)
 
 # 合成量价信号
-score = rev - weight * cs_rank(vol)""",
+score = rev - weight * cs_rank(vol)"""
+
+
+TEMPLATES = [
+    example(
+        "量价反转策略",
+        "结合短期反转与相对成交量，降低放量标的的权重。",
+        VOLUME_REVERSAL_CODE,
         window=[3, 5, 10],
         period=[10, 20],
         weight=[0.2, 0.4],

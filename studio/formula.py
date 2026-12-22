@@ -12,29 +12,48 @@ FIELDS = ("open", "high", "low", "close", "volume", "amount", "returns", "vwap")
 # Each signature accepts panels (x), panel/scalar values (v) or fixed periods (p).
 FUNCTIONS = {
     "cs_rank": ("x", "截面百分位排名，按列顺序处理相同值"),
+    "cs_rank_avg": ("x", "截面百分位排名，给并列值分配平均名次"),
     "cs_zscore": ("x", "截面标准化"),
     "cs_demean": ("x", "减去截面均值"),
+    "cs_scale": ("x", "按截面绝对值之和缩放"),
     "delay": ("xp", "向后滞后 p 期"),
     "diff": ("xp", "与 p 期前的差值"),
     "pct_change": ("xp", "过去 p 期的涨跌幅"),
     "rolling_mean": ("xp", "过去 p 期的均值"),
     "rolling_sum": ("xp", "过去 p 期的总和"),
+    "rolling_prod": ("xp", "过去 p 期的乘积"),
     "rolling_std": ("xp", "过去 p 期的样本标准差"),
     "rolling_max": ("xp", "过去 p 期最大值"),
     "rolling_min": ("xp", "过去 p 期最小值"),
     "rolling_corr": ("xxp", "两个序列在窗口内的相关系数"),
+    "rolling_cov": ("xxp", "两个序列在窗口内的样本协方差"),
+    "ts_rank": ("xp", "当前值在过去 p 期内的归一化排名"),
+    "ts_argmax": ("xp", "过去 p 期内最大值的位置，从 0 开始"),
+    "ts_argmin": ("xp", "过去 p 期内最小值的位置，从 0 开始"),
+    "decay_linear": ("xp", "按时间递增权重计算滚动加权均值"),
     "ema": ("xp", "指数移动平均"),
     "macd": ("xppp", "MACD 柱值，依次为价格、快线、慢线和信号周期"),
     "cross_up": ("vv", "上穿，前一期不高于、当期高于另一序列或阈值"),
     "cross_down": ("vv", "下穿，前一期不低于、当期低于另一序列或阈值"),
     "rsi": ("xp", "相对强弱指标"),
     "where": ("xvv", "按条件选择第二或第三个值"),
+    "finite_or_zero": ("x", "将缺失和无穷值替换为零"),
+    "finite_or": ("xv", "用指定值替换缺失和无穷值"),
     "abs": ("x", "绝对值"),
     "sign": ("x", "符号"),
     "log": ("x", "自然对数"),
     "sqrt": ("x", "平方根"),
     "minimum": ("vv", "逐元素取较小值"),
     "maximum": ("vv", "逐元素取较大值"),
+    "pow_value": ("vv", "逐元素求幂"),
+    "eq": ("vv", "逐元素比较是否相等"),
+    "gt": ("vv", "逐元素比较是否大于"),
+    "ge": ("vv", "逐元素比较是否大于等于"),
+    "lt": ("vv", "逐元素比较是否小于"),
+    "le": ("vv", "逐元素比较是否小于等于"),
+    "logical_and": ("vv", "逐元素逻辑与"),
+    "logical_or": ("vv", "逐元素逻辑或"),
+    "logical_not": ("x", "逐元素逻辑非"),
 }
 BINARY = {
     ast.Add: operator.add,
@@ -65,7 +84,7 @@ def number(value, low=-1e12, high=1e12):
     return type(value) in (float, int) and low <= value <= high and math.isfinite(value)
 
 
-def check_axes(axes, *, stream=False):
+def check_axes(axes, *, stream=False, registered=False):
     if not isinstance(axes, list) or len(axes) > 8:
         raise ValueError("最多支持 8 个参数轴")
     params = {}
@@ -75,7 +94,7 @@ def check_axes(axes, *, stream=False):
         name, values = item.get("name"), item.get("values")
         if not isinstance(name, str) or not NAME.fullmatch(name) or keyword.iskeyword(name):
             raise ValueError("参数名应以英文字母开头，只含字母、数字或下划线，最长 32 位")
-        if name in (*FIELDS, *FUNCTIONS, "score", "factor") or name in params:
+        if name in (*FIELDS, "score", "factor") or (not registered and name in FUNCTIONS) or name in params:
             raise ValueError(f"参数名 {name} 重复或与已有字段冲突")
         if not isinstance(values, list) or not values or any(not number(v) for v in values):
             raise ValueError(f"{name} 需要有限数值，绝对值不超过 10¹²")
@@ -160,9 +179,10 @@ class Info:
 class Formula:
     """Validate a restricted expression and lower its AST to a Sandevistan GPU graph."""
 
-    def __init__(self, code, axes, *, stream=False, signals=False, infer_strategy=False):
+    def __init__(self, code, axes, *, stream=False, signals=False, infer_strategy=False, registered=False):
         self.stream = stream
-        self.params = check_axes(axes, stream=stream)
+        self.registered = registered
+        self.params = check_axes(axes, stream=stream, registered=registered)
         if not isinstance(code, str) or len(code) > 4096:
             raise ValueError("策略需要 1 至 4096 个字符")
         try:
@@ -268,6 +288,8 @@ class Formula:
             for key in FIELDS
             if any(isinstance(node, ast.Name) and node.id == key for node in ast.walk(root))
         ]
+        if self.registered:
+            self.static.update(self.params)
         self.combos = Combinations(self.params, self.static)
 
     def _portfolio(self, node):
@@ -348,8 +370,9 @@ class Formula:
             self.fail(arg, f"未定义 {arg.id} 周期，请在参数网格中添加同名参数或填写正整数")
         else:
             self.fail(arg, "周期需要填写正整数或网格参数名")
-        if any(not number(v, 1, 504) or int(v) != v for v in values):
-            self.fail(arg, "周期必须是 1 到 504 之间的整数")
+        maximum = 2001 if self.registered else 504
+        if any(not number(v, 1, maximum) or int(v) != v for v in values):
+            self.fail(arg, f"周期必须是 1 到 {maximum} 之间的整数")
         return [int(v) for v in values]
 
     def _inspect(self, n, env):
@@ -382,8 +405,8 @@ class Formula:
                     if max(periods[0]) > min(periods[1]) and ast.dump(args[1]) != ast.dump(args[2]):
                         self.fail(n, "MACD 每个组合都应满足快线周期 ≤ 慢线周期")
                     delta = max(periods[1]) + max(periods[2]) - 2
-                elif fn.startswith("rolling_") or fn == "ema":
-                    if fn in ("rolling_std", "rolling_corr") and min(periods[0]) < 2:
+                elif fn.startswith(("rolling_", "ts_")) or fn in ("ema", "decay_linear"):
+                    if fn in ("rolling_std", "rolling_cov", "rolling_corr") and min(periods[0]) < 2:
                         self.fail(n, f"{fn} 的周期至少为 2")
                     delta -= 1
         else:
@@ -422,6 +445,38 @@ class Formula:
             # over a simultaneous entry, including while the account is flat.
             return call("where", _positive(env["sell"]), -1, call("where", _positive(env["buy"]), 1, 0))
         return env[self.steps[-1][0]]
+
+    def runtime_periods(self):
+        """Validate bounded axes for the opt-in scalar-period execution plan."""
+        from sandevistan._runtime_period import RuntimePeriod, RuntimeScalar
+
+        supported = {"delay": 1, "pct_change": 1, "rolling_mean": 1, "rolling_corr": 2}
+        if self.registered:
+            supported.update(rolling_std=2, rolling_cov=2, rolling_prod=2, rolling_sum=1,
+                             rolling_min=1, rolling_max=1, decay_linear=1, ts_rank=1, ts_argmax=1, ts_argmin=1)
+        if (not self.stream or self.signals or not self.static
+                or not self.period_params.issubset(self.static)):
+            raise ValueError("运行时周期只支持使用固定窗口算子的流式组合回测")
+        for _, expression in self.steps:
+            valid_uses = set()
+            for node in ast.walk(expression):
+                if not isinstance(node, ast.Call) or node.func.id not in supported:
+                    continue
+                period = node.args[-1]
+                if isinstance(period, ast.Name) and period.id in self.params:
+                    if min(self.params[period.id]) < supported[node.func.id]:
+                        self.fail(period, "运行时周期低于该算子支持的最小值")
+                    valid_uses.add(id(period))
+            for node in ast.walk(expression):
+                if (not self.registered and isinstance(node, ast.Name) and node.id in self.static
+                        and id(node) not in valid_uses):
+                    self.fail(node, "运行时周期仅支持 delay、pct_change、rolling_mean 和 rolling_corr 的窗口位置")
+        if any(type(value) is not int for key in self.period_params for value in self.params[key]):
+            raise ValueError("运行时周期参数值必须为整数")
+        return tuple(
+            (RuntimePeriod if name in self.period_params else RuntimeScalar)(name, min(axis), max(axis))
+            for name, axis in self.params.items() if name in self.static
+        )
 
 
 def _positive(value):

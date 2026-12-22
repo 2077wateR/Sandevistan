@@ -169,6 +169,7 @@ test('自定义策略校验与本地持久化，恢复历史不覆盖草稿', as
   await p.reload()
   await expect(p.locator('.cm-content')).toContainText('horizon')
   await expect(p.locator('.work-name h1')).toContainText('测试自定义策略')
+  await nav(p, '策略库').click()
   await btn(p, '策略模板').click()
   await modal(p)
     .getByText(/低波动策略/)
@@ -187,7 +188,10 @@ test('自定义策略校验与本地持久化，恢复历史不覆盖草稿', as
   await p.getByLabel('搜索策略').fill('自定义')
   await draft.getByRole('button', { name: '编辑', exact: true }).click()
   const dialog = p.getByRole('dialog', { name: '编辑策略' })
-  await expect(dialog.locator('.cm-content')).toHaveText('score = pct_change(close, horizon)')
+  await expect(dialog.locator('.cm-content .cm-line').first()).toHaveText(
+    'score = pct_change(close, horizon)',
+  )
+  await expect(dialog.locator('.cm-content')).toContainText('portfolio = long_short')
   await expect(p).toHaveURL(/#library$/)
   await dialog.getByLabel('策略名称').fill('自定义动量')
   await dialog.locator('.cm-content').click()
@@ -212,7 +216,10 @@ test('自定义策略校验与本地持久化，恢复历史不覆盖草稿', as
     .filter({ hasText: '自定义动量' })
     .getByRole('button', { name: '编辑' })
     .click()
-  await expect(dialog.locator('.cm-content')).toHaveText('score = -pct_change(close, horizon)')
+  await expect(dialog.locator('.cm-content .cm-line').first()).toHaveText(
+    'score = -pct_change(close, horizon)',
+  )
+  await expect(dialog.locator('.cm-content')).toContainText('portfolio = long_short')
   await btn(p, '取消').click()
   await nav(p, '策略工作台').click()
   await expect(p.locator('.cm-content')).toContainText('rolling_std')

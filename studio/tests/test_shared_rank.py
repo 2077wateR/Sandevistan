@@ -116,6 +116,44 @@ def _inputs(n, days=64):
     return x, y
 
 
+@pytest.mark.parametrize(("width", "start", "period"), [(4097, 0, 1), (5951, 2, 5), (8191, 1, 5)])
+def test_shared_fp64_portfolio_and_pair_order_reuse_is_exact(width, start, period):
+    from sandevistan import _shared_rank as shared
+
+    torch = _cuda()
+    factor, returns = _inputs(width, days=16)
+    factor = factor[:, 7:].double().contiguous()
+    returns = returns.double()
+    factor[0, 1, :2] = torch.tensor([1., math.nextafter(1., 2.)], dtype=torch.float64, device="cuda")
+    mask = torch.ones_like(returns, dtype=torch.bool)
+    mask[::2, ::7] = False
+    mask[3] = False
+    combinations, days, _ = factor.shape
+    rows = len(range(start, days, period))
+    expected_pair = torch.empty_like(factor)
+    actual_pair = torch.empty_like(factor)
+    expected_rank = torch.empty((combinations, rows, width), dtype=torch.int32, device="cuda")
+    actual_rank = torch.empty_like(expected_rank)
+    expected_count = expected_rank.new_empty((combinations, rows))
+    actual_count = torch.empty_like(expected_count)
+
+    for name, launches, args, dims in (
+        ("pair_rank64", days, (factor, returns, expected_pair), (days, width, 0)),
+        ("portfolio_order64", rows, (factor, mask, expected_rank, expected_count),
+         (days, width, start, period, rows, 0)),
+        ("pair_portfolio_order64", days, (factor, returns, mask, actual_pair, actual_rank, actual_count),
+         (days, width, start, period, rows)),
+    ):
+        _compiled(width, name)
+        compiled = shared._local_kernel(factor, name)
+        assert compiled is not None
+        shared._launch(compiled, launches, args, dims)
+
+    assert torch.equal(actual_pair.view(torch.int64), expected_pair.view(torch.int64))
+    assert torch.equal(actual_rank, expected_rank)
+    assert torch.equal(actual_count, expected_count)
+
+
 @pytest.mark.parametrize("n", [4097, 4224, 4225, 4609, 4993, 5121, 5377, 5718, 6144, 6145, 6657, 7169, 7681, 8192])
 def test_shared_spearman_matches_paired_gluon_ranks(n, monkeypatch):
     torch = _cuda()

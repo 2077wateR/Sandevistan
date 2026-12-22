@@ -201,14 +201,18 @@ def _rank_tile(factor, mask, descending, *, inverse=True):
     return indices, count, ranks
 
 
+def _wide_masked_block():
+    # These compiler versions can spill registers in the 1024-column masked kernel.
+    return 512 if triton.__version__.startswith(("3.4.", "3.5.", "3.7.")) else 1024
+
+
 def _wide_masked_tile(
     ranks, counts, fwd_ret, mask, state, gross, turnover, first_day, period, config, rank_parameters,
 ):
     """Handle arbitrarily wide masked cross-sections in a tiled Triton kernel."""
     combined = config.mode == "long_short"
     legs, out_groups = _leg_counts(config)
-    # These compiler versions can spill registers in the 1024-column masked kernel.
-    block = 512 if triton.__version__.startswith(("3.4.", "3.5.", "3.7.")) else 1024
+    block = _wide_masked_block()
     _cuda._wide_masked_portfolio[(legs, state.shape[0])](
         ranks, counts, fwd_ret, mask, state, gross, turnover,
         state.shape[2], fwd_ret.shape[0], period, first_day, counts.shape[1], out_groups, state.shape[1],

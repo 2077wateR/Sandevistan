@@ -1,5 +1,6 @@
 """No external hosts. Exercise the cache and GPU protocol with a private local HOME."""
 
+import json
 import platform
 import subprocess
 import sys
@@ -505,8 +506,8 @@ def test_resident_stage_cache_requires_successful_identical_dependency_chain():
 
 
 @LINUX
-@pytest.mark.parametrize("first, hits, cache", [(1, 12, False), (2, 22, False), (2, 22, True)])
-def test_streaming_remote_keeps_panels_in_vram_and_resets_between_windows(monkeypatch, tmp_path, first, hits, cache):
+@pytest.mark.parametrize("first, cache", [(1, False), (2, False), (2, True)])
+def test_streaming_remote_keeps_panels_in_vram_and_resets_between_windows(monkeypatch, tmp_path, first, cache):
     torch = pytest.importorskip("torch")
     if not torch.cuda.is_available() or torch.cuda.get_device_capability() < (8, 0):
         pytest.skip("Linux CUDA GPU required")
@@ -535,8 +536,11 @@ def test_streaming_remote_keeps_panels_in_vram_and_resets_between_windows(monkey
     expected, local = run(None)
     transfer = remote["transfer"]
     assert remote["completed"] == local["completed"] == 48
-    # A one-bar mean changes the lowered graph. Each switch requires a fresh layout.
-    assert transfer["residentPrograms"] == hits and transfer["residentBytes"] > 0
+    # Each window builds once, including when the rolling period starts at one.
+    periods = remote["periodExecution"]
+    assert periods["periodPlanBuilds"] == periods["periodProgramBuilds"] == 2
+    assert periods["nativeLayoutBuilds"] == 2 and periods["periodFallbackWindows"] == 0
+    assert transfer["residentPrograms"] == 22 and transfer["residentBytes"] > 0
     if first > 1:
         assert transfer["residentBytes"] > transfer["panelUploaded"]
     assert transfer["cacheEnabled"] is cache and (tmp_path / ".cache/sandevistan/blocks-v1").exists() is cache
@@ -544,9 +548,4 @@ def test_streaming_remote_keeps_panels_in_vram_and_resets_between_windows(monkey
         again, warm = run(package)
         assert again == actual
         assert warm["transfer"]["panelUploaded"] == warm["transfer"]["kernelUploaded"] == 0
-    for a, b in zip(actual, expected, strict=True):
-        assert (a["id"], a["params"]) == (b["id"], b["params"])
-        for entry in ("metrics", "curves", "periods"):
-            for key in b[entry]:
-                np.testing.assert_allclose(np.asarray(a[entry][key], dtype=float), np.asarray(b[entry][key], dtype=float),
-                                           rtol=2e-5, atol=1e-6, equal_nan=True, err_msg=key)
+    assert json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True)

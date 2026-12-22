@@ -191,7 +191,7 @@ def _rolling_pass(
 @triton.jit
 def _rolling_double(
     src, dst, mean_dst, T, N, window, ddof, lag, epilogue, mean_epilogue,
-    BLOCK_N: tl.constexpr, STD: tl.constexpr, BOTH: tl.constexpr,
+    BLOCK_N: tl.constexpr, STD: tl.constexpr, BOTH: tl.constexpr, state=None, begin=0,
 ):
     # Use the same origin and summation order for each complete window,
     # independent of how much warmup preceded the current date block.
@@ -223,7 +223,21 @@ def _rolling_double(
     if BOTH or not STD:
         positive = tl.zeros((BLOCK_N,), tl.int1)
         negative = tl.zeros((BLOCK_N,), tl.int1)
-    for i in range(window):
+    if state is not None:
+        base = state + start
+        stride = T * N
+        if begin > 0:
+            if STD:
+                centered = tl.load(base, mask, 0.)
+                center_err = tl.load(base + stride, mask, 0.)
+                square = tl.load(base + 2 * stride, mask, 0.)
+                square_err = tl.load(base + 3 * stride, mask, 0.)
+            else:
+                total = tl.load(base, mask, 0.)
+                residual = tl.load(base + stride, mask, 0.)
+                positive = tl.load(base + 2 * stride, mask, 0.) != 0.
+                negative = tl.load(base + 3 * stride, mask, 0.) != 0.
+    for i in range(begin, window):
         x = tl.load(src + start + i * N, mask, 0.)
         if BOTH or not STD:
             positive |= x == float("inf")
@@ -235,11 +249,25 @@ def _rolling_double(
             product = delta * delta
             square, square_err = _accumulate(square, square_err, product)
             square_err += tl.fma(delta, delta, -product)
+    if state is not None:
+        if STD:
+            tl.store(base, centered, mask)
+            tl.store(base + stride, center_err, mask)
+            tl.store(base + 2 * stride, square, mask)
+            tl.store(base + 3 * stride, square_err, mask)
+        else:
+            tl.store(base, total, mask)
+            tl.store(base + stride, residual, mask)
+            tl.store(base + 2 * stride, positive.to(tl.float64), mask)
+            tl.store(base + 3 * stride, negative.to(tl.float64), mask)
     w = window.to(tl.float64)
     if BOTH or not STD:
         mean = libdevice.div_rn(total + residual, w)
         mean = tl.where(positive, float("inf"), tl.where(negative, -float("inf"), mean))
         mean = tl.where((positive & negative) | libdevice.isnan(total), float("nan"), mean)
+        if not STD and window == 1:
+            # The static one-bar mean preserves the original value and signed zero.
+            mean = tl.load(src + start, mask, 0.)
         if BOTH:
             tl.store(mean_dst + offset, _finish_as(mean, mean_epilogue[0], mean_epilogue[1],
                                                    mean_epilogue[2], tl.float64), mask)

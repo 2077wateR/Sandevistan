@@ -6,6 +6,7 @@ import triton.language as tl
 
 from ._factor_metrics import cache_tie_bounds, prepare_wide_return_order
 from ._remote_kernels import _paired_returns
+from ._shared_rank import sorted_scores
 from .eval import _daily_pearson, _scan_max, _scan_min
 
 
@@ -51,8 +52,8 @@ class WideRanks:
         grid = length, size
         counts = torch.empty((size, length), device=scores.device, dtype=torch.int32)
         ranks = counts.new_empty(scores.shape)
-        x = torch.empty_like(scores)
-        values, indices = scores.sort(dim=-1, descending=top, stable=True)
+        x = torch.empty_like(scores, memory_format=torch.contiguous_format)
+        values, indices = sorted_scores(scores, top)
         _rank_once[grid](values, indices, labels, mask, x, ranks, counts, n, TOP=top, **self.options)
         del values, indices
         y = torch.empty_like(x)

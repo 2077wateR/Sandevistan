@@ -17,7 +17,6 @@ import {
 import {
   ArrowRight,
   BookOpen,
-  Check,
   ChevronDown,
   CircleAlert,
   CircleHelp,
@@ -32,7 +31,6 @@ import {
   Moon,
   PanelTop,
   Play,
-  Plus,
   RefreshCw,
   Settings2,
   Sparkles,
@@ -48,6 +46,7 @@ import {
   type DialogName,
   type GPU,
   type Job,
+  type LibraryStrategy,
   type NodeConfig,
   type Page,
   type RiskFreeCurve,
@@ -59,6 +58,7 @@ import {
   type Choice,
   bestRow,
   cardName,
+  changeStrategy,
   countGrid,
   dataIssue,
   datasetSelection,
@@ -99,6 +99,7 @@ const OperatorList = lazy(() => import('./Forms.tsx').then((m) => ({ default: m.
 const Settings = lazy(() => import('./Forms.tsx').then((m) => ({ default: m.Settings })))
 const Templates = lazy(() => import('./Forms.tsx').then((m) => ({ default: m.Templates })))
 const Library = lazy(() => import('./Library.tsx').then((m) => ({ default: m.Library })))
+const StrategyPicker = lazy(() => import('./Library.tsx').then((m) => ({ default: m.StrategyPicker })))
 const History = lazy(() => import('./Library.tsx').then((m) => ({ default: m.History })))
 const DevicePage = lazy(() => import('./Devices.tsx').then((m) => ({ default: m.DevicePage })))
 const Assistant = lazy(() => import('./Assistant.tsx').then((m) => ({ default: m.Assistant })))
@@ -463,7 +464,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     save((s) => ({
       ...s,
       list: s.list.map((item) =>
-        item.id !== id ? item : { ...item, config: { ...item.config, ...data }, updated: Date.now() },
+        item.id !== id ? item : { ...item, config: changeStrategy(item.config, data), updated: Date.now() },
       ),
     }))
   }
@@ -494,6 +495,9 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
       name: t.name,
       code: t.code,
       axes: t.axes,
+      strategyId: undefined,
+      runtimePeriods: undefined,
+      warmupBars: undefined,
       mode: t.mode ?? info.defaults.mode,
       rebalance: t.mode === 'signals' ? 1 : info.defaults.rebalance,
     })
@@ -510,6 +514,23 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     save((s) => ({ ...s, id: item.id }))
     setUndo(null)
     go('work')
+  }
+  const openBuiltin = ({ strategyId, name, code, axes, runtimePeriods, warmupBars }: LibraryStrategy) => {
+    const existing = store.list.find(
+      (item) => item.config.strategyId === strategyId && item.config.name === name,
+    )
+    if (existing) return pick(existing)
+    create({
+      ...cfg,
+      strategyId,
+      name,
+      code,
+      axes,
+      runtimePeriods,
+      warmupBars,
+      mode: 'long_short',
+      rebalance: info.defaults.rebalance,
+    })
   }
   const openSummary = (summary: Summary) => {
     const match = store.list.find(
@@ -1082,6 +1103,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
               create={() => open('new')}
               template={() => open('templates')}
               restore={create}
+              openBuiltin={openBuiltin}
               update={updateItems}
               copy={duplicate}
             />
@@ -1156,15 +1178,16 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
             config={cfg}
             create
             apply={(p) =>
-              create({
-                ...cfg,
-                ...p,
-                axes: [],
-                code:
-                  cfg.mode === 'signals'
-                    ? 'a = rolling_mean(close, 5)\nb = rolling_mean(close, 20)\nbuy = cross_up(a, b)\nsell = cross_down(a, b)'
-                    : 'score = cs_rank(pct_change(close, 20))\n\nportfolio = long_top_k(score, k=10, rebalance_every=5)',
-              })
+              create(
+                changeStrategy(cfg, {
+                  ...p,
+                  axes: [],
+                  code:
+                    cfg.mode === 'signals'
+                      ? 'a = rolling_mean(close, 5)\nb = rolling_mean(close, 20)\nbuy = cross_up(a, b)\nsell = cross_down(a, b)'
+                      : 'score = cs_rank(pct_change(close, 20))\n\nportfolio = long_top_k(score, k=10, rebalance_every=5)',
+                }),
+              )
             }
             close={close}
           />
@@ -1260,26 +1283,17 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
         />
       )}
       {modal === 'pick' && (
-        <Modal title={tr('切换策略')} close={close} icon={Layers3}>
-          <div className="modal-body">
-            <div className="operator-list">
-              {store.list.map((s) => (
-                <button key={s.id} type="button" onClick={() => pick(s)}>
-                  <CodeXml size={18} />
-                  <div>
-                    <b>{strategyName(s.config)}</b>
-                    <span>{tr('{0} 组参数', countGrid(s.config.axes))}</span>
-                  </div>
-                  {s.id === store.id && <Check size={17} />}
-                </button>
-              ))}
-            </div>
-            <button type="button" className="button dashed" onClick={() => open('new')}>
-              <Plus size={16} />
-              {tr('新建策略')}
-            </button>
-          </div>
-        </Modal>
+        <Suspense fallback={<Loading label={tr('正在打开对话框')} />}>
+          <StrategyPicker
+            items={store.list}
+            builtins={info.worldAlpha ?? []}
+            active={store.id}
+            pick={pick}
+            openBuiltin={openBuiltin}
+            create={() => open('new')}
+            close={close}
+          />
+        </Suspense>
       )}
       {modal === 'run' && (
         <Modal title={tr('确认运行回测')} close={close} icon={Play} busy={starting}>

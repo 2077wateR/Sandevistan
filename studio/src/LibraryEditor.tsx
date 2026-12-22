@@ -7,7 +7,7 @@ import { Button } from './prism/shared/arc/free/button/button'
 import './prism/shared/arc/free/foundation.css'
 import type { EditorMethods } from './Editor.tsx'
 import { GridForm, OperatorList, Settings } from './Forms.tsx'
-import { countGrid, type Bootstrap, type Config, type RiskFreeCurve } from './model.ts'
+import { changeStrategy, countGrid, type Bootstrap, type Config, type RiskFreeCurve } from './model.ts'
 import { Actions, Loading, Modal } from './ui.tsx'
 import { useStrategyCheck } from './useStrategyCheck.ts'
 import { CodeInfo, Editor } from './Workspace.tsx'
@@ -30,7 +30,7 @@ export default function LibraryEditor({
   const editor = useRef<EditorMethods | null>(null)
   const check = useStrategyCheck(draft)
   const name = draft.name.trim()
-  const change = (data: Partial<Config>) => setDraft((current) => ({ ...current, ...data }))
+  const change = (data: Partial<Config>) => setDraft((current) => changeStrategy(current, data))
   const closeTool = () => setTool(null)
   const apply = (data: Partial<Config>) => {
     change(data)

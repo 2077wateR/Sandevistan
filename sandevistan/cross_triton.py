@@ -130,7 +130,7 @@ def _cs_scale_kernel(x, coefficients, out, N: tl.int64, T: tl.int64, a: tl.float
         lane = start + cols
         item = tl.load(src + lane, lane < N, other=0.0).to(tl.float64)
         value = tl.where((norm > 0.0) & (tl.abs(item) < float("inf")), (item * inverse) * a, float("nan"))
-        value = _finish(value, epilogue_scale, epilogue_bias, epilogue_flags)
+        value = _finish_as(value, epilogue_scale, epilogue_bias, epilogue_flags, out.dtype.element_ty)
         tl.store(dst + lane, value, lane < N)
 
 
@@ -612,7 +612,8 @@ def scale(x, a, *, epilogue=IDENTITY_EPILOGUE):
     dynamic = isinstance(a, torch.Tensor)
     batch = a.numel() if dynamic else x.shape[0] if x.ndim == 3 else 1
     shape = (batch, t, n) if dynamic or x.ndim == 3 else (t, n)
-    out = torch.empty(shape, device=x.device, dtype=torch.float32)
+    dtype = torch.float64 if x.dtype == torch.float64 else torch.float32
+    out = torch.empty(shape, device=x.device, dtype=dtype)
     with _ROW_LOCK, torch.cuda.device(x.device):
         _cs_scale_kernel[(batch * t,)](
             x, a if dynamic else x, out, n, t, 0.0 if dynamic else a, x.stride(0) if x.ndim == 3 else 0,
@@ -627,6 +628,11 @@ def rank(x, *, ties, epilogue=IDENTITY_EPILOGUE):
     t, n = x.shape
     out = torch.empty(x.shape, dtype=x.dtype, device=x.device)
     average = ties == "average"
+    if x.dtype == torch.float64 and 4096 < n <= 8192:
+        from ._shared_rank import try_factor_rank
+
+        if try_factor_rank(x, out, average, epilogue):
+            return out
     if _HAS_GLUON_RANK and n <= _RANK_TILE_LIMIT.value and x.dtype == torch.float32:
         block = max(128, triton.next_power_of_2(n))
         if t and _use_rank_radix(x.device, n, t):
