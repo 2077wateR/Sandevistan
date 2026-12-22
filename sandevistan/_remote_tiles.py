@@ -262,6 +262,8 @@ class _Scores:
         self.pair_rank = shared_rank(program.worker.sm, n, "pair_rank64")
         self.targets = (shared_rank(program.worker.sm, n, "portfolio_order64")
                         if self.mask.dtype in (np.bool_, np.uint8) else None)
+        self.pair_portfolio = (shared_rank(program.worker.sm, n, "pair_portfolio_order64")
+                               if self.combined and not slots and self.pair_rank and self.targets else None)
         self.order = None
         if optimize:
             order = program.array(days * n, np.int32, fixed=True)
@@ -331,7 +333,16 @@ class _Scores:
         pearson, options = evaluation._pearson_plan(n)
         grid = length, _batch
         p.add(pearson, grid, factor, labels, ic, stride, n, length * n, 0, warps=8, **options)
-        self._rank_pair(factor, labels, self.x, length, reverse=False)
+        period = 1 if self.cache else self.period
+        begin = -first % period
+        rows = len(range(begin, length, period))
+        mask = _at(self.mask, first * n)
+        paired = rows and self.pair_portfolio
+        if paired:
+            p.add_shared(paired, grid, factor, labels, mask, self.x, self.ranks, self.counts,
+                         length, n, begin, period, rows)
+        else:
+            self._rank_pair(factor, labels, self.x, length, reverse=False)
         if self.order is not None:
             order, bounds = self.order
             p.add(_paired_returns, grid, self.x, _at(order, first * n), _at(bounds, first * n),
@@ -339,16 +350,14 @@ class _Scores:
         else:
             self._rank_pair(factor, labels, self.y, length, reverse=True)
         p.add(pearson, grid, self.x, self.y, ric, stride, n, length * n, length * n, warps=8, **options)
-        period = 1 if self.cache else self.period
-        begin = -first % period
-        rows = len(range(begin, length, period))
-        if rows and self.targets:
-            p.add_shared(self.targets, (rows, _batch), factor, _at(self.mask, first * n),
-                         self.ranks, self.counts, length, n, begin, period, rows, int(not self.combined))
-        elif rows:
-            p.add(_targets, (_Rows(rows), 1), factor, _at(self.mask, first * n), self.ranks, self.ranks,
-                  self.counts, length, n, begin, period, rows, BLOCK=self.rank_block,
-                  MASKED=True, TOP=not self.combined, warps=self.warps)
+        if rows and not paired:
+            if self.targets:
+                p.add_shared(self.targets, (rows, _batch), factor, mask,
+                             self.ranks, self.counts, length, n, begin, period, rows, int(not self.combined))
+            else:
+                p.add(_targets, (_Rows(rows), 1), factor, mask, self.ranks, self.ranks,
+                      self.counts, length, n, begin, period, rows, BLOCK=self.rank_block,
+                      MASKED=True, TOP=not self.combined, warps=self.warps)
         if self.cache:
             p.add(save_orders, grid, *self.cache, first, BLOCK=512)
         else:

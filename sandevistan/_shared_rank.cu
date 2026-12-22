@@ -255,13 +255,8 @@ void factor_rank64(const double *factor, double *out, i64 time, i64 width, i64 a
     }
 }
 #else
-extern "C" __global__ __launch_bounds__(THREADS, 1)
-void pair_rank64(const double *factor, const double *returns, double *out, i64 time, i64 width, i64 reverse) {
-    i64 row = blockIdx.y * time + blockIdx.x;
-    const double *x = factor + row * width;
-    const double *y = returns + blockIdx.x * width;
-    if (reverse) { const double *tmp = x; x = y; y = tmp; }
-    extern __shared__ u32 shared[];
+__device__ __forceinline__ void paired_ranks64(const double *x, const double *y, double *out,
+                                                 i64 width, u32 *shared) {
     int first = threadIdx.x / 32 * ITEMS * 32 + threadIdx.x % 32;
     u32 keys[ITEMS], ids[ITEMS];
     radix64(x, width, y, nullptr, false, true, keys, ids, shared);
@@ -274,8 +269,89 @@ void pair_rank64(const double *factor, const double *returns, double *out, i64 t
             int edges = bounds64(x, shared, pos, keys[j], ids[j]);
             rank = 0.5 * ((edges >> 16) + (edges & 65535) + 2);
         }
-        out[row * width + ids[j]] = rank;
+        out[ids[j]] = rank;
     }
+}
+
+extern "C" __global__ __launch_bounds__(THREADS, 1)
+void pair_rank64(const double *factor, const double *returns, double *out, i64 time, i64 width, i64 reverse) {
+    i64 row = blockIdx.y * time + blockIdx.x;
+    const double *x = factor + row * width;
+    const double *y = returns + blockIdx.x * width;
+    extern __shared__ u32 shared[];
+    paired_ranks64(reverse ? y : x, reverse ? x : y, out + row * width, width, shared);
+}
+
+extern "C" __global__ __launch_bounds__(THREADS, 1)
+void pair_portfolio_order64(const double *factor, const double *returns, const unsigned char *mask,
+                            double *out, int *ranks, int *counts,
+                            i64 time, i64 width, i64 start, i64 period, i64 rows) {
+    i64 day = blockIdx.x;
+    i64 offset = (blockIdx.y * time + day) * width;
+    const double *x = factor + offset;
+    const double *y = returns + day * width;
+    extern __shared__ u32 shared[];
+    if (day < start || (day - start) % period) {
+        paired_ranks64(x, y, out + offset, width, shared);
+        return;
+    }
+
+    int lane = threadIdx.x % 32, warp = threadIdx.x / 32;
+    int first = warp * ITEMS * 32 + lane;
+    const unsigned char *tradable = mask + day * width;
+    u32 keys[ITEMS], ids[ITEMS], eligible[ITEMS];
+    int edges[ITEMS];
+    radix64(x, width, nullptr, nullptr, false, true, keys, ids, shared);
+    #pragma unroll
+    for (int j = 0; j < ITEMS; ++j) {
+        int pos = first + j * 32;
+        u32 id = ids[j];
+        bool finite = keys[j] != FULL;
+        edges[j] = finite ? bounds64(x, shared, pos, keys[j], id) : 0;
+        // Two integer scans can share a word. Neither count exceeds SIZE.
+        eligible[j] = u32(finite && isfinite(y[id])) | (u32(finite && tradable[id]) << 16);
+    }
+    __syncthreads();  // Done reading sorted keys and ties; reuse the rank workspace.
+
+    u32 carry = 0;
+    #pragma unroll
+    for (int j = 0; j < ITEMS; ++j) {
+        u32 prefix = eligible[j];
+        #pragma unroll
+        for (int step = 1; step < 32; step *= 2) {
+            u32 previous = __shfl_up_sync(FULL, prefix, step);
+            if (lane >= step) prefix += previous;
+        }
+        shared[first + j * 32] = carry + prefix;
+        carry += __shfl_sync(FULL, prefix, 31);
+    }
+    if (lane == 0) shared[SIZE + warp] = carry;
+    __syncthreads();
+
+    u32 base = 0;
+    #pragma unroll
+    for (int w = 0; w < WARPS; ++w)
+        if (w < warp) base += shared[SIZE + w];
+    #pragma unroll
+    for (int j = 0; j < ITEMS; ++j) shared[first + j * 32] += base;
+    __syncthreads();
+
+    i64 row = blockIdx.y * rows + (day - start) / period;
+    #pragma unroll
+    for (int j = 0; j < ITEMS; ++j) {
+        int pos = first + j * 32;
+        if (pos >= width) continue;
+        double rank = __longlong_as_double(0x7ff8000000000000ll);
+        if (eligible[j] & 1) {
+            int lo = edges[j] >> 16, hi = edges[j] & 65535;
+            u32 left = lo ? shared[lo - 1] & 65535 : 0;
+            u32 right = shared[hi] & 65535;
+            rank = 0.5 * (left + right + 1);
+        }
+        out[offset + ids[j]] = rank;
+        ranks[row * width + ids[j]] = eligible[j] >> 16 ? int(shared[pos] >> 16) - 1 : -1;
+    }
+    if (threadIdx.x == 0) counts[row] = shared[SIZE - 1] >> 16;
 }
 #endif
 #elif defined(PORTFOLIO)

@@ -67,14 +67,14 @@ def _kernel(sm, warps, items, name):
             options.append(b"-DPERMUTE")
         elif name == "return_order64":
             options.append(b"-DORDER")
-        elif name not in ("ordered_spearman", "pair_rank64"):
+        elif name not in ("ordered_spearman", "pair_rank64", "pair_portfolio_order64"):
             raise ValueError(f"Unknown rank kernel {name}")
         # Each Studio job has a fresh process. Reuse Triton's atomic file
         # cache across jobs, including the compiler version in the key.
         version = str(_check(nvrtc.nvrtcVersion())).encode()
         key = hashlib.sha256(b"\0".join([source, version, *options])).hexdigest()
         files = get_cache_manager(key)
-        filename = name + ".cubin"
+        filename = ("pair_rank64" if name == "pair_portfolio_order64" else name) + ".cubin"
         if path := files.get_file(filename):
             image = Path(path).read_bytes()
         else:

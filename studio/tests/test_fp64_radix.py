@@ -101,7 +101,8 @@ def test_wide_double_radix_matches_stable_cpu_sort(width, monkeypatch):
 
 @pytest.mark.parametrize("width,algo,enabled", [(4096, "auto", False), (5951, "bitonic", False),
                                                  (5951, "auto", True)])
-def test_fp64_tile_dispatch_and_fallback(width, algo, enabled, monkeypatch):
+@pytest.mark.parametrize("mode", ["long_short", "top_k"])
+def test_fp64_tile_dispatch_and_fallback(width, algo, enabled, mode, monkeypatch):
     from types import SimpleNamespace
 
     from sandevistan import _shared_rank
@@ -119,7 +120,7 @@ def test_fp64_tile_dispatch_and_fallback(width, algo, enabled, monkeypatch):
     monkeypatch.setattr(p, "add", lambda fn, *args, **kw: triton_ops.append(fn.__name__))
     data = SimpleNamespace(fwd_ret=torch.empty((35, width), dtype=torch.float64),
                            tradable_mask=torch.empty((35, width), dtype=torch.bool))
-    scores = _Scores(p, data, 2, PortfolioConfig(mode="long_short", rebalance_every=5), True, 0)
+    scores = _Scores(p, data, 2, PortfolioConfig(mode=mode, rebalance_every=5), True, 0)
     stage = SimpleNamespace(is_batched=True, op="cs_rank", attrs={}, epilogues=())
     x, y = (p.array(32 * width, np.float64) for _ in range(2))
     _standalone(p, stage, [x], [y], (32, width), None)
@@ -127,7 +128,8 @@ def test_fp64_tile_dispatch_and_fallback(width, algo, enabled, monkeypatch):
     names = {args[1] for args in worker.pending}
     slow = {"_rank", "_targets", "_return_order"}
     if enabled:
-        assert names == {"factor_rank64", "portfolio_order64", "pair_rank64", "return_order64"}
+        rankers = {"pair_portfolio_order64"} if mode == "long_short" else {"portfolio_order64", "pair_rank64"}
+        assert names == {"factor_rank64", "return_order64"} | rankers
         assert slow.isdisjoint(triton_ops)
     else:
         assert not names
