@@ -17,22 +17,13 @@ async function checkPageMarker(p: Page, index: number) {
     'aria-current',
     'page',
   )
-  // A chart jump can replace all five page buttons before the old ones finish animating.
-  expect(await nav.locator('button[aria-current="page"]').count()).toBe(1)
-  await expect
-    .poll(() =>
-      nav.evaluate((el) => {
-        const marker = el.querySelector('span[aria-hidden]')!.getBoundingClientRect()
-        const active = el.querySelector('button[aria-current]')!.getBoundingClientRect()
-        const buttons = el.querySelectorAll('button')
-        return Math.max(
-          Math.abs(marker.x - active.x),
-          Math.abs(marker.y - active.y),
-          Math.abs(buttons[0].offsetTop - buttons[buttons.length - 1].offsetTop),
-        )
-      }),
-    )
-    .toBeLessThan(1)
+  const current = nav.locator('button[aria-current="page"]')
+  await expect(current).toHaveCount(1)
+  expect(await current.evaluate((el) => getComputedStyle(el).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)')
+  const tops = await nav
+    .locator('button')
+    .evaluateAll((buttons) => buttons.map((element) => element.getBoundingClientRect().top))
+  expect(new Set(tops).size).toBe(1)
 }
 
 test('数据库紧邻策略库，CSV 可搜索、定位、导出和用于回测', async ({ page: p }) => {

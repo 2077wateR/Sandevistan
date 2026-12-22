@@ -1389,6 +1389,16 @@ td .plain {
   font-size: 0.88rem;
   color: var(--muted);
 }
+.page-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.page-loading {
+  display: inline-flex;
+  inline-size: 14px;
+}
 .heatmap td {
   padding: 4px 5px;
   height: 60px;

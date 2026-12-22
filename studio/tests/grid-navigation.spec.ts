@@ -2,19 +2,19 @@ import { expect, test, type Page, type Route } from '@playwright/test'
 import { type Bootstrap, type RunView } from '../src/model.ts'
 
 const runId = 'grid-navigation'
-const rows = Array.from({ length: 21 }, (_, id) => {
-  const total = (id + 1) / 100
-  const gain = [0, total / 2, total]
-  return {
-    id,
-    params: { window: id + 3 },
-    metrics: { total, sharpe: 21 - id },
-    preview: gain,
-    curves: { gain, draw: [], daily: [], ic: [], rankIc: [], turnover: [] },
-    periods: { '2025': total, '2025-01': total },
-  }
-})
-const briefs = rows.map(({ id, params, metrics, preview }) => ({ id, params, metrics, preview }))
+const gridRows = (count: number) =>
+  Array.from({ length: count }, (_, id) => {
+    const total = (id + 1) / 100
+    const gain = [0, total / 2, total]
+    return {
+      id,
+      params: { window: id + 3 },
+      metrics: { total, sharpe: count - id },
+      preview: gain,
+      curves: { gain, draw: [], daily: [], ic: [], rankIc: [], turnover: [] },
+      periods: { '2025': total, '2025-01': total },
+    }
+  })
 
 function deferred() {
   let resolve!: () => void
@@ -30,12 +30,16 @@ async function openGrid(
     rowGate,
     pageGate,
     icGate,
+    count = 21,
   }: {
     rowGate?: Promise<void>
     pageGate?: Promise<void>
     icGate?: Promise<void>
+    count?: number
   },
 ) {
+  const rows = gridRows(count)
+  const briefs = rows.map(({ id, params, metrics, preview }) => ({ id, params, metrics, preview }))
   const boot: Bootstrap = await (await page.request.get('/api/bootstrap')).json()
   const config = {
     ...boot.defaults,
@@ -187,4 +191,50 @@ test('网格翻页保留滚动位置和分页焦点，包括只有一行的末�
   )
   await expect(page.locator('.grid-table tbody tr.selectable')).toHaveCount(1)
   expect(await scroll()).toBe(original)
+})
+
+test('翻页期间保留总数，页码与选中框不做位移动画', async ({ page }) => {
+  const gate = deferred()
+  await openGrid(page, { pageGate: gate.promise, count: 101 })
+  const pager = page.getByRole('navigation', { name: '报表分页' })
+  const footer = page.locator('.reports .pages')
+  const total = footer.getByText('共 101 组', { exact: true })
+  const buttons = pager.locator('button[data-page]')
+  const slots = () =>
+    buttons.evaluateAll((items) =>
+      items.map((item) => {
+        const rect = item.getBoundingClientRect()
+        return [rect.x, rect.y, getComputedStyle(item).transform]
+      }),
+    )
+  await expect(buttons).toHaveText(['1', '2', '3', '4', '5'])
+  const fourth = pager.getByRole('button', { name: '第 4 页', exact: true })
+  await fourth.scrollIntoViewIfNeeded()
+  const positions = await slots()
+  await fourth.click()
+  try {
+    await expect(footer.getByText('正在加载', { exact: true })).toBeVisible()
+    await expect(total).toBeVisible()
+    expect(await slots()).toEqual(positions)
+  } finally {
+    gate.resolve()
+  }
+  await expect(fourth).toHaveAttribute('aria-current', 'page')
+  await expect(fourth).toBeFocused()
+  await expect(buttons).toHaveText(['1', '2', '3', '4', '5'])
+  expect(await slots()).toEqual(positions)
+  await pager.getByRole('button', { name: '第 5 页', exact: true }).click()
+  await expect(pager.getByRole('button', { name: '第 5 页', exact: true })).toHaveAttribute(
+    'aria-current',
+    'page',
+  )
+  const next = pager.getByRole('button', { name: '下一页', exact: true })
+  await next.press('Enter')
+  await expect(pager.getByRole('button', { name: '第 6 页', exact: true })).toHaveAttribute(
+    'aria-current',
+    'page',
+  )
+  await expect(buttons).toHaveText(['6', '7', '8', '9', '10'])
+  expect(await slots()).toEqual(positions)
+  await expect(next).toBeFocused()
 })
