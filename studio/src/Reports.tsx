@@ -286,24 +286,31 @@ function GridTable({
     if (r == null) return -1
     return (l - r) * (order.direction === 'descending' ? -1 : 1)
   })
-  const { data, error, retry } = useStreamQuery<{ rows: Brief[]; count: number; offset: number }>(
+  const gridQuery = {
+    id: run.id,
+    window: rangeIndex,
+    limit: size,
+    ...order,
+    ...filter,
+    sharpe: filter.sharpe ? Number(filter.sharpe) : null,
+  }
+  const { data, previousData, error, retry } = useStreamQuery<{
+    rows: Brief[]
+    count: number
+    offset: number
+  }>(
     'runs/page',
-    run.paged
-      ? {
-          id: run.id,
-          window: rangeIndex,
-          offset: current * size,
-          limit: size,
-          ...order,
-          ...filter,
-          sharpe: filter.sharpe ? Number(filter.sharpe) : null,
-        }
-      : null,
+    run.paged ? { ...gridQuery, offset: current * size } : null,
     run.counts?.[rangeIndex],
+    false,
+    // Retain the displayed page only when the report, period, sort and filters match.
+    run.paged ? JSON.stringify(gridQuery) : undefined,
   )
-  const count = run.paged ? (data?.count ?? 0) : local.length
-  const page = data ? data.offset / size : Math.min(current, Math.max(0, Math.ceil(count / size) - 1))
-  const rows = run.paged ? (data?.rows ?? []) : local.slice(page * size, page * size + size)
+  const pageData = data ?? previousData
+  const loading = !!run.paged && !data && !error
+  const count = run.paged ? (pageData?.count ?? 0) : local.length
+  const page = pageData ? pageData.offset / size : Math.min(current, Math.max(0, Math.ceil(count / size) - 1))
+  const rows = run.paged ? (pageData?.rows ?? []) : local.slice(page * size, page * size + size)
   const header = (field: string, title: string) => {
     const direction = sort?.field === field ? sort.direction : undefined
     const { Icon, next, description } = sortActions[direction ?? 'default']
@@ -330,7 +337,10 @@ function GridTable({
   )
   return (
     <>
-      <TableScroll label={isIC ? tr('因子表现') : tr('参数组合表现')}>
+      <TableScroll
+        label={isIC ? tr('因子表现') : tr('参数组合表现')}
+        minRows={count > size ? size : undefined}
+      >
         <span role="status" className="sr-only">
           {tr(
             sort ? '按{0}{1}排列' : '默认按{0}{1}排列',
@@ -342,7 +352,7 @@ function GridTable({
             order.direction === 'ascending' ? tr('升序') : tr('降序'),
           )}
         </span>
-        <Table className="grid-table">
+        <Table className="grid-table" aria-busy={loading}>
           <TableCaption className="sr-only">
             {isIC ? tr('因子分析') : tr('网格回测结果')}
             {tr('，选择组合可同步切换曲线')}
@@ -405,6 +415,7 @@ function GridTable({
           </TableBody>
         </Table>
       </TableScroll>
+      {!!rows.length && <Pages count={count} index={page} size={size} change={setPage} loading={loading} />}
       {error ? (
         <div className="warning" role="alert">
           {error}
@@ -412,7 +423,7 @@ function GridTable({
             {tr('重试')}
           </button>
         </div>
-      ) : run.paged && !data ? (
+      ) : loading && !pageData ? (
         <p role="status" className="table-note">
           {tr('正在加载')}
         </p>
@@ -424,9 +435,7 @@ function GridTable({
             {tr('清空筛选')}
           </button>
         </Empty>
-      ) : (
-        <Pages count={count} index={page} size={size} change={setPage} />
-      )}
+      ) : null}
       {detail && (
         <Modal
           title={tr('组合 #{0}  ·  {1}', idLabel(detail.id), strategyName(run.config))}

@@ -8,10 +8,12 @@ export function TableScroll({
   label,
   children,
   className = '',
+  minRows,
 }: {
   label: string
   children: ReactNode
   className?: string
+  minRows?: number
 }) {
   const id = useId()
   const viewport = useRef<HTMLDivElement>(null)
@@ -46,6 +48,11 @@ export function TableScroll({
         id={id}
         className="table-frame"
         viewportClassName={'table-scroll ' + className}
+        viewportStyle={
+          minRows
+            ? { minBlockSize: `calc(var(--table-header-height) + ${minRows} * var(--table-row-height))` }
+            : undefined
+        }
         orientation="horizontal"
         label={label}
         fade={0}

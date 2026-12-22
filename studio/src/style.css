@@ -1042,6 +1042,7 @@ nav a[aria-current]::after {
   cursor: help;
 }
 .plot-shell {
+  position: relative;
   flex: 1;
   gap: 13px;
   padding: 18px 21px 19px;
@@ -1131,6 +1132,21 @@ nav a[aria-current]::after {
   fill: none;
   stroke-linejoin: round;
   stroke-linecap: round;
+}
+.plot-loading {
+  position: absolute;
+  inset-block-end: 52px;
+  inset-inline-end: 24px;
+  z-index: 1;
+  pointer-events: none;
+}
+.plot-loading .loading {
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 0.85rem;
 }
 .plot-bubble {
   position: absolute;
@@ -1255,6 +1271,10 @@ nav a[aria-current]::after {
 .grid-table thead th:not(:first-child) > button {
   scroll-margin-inline: 92px 78px;
 }
+:is(table, .table-scroll) {
+  --table-header-height: 41px;
+  --table-row-height: 48px;
+}
 table {
   border-collapse: separate;
   border-spacing: 0;
@@ -1267,7 +1287,7 @@ table {
 td,
 th {
   padding: 0 14px;
-  height: 48px;
+  height: var(--table-row-height);
   background: var(--surface);
   border-bottom: 1px solid var(--soft);
   font-weight: 470;
@@ -1283,7 +1303,7 @@ tr > :last-child {
   padding-right: 22px;
 }
 thead th {
-  height: 41px;
+  height: var(--table-header-height);
   color: var(--muted);
   background: var(--subtle);
   font-weight: 510;

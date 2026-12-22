@@ -150,11 +150,13 @@ export function Plot({
   row,
   mode,
   change,
+  loading = false,
 }: {
   run: Run
   row: Row
   mode: ChartMode
   change: (v: ChartMode) => void
+  loading?: boolean
 }) {
   const [ref, { width, height }] = useSize()
   const [hover, setHover] = useState<number | null>(null)
@@ -392,6 +394,11 @@ export function Plot({
         )}
         {primary.every((v) => v === null) && <span className="no-series">{tr('该区间无有效数据')}</span>}
       </div>
+      {loading && (
+        <div className="plot-loading">
+          <Loading label={tr('正在加载曲线')} />
+        </div>
+      )}
     </div>
   )
 }
@@ -494,11 +501,11 @@ export function Performance({
           </button>
         </div>
       )}
-      {loading && <Loading label={tr('正在加载曲线')} />}
+      {loading && !row && <Loading label={tr('正在加载曲线')} />}
       {run && row ? (
         <>
           <MetricsStrip row={row} signals={run.config.mode === 'signals'} />
-          <Plot run={run} row={row} mode={mode} change={change} />
+          <Plot run={run} row={row} mode={mode} change={change} loading={loading} />
         </>
       ) : (
         !loading &&
