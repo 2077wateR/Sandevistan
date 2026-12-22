@@ -182,7 +182,7 @@ test('窄屏主导航和行情分组能切换，失败的明细请求可重试',
     await expect(ranges.last().locator('time').first()).toBeInViewport({ ratio: 1 })
     await expect(ranges.last().locator('time').last()).toBeInViewport({ ratio: 1 })
   }
-  await expect(p.getByRole('button', { name: /模拟市场/ })).toHaveCount(0)
+  await expect(p.getByRole('button', { name: /模拟市场/ })).toBeVisible()
   await p.getByRole('radio', { name: '港股' }).check()
   await expect(p.locator('.db-main')).toContainText('港股暂无行情')
   await p.getByRole('button', { name: /亚洲市场 ETF/ }).click()

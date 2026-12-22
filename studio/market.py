@@ -76,10 +76,10 @@ def calendar_days(cfg, formula):
     return [last - start for _, start, last in plan_ranges(cfg, formula, dates)]
 
 
-def dataset_meta(key, label, dates, count, fields):
+def dataset_meta(key, label, dates, count, fields, *, min_count=2):
     if len(dates) < 3 or np.isnat(dates).any() or not (dates[1:] > dates[:-1]).all():
         raise ValueError("行情至少要有三个不同的有效交易日，日期必须严格递增")
-    if count < 2:
+    if count < min_count:
         raise ValueError("请至少提供两个标的")
     return {
         "id": key,

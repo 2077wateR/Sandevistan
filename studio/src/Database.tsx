@@ -19,6 +19,7 @@ import {
 } from 'lucide-react'
 import { api, download, message, pct, singleInstrument, tone, type Dataset } from './model.ts'
 import {
+  marketDatasetCatalog,
   userDatasets,
   marketGroups,
   type ListingMarket,
@@ -85,8 +86,8 @@ export default function DatabasePage({ datasets, current, references, removed, i
   const navigation = useRef<HTMLElement>(null)
   const library = useStockCatalog(datasets)
   const checks = useStockChecks<Stock>()
-  const collections = userDatasets(datasets)
-  const [id, change] = useState(() => collections.find((d) => d.id === current)?.id)
+  const collections = marketDatasetCatalog(datasets)
+  const [id, change] = useState(() => userDatasets(datasets).find((d) => d.id === current)?.id)
   const source = collections.find((d) => d.id === id)
   const groups = marketGroups()
   const [chosen, choose] = useState<ListingMarket>()
