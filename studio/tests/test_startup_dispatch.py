@@ -185,9 +185,12 @@ def test_taper_is_once_per_run_but_packets_cannot_cross_a_window(adaptive):
         assert q.left == [remaining[0] - extra, remaining[1]] and q.remaining == sum(q.left)
         return extra
 
-    assert offered([1500, 4000]) == 120
-    assert 0 < offered([1500, 0]) < 120
-    assert offered([1200, 0]) == offered([50, 4000]) == 0
+    # 200 rows/s for 0.75 seconds of work plus two 0.05-second refills.
+    assert offered([1500, 4000]) == 170
+    assert 0 < offered([1500, 0]) < 170
+    assert offered([400, 0]) == 0
+    assert offered([50, 4000]) == 25
+    assert offered([14, 4000]) == 0
 
 
 @pytest.mark.parametrize("group", [1, 3, 8, 9, 15, 16, 17, 25, 32])
@@ -252,8 +255,8 @@ def test_refill_delay_changes_packet_budget_and_tapers_at_the_end(tmp_path, monk
     fast = offer(3800, .005, .01)
     assert fast < offer(3800, .2, .01) <= 256
     assert fast < offer(3800, .005, .35) <= 256
-    assert 0 < offer(1500, .005, .01) < fast
-    assert offer(650, .005, .01) == 0
+    assert 0 < offer(650, .005, .01) < offer(1500, .005, .01) < fast
+    assert offer(1, .005, .01) == 0
 
 
 def test_steady_rate_weights_completed_work_not_short_reply_bursts():
@@ -309,9 +312,9 @@ def test_drain_counts_rows_in_transit_and_keeps_a_packet_free_for_peers():
         q.remaining = q.left[0] = left
         return q.reserve_next(1, 0, outstanding=outstanding)
 
-    assert offer(1100, 100) == 0
-    assert offer(1100, 300) > 0
-    assert offer(80, 1200) == 0
+    assert offer(300, 100) == 0  # Exactly one second for a 400-row/s pool.
+    assert 0 < offer(300, 300) <= 150
+    assert offer(14, 1200) == 0
 
 
 def test_smart_last_claim_accounts_for_a_busy_peer():
