@@ -87,7 +87,9 @@ def _kernel(sm, warps, items, name):
 
 
 def shared_rank(sm, width, name="ordered_spearman"):
-    if not 4096 < width <= 8192 or sm < 75 or getenv("SANDEVISTAN_RANK_ALGO", "auto") != "auto":
+    # The FP64 path already improves native Studio sweeps at 2,048 columns.
+    min_width = 2048 if name.endswith("64") else 4097
+    if not min_width <= width <= 8192 or sm < 75 or getenv("SANDEVISTAN_RANK_ALGO", "auto") != "auto":
         return None
     items = 12 if width <= 6144 else 16
     stripe = 32 * items

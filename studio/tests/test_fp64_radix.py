@@ -24,7 +24,7 @@ def _reference(values, keep):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-@pytest.mark.parametrize("width", [4097, 5951, 6144, 6145, 8192])
+@pytest.mark.parametrize("width", [2048, 4096, 4097, 5951, 6144, 6145, 8192])
 def test_wide_double_radix_matches_stable_cpu_sort(width, monkeypatch):
     driver = pytest.importorskip("cuda.bindings.driver")
     nvrtc = pytest.importorskip("cuda.bindings.nvrtc")
@@ -99,8 +99,11 @@ def test_wide_double_radix_matches_stable_cpu_sort(width, monkeypatch):
             np.testing.assert_array_equal(ranks[b, r].cpu(), expected)
 
 
-@pytest.mark.parametrize("width,algo,enabled", [(4096, "auto", False), (5951, "bitonic", False),
-                                                 (5951, "auto", True)])
+@pytest.mark.parametrize("width,algo,enabled", [
+    (1024, "auto", False), (2047, "auto", False), (2048, "auto", True),
+    (4096, "auto", True), (4096, "bitonic", False), (4096, "radix", False),
+    (5951, "bitonic", False), (5951, "auto", True),
+])
 def test_fp64_tile_dispatch_and_fallback(width, algo, enabled, monkeypatch):
     from types import SimpleNamespace
 

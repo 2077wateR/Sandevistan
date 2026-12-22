@@ -18,6 +18,8 @@ def test_rank_dispatch_is_bounded_and_can_be_disabled(monkeypatch):
     assert shared.shared_rank(75, 4096) is None
     assert shared.shared_rank(70, 5718) is None
     assert shared.shared_rank(89, 8193) is None
+    assert shared.shared_rank(70, 2048, "factor_rank64") is None
+    assert shared.shared_rank(89, 8193, "factor_rank64") is None
     tiles = set()
     for width in range(4097, 8193):
         arch, warps, items, name = shared.shared_rank(75, width, "portfolio_order")
