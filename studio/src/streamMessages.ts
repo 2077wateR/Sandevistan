@@ -83,6 +83,13 @@ export const streamMessages = {
     '백테스트 완료 후 전체 그리드를 내보내세요.',
     'バックテスト完了後に全件をエクスポートできます。',
   ],
+  '导出已完成 CSV': ['Export completed CSV', '완료 결과 CSV 내보내기', '完了分の CSV を出力'],
+  已完成网格: ['completed_grid', '완료그리드', '完了グリッド'],
+  导出包含全部已保存组合: [
+    'The export includes all saved combinations.',
+    '저장된 모든 조합을 내보냅니다.',
+    '保存済みの全組み合わせを出力します。',
+  ],
   正在分批保存回测结果: ['Saving results in batches', '배치별로 결과 저장 중', '結果をバッチごとに保存中'],
   '回测已暂停，进度已保存': [
     'Backtest paused. Progress saved.',

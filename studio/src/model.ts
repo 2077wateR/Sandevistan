@@ -711,22 +711,56 @@ export function periodsCsv(run: RunView) {
   ])
 }
 
-export function exportCsv(run: RunView, row: Row, tab: Exclude<Tab, 'trades'>, rangeIndex = 0) {
+export function exportCsv(run: RunView, row: Row | undefined, tab: Exclude<Tab, 'trades'>, rangeIndex = 0) {
   const range = dateWindows(run.config)[rangeIndex]
   const suffix = run.extraResults?.length ? '_' + range.start + '_' + range.end : ''
+  const strategy = strategyName(run.config)
+  const part = periodView(run, rangeIndex)
+  if (tab === 'days' || tab === 'months') {
+    if (!row) return
+    const id = idLabel(row.id)
+    const scope = tab === 'days' ? tr('逐日明细_{0}', id) : tr('月度收益_{0}', id)
+    const { benchmark } = part
+    const values =
+      tab === 'days'
+        ? [
+            [
+              tr('日期'),
+              tr('累计收益'),
+              ...(benchmark ? [tr('等权基准累计收益')] : []),
+              tr('当日收益'),
+              ...(benchmark ? [tr('等权基准当日收益')] : []),
+              tr('回撤'),
+              tr('换手率'),
+              ...(run.config.mode === 'signals' ? [] : ['IC', 'Rank IC']),
+            ],
+            ...part.dates.map((d, i) => [
+              d,
+              row.curves.gain[i],
+              ...(benchmark ? [benchmark.gain[i]] : []),
+              row.curves.daily[i],
+              ...(benchmark ? [benchmark.daily[i]] : []),
+              row.curves.draw[i],
+              row.curves.turnover[i],
+              ...(run.config.mode === 'signals' ? [] : [row.curves.ic[i], row.curves.rankIc[i]]),
+            ]),
+          ]
+        : [[tr('期间'), tr('收益率')], ...Object.entries(row.periods)]
+    download(csvText(values), strategy + '_' + scope + suffix + '.csv', 'text/csv;charset=utf-8')
+    return
+  }
+  if (tab === 'grid' && !(run.counts?.[rangeIndex] ?? part.rows.length)) return
   const scope = {
-    grid: tr('全量网格'),
+    grid: run.stream && run.state !== 'done' ? tr('已完成网格') : tr('全量网格'),
     heat: tr('参数热图_全量网格'),
     ic: tr('因子分析'),
-    days: tr('逐日明细_{0}', idLabel(row.id)),
-    months: tr('月度收益_{0}', idLabel(row.id)),
   }
   const name =
     tab === 'ranges'
-      ? tr('{0}_时段对比_全量网格.csv', strategyName(run.config))
-      : strategyName(run.config) + '_' + scope[tab] + suffix + '.csv'
-  if (run.paged && tab !== 'days' && tab !== 'months') {
-    if (run.state !== 'done') return
+      ? tr('{0}_时段对比_全量网格.csv', strategy)
+      : strategy + '_' + scope[tab] + suffix + '.csv'
+  if (run.paged) {
+    if (tab !== 'grid' && run.state !== 'done') return
     const link = document.createElement('a')
     link.download = name
     const query = new URLSearchParams({ window: String(rangeIndex), view: tab, lang: locale })
@@ -738,47 +772,17 @@ export function exportCsv(run: RunView, row: Row, tab: Exclude<Tab, 'trades'>, r
     download(periodsCsv(run), name, 'text/csv;charset=utf-8')
     return
   }
-  run = periodView(run, rangeIndex)
   const headers = reportFields(run.config.mode)
   const fields = tab === 'ic' ? headers.filter((x) => x.includes('ic') || x.includes('days')) : headers
   const axes = run.config.axes.map((a) => a.name)
-  let values: (string | number | null)[][]
-  if (tab === 'days') {
-    const { benchmark } = run
-    values = [
-      [
-        tr('日期'),
-        tr('累计收益'),
-        ...(benchmark ? [tr('等权基准累计收益')] : []),
-        tr('当日收益'),
-        ...(benchmark ? [tr('等权基准当日收益')] : []),
-        tr('回撤'),
-        tr('换手率'),
-        ...(run.config.mode === 'signals' ? [] : ['IC', 'Rank IC']),
-      ],
-      ...run.dates.map((d, i) => [
-        d,
-        row.curves.gain[i],
-        ...(benchmark ? [benchmark.gain[i]] : []),
-        row.curves.daily[i],
-        ...(benchmark ? [benchmark.daily[i]] : []),
-        row.curves.draw[i],
-        row.curves.turnover[i],
-        ...(run.config.mode === 'signals' ? [] : [row.curves.ic[i], row.curves.rankIc[i]]),
-      ]),
-    ]
-  } else if (tab === 'months') {
-    values = [[tr('期间'), tr('收益率')], ...Object.entries(row.periods)]
-  } else {
-    values = [
-      [tr('组合'), ...axes.map((name) => 'param__' + name), ...fields],
-      ...run.rows.map((r) => [
-        r.id + 1,
-        ...axes.map((k) => r.params[k]),
-        ...fields.map((key) => r.metrics[key]),
-      ]),
-    ]
-  }
+  const values = [
+    [tr('组合'), ...axes.map((name) => 'param__' + name), ...fields],
+    ...part.rows.map((r) => [
+      r.id + 1,
+      ...axes.map((k) => r.params[k]),
+      ...fields.map((key) => r.metrics[key]),
+    ]),
+  ]
   download(csvText(values), name, 'text/csv;charset=utf-8')
 }
 export function download(data: string, name: string, type: string) {

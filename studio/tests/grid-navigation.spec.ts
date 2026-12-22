@@ -30,12 +30,16 @@ async function openGrid(
     rowGate,
     pageGate,
     icGate,
+    initialRowGate,
     count = 21,
+    state = 'done',
   }: {
     rowGate?: Promise<void>
     pageGate?: Promise<void>
     icGate?: Promise<void>
+    initialRowGate?: Promise<void>
     count?: number
+    state?: RunView['state']
   },
 ) {
   const rows = gridRows(count)
@@ -51,10 +55,10 @@ async function openGrid(
     id: runId,
     config,
     source: boot.datasets[0],
-    state: 'done',
+    state,
     stream: true,
     paged: true,
-    count: rows.length,
+    count: state === 'done' ? rows.length : rows.length + 1,
     counts: [rows.length],
     bestId: 0,
     rows: [],
@@ -72,6 +76,7 @@ async function openGrid(
   await page.route('**/api/runs/' + runId, (route) => route.fulfill({ json: run }))
   await page.route('**/api/runs/row', async (route) => {
     const { index } = route.request().postDataJSON()
+    if (index === 0) await initialRowGate
     if (index === 1) await rowGate
     await route.fulfill({ json: rows[index] })
   })
@@ -94,6 +99,29 @@ async function openGrid(
   await page.goto('/')
   await expect(page.getByRole('button', { name: '查看组合 01', exact: true })).toBeVisible()
 }
+
+test('暂停的网格可以直接下载所有已保存组合', async ({ page }) => {
+  const detail = deferred()
+  try {
+    await openGrid(page, { initialRowGate: detail.promise, state: 'paused' })
+    await page.evaluate(() => {
+      // Chromium sends anchor downloads outside Playwright's page request routing.
+      const click = HTMLAnchorElement.prototype.click
+      HTMLAnchorElement.prototype.click = function () {
+        if (this.download && this.href.includes('/export?')) {
+          document.body.dataset.downloadUrl = this.href
+          document.body.dataset.downloadName = this.download
+        } else click.call(this)
+      }
+    })
+    await page.getByRole('button', { name: '导出已完成 CSV', exact: true }).press('Enter', { timeout: 5000 })
+    const body = page.locator('body')
+    await expect(body).toHaveAttribute('data-download-url', /grid-navigation\/export\?window=0&view=grid/)
+    await expect(body).toHaveAttribute('data-download-name', /_已完成网格\.csv$/)
+  } finally {
+    detail.resolve()
+  }
+})
 
 test('换组合等待曲线时，图表的位置和尺寸保持稳定', async ({ page }) => {
   const gate = deferred()

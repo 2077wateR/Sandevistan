@@ -467,9 +467,11 @@ def export_rows(db, window, view, locale):
     """Stream the unfiltered grid to the download without retaining a large CSV or loading curves."""
     meta = _info(db)
     windows = requested_ranges(meta["config"])
-    if meta["state"] != "done" or view not in ("grid", "ic", "ranges", "heat"):
+    if view not in ("grid", "ic", "ranges", "heat") or (view != "grid" and meta["state"] != "done"):
         raise ValueError("请在回测完成后导出全量网格")
     _index(window, len(windows))
+    if view == "grid" and not db.execute("SELECT 1 FROM ranking WHERE w=? LIMIT 1", (window,)).fetchone():
+        raise ValueError("此时段暂无已保存结果")
     labels = _CSV_LABELS.get(locale, _CSV_LABELS["zh-CN"])
     axes = [a["name"] for a in meta["config"]["axes"]]
     fields = [f for f in FIELDS if view != "ic" or "ic" in f or "days" in f]
