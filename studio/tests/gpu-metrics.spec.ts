@@ -209,3 +209,84 @@ test('慢请求不叠加，重新检测后丢弃旧读数，已撤销的授权�
   expect(revoked).toBe(1)
   expect(count).toBe(2)
 })
+
+test('打开已保存的回测、返回策略工作台和刷新后可查看同一份 GPU 曲线', async ({ page }) => {
+  const info = await (await page.request.get('/api/bootstrap')).json()
+  const startedAt = Date.UTC(2026, 0, 5, 12)
+  const record = {
+    id: 'recorded-gpu-run',
+    time: new Date(startedAt + 131_000).toISOString(),
+    config: { ...info.defaults, name: '显卡曲线回测', code: 'score = close', axes: [] },
+    source: info.datasets[0],
+    device: 'GPU',
+    node: null,
+    seconds: 131,
+    count: 1,
+    best: { total: 0.1, sharpe: 2 },
+    params: {},
+    dates: ['2026-01-05', '2026-01-06'],
+    benchmark: null,
+    rows: [{ id: 0, params: {}, metrics: { total: 0.1, sharpe: 2 }, curves: { gain: [0, 0.1] } }],
+  }
+  const legacy = { ...record, id: 'legacy-gpu-run', config: { ...record.config, name: '早期回测' } }
+  await page.route('**/api/bootstrap', (route) =>
+    route.fulfill({ json: { ...info, job: null, nodes: [], history: [record, legacy] } }),
+  )
+  await page.route('**/api/runs/' + record.id, (route) => route.fulfill({ json: record }))
+  await page.route('**/api/runs/' + legacy.id, (route) => route.fulfill({ json: legacy }))
+  await page.route('**/api/runs/' + legacy.id + '/gpu-history', (route) => route.fulfill({ json: null }))
+  let reads = 0
+  await page.route('**/api/runs/' + record.id + '/gpu-history', (route) => {
+    reads++
+    return route.fulfill({
+      json: {
+        id: record.id,
+        startedAt,
+        at: startedAt + 131_000,
+        cards: [
+          {
+            node: '采样节点',
+            ordinal: 1,
+            points: [
+              { at: startedAt, load: 0, memory: 25 },
+              { at: startedAt + 1000, load: 30, memory: 25 },
+              { at: startedAt + 130_000, load: 77, memory: 50, breakBefore: true },
+            ],
+          },
+        ],
+      },
+    })
+  })
+  let liveRequests = 0
+  await page.route('**/api/jobs/gpu-metrics', (route) => {
+    liveRequests++
+    return route.fulfill({ json: { cards: [] } })
+  })
+  await page.goto('/#history')
+  const go = async (name: string) => {
+    const link = page.getByRole('link', { name, exact: true })
+    if (!(await link.isVisible())) await button(page, '导航菜单').click()
+    await link.click()
+  }
+  const chart = page.getByRole('region', { name: '回测 GPU 监控' })
+  const row = (name: string) => page.getByRole('row').filter({ hasText: name })
+  await row('显卡曲线回测').getByRole('button', { name: '打开' }).click()
+  await expect(chart).toContainText('采样节点 · GPU 1')
+  await expect(chart).toContainText('77.0%')
+  await expect(chart.locator('polyline')).toHaveCount(2)
+  const explore = chart.getByRole('slider', { name: /按时间查看采样/ })
+  await explore.press('Home')
+  await expect(chart.locator('[data-series="load"] b')).toHaveText('0.0%')
+  await go('回测记录')
+  await expect(chart).toHaveCount(0)
+  await go('策略工作台')
+  await expect(chart).toContainText('77.0%')
+  await page.reload()
+  await expect(chart).toContainText('77.0%')
+  expect(reads).toBeGreaterThanOrEqual(3)
+  await go('回测记录')
+  await row('早期回测').getByRole('button', { name: '打开' }).click()
+  await expect(page.locator('.metrics')).toBeVisible()
+  await expect(chart).toHaveCount(0)
+  expect(liveRequests).toBe(0)
+})

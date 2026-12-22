@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 
 import pytest
 
-from studio import jobs, server, worker
+from studio import gpu_history, jobs, server, worker
 from studio.formula import Formula
 from studio.templates import default_config
 
@@ -89,6 +89,52 @@ def test_formula_builder_releases_inputs_without_cyclic_collection():
     finally:
         if enabled:
             gc.enable()
+
+
+def test_job_saves_gpu_history_before_done_without_browser_polling(local, monkeypatch):
+    scheduler, _ = local
+    monkeypatch.setattr(server, "SCHEDULER", scheduler)
+    sampled = Event()
+    ticks = []
+
+    def sample(targets, started_at):
+        assert targets == ((None, 0, "a"),)
+        at = started_at + len(ticks) * 500
+        ticks.append(at)
+        if len(ticks) == 2:
+            sampled.set()
+        return {"at": at, "cards": [{"reading": {
+            "sampledAt": at, "used": 0, "total": 8, "utilization": 25,
+        }}]}
+
+    execute = scheduler._worker
+
+    def run_after_readings(*args):
+        assert sampled.wait(timeout=3)
+        return execute(*args)
+
+    monkeypatch.setattr(scheduler, "_sample_gpu", sample)
+    monkeypatch.setattr(scheduler, "_worker", run_after_readings)
+    identifier = submit(scheduler, "saved monitoring")
+    wait(lambda: scheduler.status(identifier)["state"] == "done")
+    wait(lambda: scheduler.active is None)
+    with server.ThreadingHTTPServer(("127.0.0.1", 0), server.Handler) as http:
+        task = Thread(target=http.serve_forever, daemon=True)
+        task.start()
+        try:
+            url = f"http://127.0.0.1:{http.server_port}/api/runs/{identifier}/gpu-history"
+            with urlopen(url, timeout=5) as response:
+                history = json.load(response)
+        finally:
+            http.shutdown()
+            task.join(timeout=5)
+    assert history["id"] == identifier
+    card, = history["cards"]
+    assert "key" not in card and card["ordinal"] == 0
+    assert card["points"][:2] == [{"at": at, "load": 25, "memory": 0} for at in ticks[:2]]
+    base = jobs.run_path(identifier)
+    jobs.remove_run(identifier)
+    assert not base.with_suffix(gpu_history.SUFFIX).exists()
 
 
 def test_reuse_only_matching_device_and_live_worker(local, monkeypatch):

@@ -15,6 +15,7 @@ from . import (
     ai_settings,
     assistant,
     devices,
+    gpu_history,
     market,
     risk_free,
     stocks,
@@ -44,9 +45,9 @@ _WEB_TYPES = {
     ".svg": "image/svg+xml",
     ".woff2": "font/woff2",
 }
-SCHEDULER = Scheduler()
-MARKET_TASKS = MarketTasks()
 GPU_METRICS = GpuMetrics()
+SCHEDULER = Scheduler(GPU_METRICS.read_job)
+MARKET_TASKS = MarketTasks()
 logger = logging.getLogger(__name__)
 
 
@@ -367,6 +368,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.respond(mining.detail(SCHEDULER, path.removeprefix("/api/mining/")))
             if path.startswith("/api/runs/"):
                 key = path.removeprefix("/api/runs/")
+                if key.endswith("/gpu-history"):
+                    return self.respond(gpu_history.report(run_path(key.removesuffix("/gpu-history"))))
                 if key.endswith("/export"):
                     return self.export(run_path(key.removesuffix("/export")).with_suffix(".sqlite"))
                 file = run_path(key)
@@ -443,6 +446,6 @@ def serve(port, dev=False):
         except KeyboardInterrupt:
             pass
         finally:
+            SCHEDULER.close()
             GPU_METRICS.reap(close=True)
             MARKET_TASKS.close()
-            SCHEDULER.close()
