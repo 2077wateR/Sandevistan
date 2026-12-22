@@ -13,7 +13,7 @@ _PORTFOLIO = {"name", "feeBps", "rebalance", "topK", "longPct", "shortPct"}
 
 
 def window_key(cfg, formula, origin, device):
-    if (formula.signals or cfg.get("extraRanges") or len(formula.combos) > 4096
+    if (formula.signals or cfg.get("runtimePeriods") or cfg.get("extraRanges") or len(formula.combos) > 4096
             or not formula.static or formula.static != set(formula.params)
             or os.environ.get("SDV_STUDIO_FACTOR_CACHE") == "0"):
         return None

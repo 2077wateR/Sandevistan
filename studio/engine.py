@@ -7,6 +7,7 @@ import time
 from collections import defaultdict
 from contextlib import ExitStack
 from datetime import date
+from functools import partial
 from itertools import islice, pairwise
 
 from . import parallel, remote_package, risk_free
@@ -14,6 +15,17 @@ from .devices import supports_cuda
 from .formula import Formula, number
 from .market import MAX_RANGES, REPLICA_REQUIRED, load_market, requested_ranges
 from .templates import DEFAULT_SELECTION, DEFAULT_TOP_K
+
+
+def _factor_operator(sdv, op, *args):
+    if op == "macd":
+        return sdv.macd(*args)[2]
+    if op == "cs_rank_avg":
+        return sdv.cs_rank(*args, ties="average")
+    if op == "finite_or_zero":
+        (value,) = args
+        return sdv.where(sdv.le(sdv.abs(value), float.fromhex("0x1.fffffffffffffp1023")), value, 0.0)
+    return getattr(sdv, op)(*args)
 
 
 def strategy_config(cfg, formula):
@@ -121,6 +133,12 @@ def validate(cfg, *, stream=False):
         raise ValueError("请选择 Top K 多头、按比例多空或条件交易")
     if type(cfg.get("useBenchmark", True)) is not bool:
         raise ValueError("对照基准设置无效")
+    if type(cfg.get("runtimePeriods", False)) is not bool:
+        raise ValueError("运行时周期设置无效")
+    formula.period_slots = formula.runtime_periods() if cfg.get("runtimePeriods", False) else None
+    history = cfg.get("warmupBars", 0)
+    if type(history) is not int or not 0 <= history <= 4096:
+        raise ValueError("预热交易日应为 0 至 4096 之间的整数")
     risk_free.validate_selection(cfg.get("riskFreeCurve", "auto"))
     if cfg["mode"] == "long_short" or (not formula.portfolio and ("longPct" in cfg or "shortPct" in cfg)):
         selection_percentages(cfg)
@@ -281,6 +299,7 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
         raise ValueError("流式回测需要双向任务队列")
     formula = validate(cfg, stream=emit is not None)
     cfg = strategy_config(cfg, formula)
+    runtime_periods = formula.period_slots
     windows = requested_ranges(cfg)
     count = len(formula.combos)
     if shard is not None and (not isinstance(shard, list) or len(shard) != 2):
@@ -432,6 +451,7 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
                 panels=panels, emit=emit, reuse_stats=reuse_stats, binary_curves=binary_curves,
                 prefetch=(lambda w=i: claim(w, ahead=True)) if worker and emit is not None and prefetch else None,
                 cached=cached, stats=session.stats if session is not None else None,
+                runtime_periods=runtime_periods,
             )
             del panels
             if emit is None:
@@ -462,6 +482,11 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
             **({"packageReused": worker.reused, "transfer": reuse_stats} if worker else {}),
             **({"reuse": session.stats} if session is not None else {}),
         }
+        if runtime_periods is not None:
+            result["periodExecution"] = {
+                key: reuse_stats.get(key, 0) for key in
+                ("periodFormulaBuilds", "periodPlanBuilds", "periodProgramBuilds", "periodBinds", "returnOrderBuilds")
+            }
         if emit is not None:
             return dict(result, shard=shard, completed=completed)
         if shard is not None:
@@ -545,10 +570,7 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
     # Wrap raw leaves in lazy expressions even for formulas such as close / open.
     inputs = {field: sdv.Expr("input", attrs={"tensor": raw[field]}) for field in formula.fields}
 
-    def call(op, *args):
-        if op == "macd":
-            return sdv.macd(*args)[2]
-        return getattr(sdv, op)(*args)
+    call = partial(_factor_operator, sdv)
 
     resident = None
     period_grid = None
@@ -596,6 +618,7 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
         if arguments.keys() != formula.params.keys():
             raise ValueError("Experimental period grids require all axes to be bounded period slots")
         expr = formula.build(inputs, arguments, call)
+        reuse_stats["periodFormulaBuilds"] = reuse_stats.get("periodFormulaBuilds", 0) + 1
         if cfg["lag"]:
             expr = sdv.delay(expr, cfg["lag"])
         if sdv.infer_lookback(expr) > start:

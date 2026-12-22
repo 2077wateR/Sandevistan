@@ -39,7 +39,7 @@ def requested_ranges(cfg):
 
 def plan_ranges(cfg, formula, dates):
     """Validate the entire job on the trading calendar before computing any grid."""
-    warmup = formula.warmup + cfg["lag"] + int("returns" in formula.fields)
+    warmup = max(cfg.get("warmupBars", 0), formula.warmup + cfg["lag"] + int("returns" in formula.fields))
     plans = []
     for index, window in enumerate(requested_ranges(cfg)):
         begin, end = window["start"], window["end"]

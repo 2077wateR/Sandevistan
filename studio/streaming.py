@@ -440,7 +440,9 @@ class Pipeline:
                     stats["refillSeconds"] = round(self.guided.refill[rank], 6)
             stats.update(total=lane["done"], device=result["device"], seconds=result["seconds"])
             if not node or "package" in request:
-                stats.update({k: result[k] for k in ("workSeconds", "workCells", "transfer", "packageReused", "reuse") if k in result})
+                stats.update({k: result[k] for k in (
+                    "workSeconds", "workCells", "transfer", "packageReused", "reuse", "periodExecution",
+                ) if k in result})
             lanes.append(stats)
         active = [lane for lane in lanes if lane["done"]]
         if self.guided:

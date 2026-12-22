@@ -12,8 +12,10 @@ FIELDS = ("open", "high", "low", "close", "volume", "amount", "returns", "vwap")
 # Each signature accepts panels (x), panel/scalar values (v) or fixed periods (p).
 FUNCTIONS = {
     "cs_rank": ("x", "截面百分位排名，按列顺序处理相同值"),
+    "cs_rank_avg": ("x", "截面百分位排名，给并列值分配平均名次"),
     "cs_zscore": ("x", "截面标准化"),
     "cs_demean": ("x", "减去截面均值"),
+    "cs_scale": ("x", "按截面绝对值之和缩放"),
     "delay": ("xp", "向后滞后 p 期"),
     "diff": ("xp", "与 p 期前的差值"),
     "pct_change": ("xp", "过去 p 期的涨跌幅"),
@@ -23,12 +25,14 @@ FUNCTIONS = {
     "rolling_max": ("xp", "过去 p 期最大值"),
     "rolling_min": ("xp", "过去 p 期最小值"),
     "rolling_corr": ("xxp", "两个序列在窗口内的相关系数"),
+    "decay_linear": ("xp", "按时间递增权重计算滚动加权均值"),
     "ema": ("xp", "指数移动平均"),
     "macd": ("xppp", "MACD 柱值，依次为价格、快线、慢线和信号周期"),
     "cross_up": ("vv", "上穿，前一期不高于、当期高于另一序列或阈值"),
     "cross_down": ("vv", "下穿，前一期不低于、当期低于另一序列或阈值"),
     "rsi": ("xp", "相对强弱指标"),
     "where": ("xvv", "按条件选择第二或第三个值"),
+    "finite_or_zero": ("x", "将缺失和无穷值替换为零"),
     "abs": ("x", "绝对值"),
     "sign": ("x", "符号"),
     "log": ("x", "自然对数"),
@@ -382,7 +386,7 @@ class Formula:
                     if max(periods[0]) > min(periods[1]) and ast.dump(args[1]) != ast.dump(args[2]):
                         self.fail(n, "MACD 每个组合都应满足快线周期 ≤ 慢线周期")
                     delta = max(periods[1]) + max(periods[2]) - 2
-                elif fn.startswith("rolling_") or fn == "ema":
+                elif fn.startswith("rolling_") or fn in ("ema", "decay_linear"):
                     if fn in ("rolling_std", "rolling_corr") and min(periods[0]) < 2:
                         self.fail(n, f"{fn} 的周期至少为 2")
                     delta -= 1
@@ -422,6 +426,30 @@ class Formula:
             # over a simultaneous entry, including while the account is flat.
             return call("where", _positive(env["sell"]), -1, call("where", _positive(env["buy"]), 1, 0))
         return env[self.steps[-1][0]]
+
+    def runtime_periods(self):
+        """Validate bounded axes for the opt-in scalar-period execution plan."""
+        from sandevistan._runtime_period import RuntimePeriod
+
+        supported = {"delay": 1, "rolling_mean": 2, "rolling_corr": 2}
+        if not self.stream or self.signals or not self.params or self.static != self.params.keys():
+            raise ValueError("运行时周期只支持全部参数均为窗口的流式组合回测")
+        for _, expression in self.steps:
+            valid_uses = set()
+            for node in ast.walk(expression):
+                if not isinstance(node, ast.Call) or node.func.id not in supported:
+                    continue
+                period = node.args[-1]
+                if isinstance(period, ast.Name) and period.id in self.params:
+                    if min(self.params[period.id]) < supported[node.func.id]:
+                        self.fail(period, "运行时周期低于该算子支持的最小值")
+                    valid_uses.add(id(period))
+            for node in ast.walk(expression):
+                if isinstance(node, ast.Name) and node.id in self.params and id(node) not in valid_uses:
+                    self.fail(node, "运行时周期仅支持 delay、rolling_mean 和 rolling_corr 的窗口位置")
+        if any(type(value) is not int for axis in self.params.values() for value in axis):
+            raise ValueError("运行时周期参数值必须为整数")
+        return tuple(RuntimePeriod(name, min(axis), max(axis)) for name, axis in self.params.items())
 
 
 def _positive(value):

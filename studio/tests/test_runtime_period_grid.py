@@ -9,6 +9,8 @@ from sandevistan._fixed_ranks import FixedRanks
 from sandevistan._grid_tiles import FactorTiles, day_blocks
 from sandevistan._period_grid import PeriodGridPlan
 from sandevistan._runtime_period import RuntimePeriod
+from studio.engine import validate
+from studio.templates import default_config
 
 PERIODS = (
     RuntimePeriod("momentum_lag", 1, 20),
@@ -35,6 +37,24 @@ def test_period_slots_stay_distinct_from_equal_literal_and_validate_bounds():
     for invalid in (0, 21, 10.0, True):
         with pytest.raises(ValueError, match="momentum_lag"):
             PERIODS[0].bind(invalid)
+
+
+def test_stream_submission_opt_in_binds_only_supported_period_positions():
+    code = ("v = rolling_mean(volume, volume_mean)\n"
+            "r = finite_or_zero(rolling_corr(v, low, corr))\n"
+            "fixed = cs_rank_avg(close - delay(close, 10))\n"
+            "score = decay_linear(fixed, 10) + delay(close, momentum_lag) + sign(cs_scale(r))\n")
+    axes = [{"name": p.name, "values": [p.minimum, p.maximum]} for p in PERIODS]
+    cfg = default_config() | {"code": code, "axes": axes, "runtimePeriods": True, "warmupBars": 257}
+    assert validate(cfg, stream=True).period_slots == PERIODS
+    assert validate(cfg | {"runtimePeriods": False}, stream=True).period_slots is None
+    with pytest.raises(ValueError, match="流式"):
+        validate(cfg, stream=False)
+    with pytest.raises(ValueError, match="窗口位置"):
+        validate(cfg | {"code": code.replace("decay_linear(fixed, 10)", "decay_linear(fixed, momentum_lag)")},
+                 stream=True)
+    with pytest.raises(ValueError, match="整数"):
+        validate(cfg | {"axes": [axes[0] | {"values": [1.0, 20.0]}, *axes[1:]]}, stream=True)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
