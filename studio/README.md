@@ -29,6 +29,33 @@
 - **前端**　推荐 Node.js 24 和 npm。本机验证环境使用 Node.js 24、Python 3.12、PyTorch 2.11、CUDA 12.8 和 RTX 4060 Laptop。生产页面使用随包构建的图标和字体，无须从外部内容分发网络加载资源。
 - **开发**　在 `studio` 目录内运行 `npm ci` 和 `npm run dev`。浏览器打开 [开发页面](http://127.0.0.1:5186/)，开发服务将 `/api` 转发到本机 8797 端口。开发页面和生产页面使用不同的浏览器存储。
 
+## 从 Python 调用策略库
+
+从仓库根目录运行 Python 脚本时，可以用 `studio.strategies.strategy_ids()` 列出 82 个 World Alpha 策略。传入策略 ID 即可获得登记的公式和默认参数网格。80 个有可调参数的策略每张参与显卡在每个回测时段内只构建一次计划。Alpha033 和 Alpha042 是固定公式。
+
+```python
+from studio.jobs import Scheduler, run_path
+
+def run_alpha031(confirmed_devices):
+    scheduler = Scheduler()
+    try:
+        job = scheduler.submit_strategy("alpha031", devices=confirmed_devices)
+        status = scheduler.status(job["id"], wait=True)
+        while status["state"] == "running":
+            status = scheduler.status(job["id"], wait=True)
+        if status["state"] != "done":
+            raise RuntimeError(status["message"])
+        return run_path(job["id"]).with_suffix(".sqlite")
+    finally:
+        scheduler.close()
+```
+
+`confirmed_devices` 沿用 Studio 的设备选择格式。本机需指定 `ordinal` 和 GPU UUID。自动准备的远端节点还需指定节点 ID、确认的主机与端口、平台、数据集和行情副本版本。选择两张或多张已确认的卡时使用智能分配。Python 直接调用作业调度器，结果保存到 Studio 的运行数据库。
+
+Alpha031 的默认网格有 2,000 组。可用 `axes={"momentum_lag": [9, 10, 11]}` 覆盖部分参数轴。调仓、日期和手续费通过 `config` 设置。策略公式来源为 KunQuant 的 World Alpha 子集，按 Studio 算子和 FP64 回测路径实现。
+
+界面中打开**策略库 → 策略模板**，搜索 `Alpha031` 或 `World Alpha` 即可创建策略草稿。修改公式会将草稿转为自定义策略。只调整参数网格时，仍沿用库里的运行时参数范围。
+
 ## 连续回测与资源释放
 
 工作台默认在两次回测之间保留一组 GPU 工作进程，空闲 120 秒后自动退出。首次回测仍要初始化 CUDA。连续使用相同的设备和授权时，本机单卡可复用进程，流式多卡还可复用每张卡的 CUDA 上下文。涉及远端时，整组中的远端都须使用自动准备的运行包和已确认的行情副本。每次提交仍须确认节点和行情版本、核对设备 UUID。已有项目节点和未使用副本的远端按次启动。

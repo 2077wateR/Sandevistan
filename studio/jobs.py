@@ -415,6 +415,17 @@ class Scheduler:
                 return ()
             return self._monitor_targets
 
+    def submit_strategy(self, strategy_id, *, devices, axes=None, config=None, resume=None):
+        """Submit a named strategy directly from Python using the Studio job pipeline."""
+        from .strategies import strategy_settings
+
+        return self.submit({
+            "config": strategy_settings(strategy_id, axes=axes, config=config),
+            "devices": devices,
+            "stream": True,
+            "resume": resume,
+        })
+
     def submit(self, payload):
         payload = dict(payload)
         streaming = payload.pop("stream", False)

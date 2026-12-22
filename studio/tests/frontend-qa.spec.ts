@@ -18,6 +18,34 @@ test.beforeEach(async ({ page }) => {
   )
 })
 
+test('策略库可搜索并创建 Alpha031，保留登记的运行时参数', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/')
+  await button(page, '导航菜单').click()
+  await page.getByRole('link', { name: '策略库', exact: true }).click()
+  await button(page, '策略模板').click()
+  const dialog = page.getByRole('dialog', { name: '策略模板' })
+  const search = dialog.getByRole('searchbox', { name: '搜索策略' })
+  await search.fill('无此模板')
+  await expect(dialog.getByText('没有匹配的策略')).toBeVisible()
+  await dialog.getByRole('button', { name: '清空搜索' }).click()
+  await expect(search).toBeFocused()
+  await search.fill('alpha031')
+  await expect(dialog.locator('.operator-list button')).toHaveCount(1)
+
+  const checked = page.waitForResponse(
+    (response) =>
+      response.url().endsWith('/api/validate') &&
+      response.request().postDataJSON()?.strategyId === 'alpha031',
+  )
+  await dialog.getByRole('button', { name: /Alpha031/ }).press('Enter')
+  const reply = await checked
+  expect(reply.ok()).toBeTruthy()
+  expect((await reply.json()).count).toBe(2000)
+  expect(reply.request().postDataJSON().runtimePeriods).toBe(true)
+  await expect(page.locator('.work-name h1')).toHaveText('Alpha031')
+})
+
 test('模板弹窗点击遮罩或按 Esc 保持打开，点击关闭后加载完成也不会再次打开', async ({ page }) => {
   let resume!: () => void
   const paused = new Promise<void>((resolve) => {

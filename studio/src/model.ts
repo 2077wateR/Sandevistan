@@ -2,7 +2,16 @@ import { tr, locale, listSeparator } from './i18n.ts'
 import { strategyName } from './display.ts'
 import { serviceText } from './serviceText.ts'
 export type Axis = { name: string; values: number[] }
-export type Template = { name: string; code: string; axes: Axis[]; description: string; mode?: 'signals' }
+export type Template = {
+  name: string
+  code: string
+  axes: Axis[]
+  description: string
+  mode?: 'signals'
+  strategyId?: string
+  runtimePeriods?: boolean
+  warmupBars?: number
+}
 export type DateWindow = { start: string; end: string }
 export type RiskFreeCurve = DateWindow & { id: `curve-${string}`; name: string }
 export type RiskFreeCurveId = 'auto' | 'CNY' | 'USD' | RiskFreeCurve['id']
@@ -27,6 +36,7 @@ type Execution = Selection & Pick<Config, 'mode' | 'topK' | 'rebalance'>
 
 export function editableStrategy(config: Config): Config {
   if (
+    config.strategyId ||
     (config.mode !== 'top_k' && config.mode !== 'long_short') ||
     typeof config.code !== 'string' ||
     !config.code.trim() ||
@@ -41,6 +51,13 @@ export function editableStrategy(config: Config): Config {
       : `long_short(long_pct=${((config.longPct ?? defaultTailPct) / 100).toFixed(4)}, short_pct=${((config.shortPct ?? defaultTailPct) / 100).toFixed(4)}`
   const code = `${config.code.trimEnd()}\n\nportfolio = ${args}, rebalance_every=${config.rebalance})`
   return code.length <= 4096 ? { ...config, code } : config
+}
+
+export function changeStrategy(config: Config, changes: Partial<Config>): Config {
+  const next = { ...config, ...changes }
+  if (config.strategyId && !changes.strategyId && (next.code !== config.code || next.mode === 'signals'))
+    return { ...next, strategyId: undefined, runtimePeriods: undefined, warmupBars: undefined }
+  return next
 }
 
 export function portfolioLabel(cfg: Selection & Pick<Config, 'mode' | 'topK'>) {
@@ -366,6 +383,7 @@ export type Bootstrap = {
   defaults: Config
   nodes: NodeConfig[]
   templates: Template[]
+  worldAlpha?: Template[]
   datasets: Dataset[]
   draftDatasets?: Dataset[]
   riskFreeCurves?: RiskFreeCurve[]
@@ -574,13 +592,15 @@ export const errorText = (e: unknown) => (e instanceof Error ? e.message : tr('æ
 export const message = (e: unknown) => serviceText(errorText(e))
 export function isStale(cfg: Config, run: RunView, source?: Dataset) {
   const { config } = run
-  const settings = ['dataset', 'start', 'end', 'mode', 'rebalance', 'feeBps', 'lag'] as const
+  const settings = ['dataset', 'start', 'end', 'mode', 'rebalance', 'feeBps', 'lag', 'strategyId'] as const
   return (
     run.source?.revision !== source?.revision ||
     settings.some((key) => cfg[key] !== config[key]) ||
     editableStrategy(cfg).code !== editableStrategy(config).code ||
     (cfg.mode === 'top_k' && cfg.topK !== config.topK) ||
     (cfg.useBenchmark ?? true) !== (config.useBenchmark ?? true) ||
+    (cfg.runtimePeriods ?? false) !== (config.runtimePeriods ?? false) ||
+    (cfg.warmupBars ?? 0) !== (config.warmupBars ?? 0) ||
     (cfg.riskFreeCurve ?? 'auto') !== (config.riskFreeCurve ?? 'auto') ||
     (cfg.mode === 'long_short' &&
       ((cfg.longPct ?? defaultTailPct) !== (config.longPct ?? defaultTailPct) ||
@@ -811,6 +831,9 @@ export function readStrategy(text: string): Config {
     lag,
     useBenchmark,
     riskFreeCurve,
+    strategyId,
+    runtimePeriods,
+    warmupBars,
   } = doc.config
   const issue = selectionIssue({ longPct, shortPct })
   if (issue) throw Error(issue)
@@ -849,6 +872,9 @@ export function readStrategy(text: string): Config {
     lag,
     ...(useBenchmark !== undefined ? { useBenchmark } : {}),
     ...(riskFreeCurve !== undefined ? { riskFreeCurve } : {}),
+    ...(typeof strategyId === 'string' ? { strategyId } : {}),
+    ...(typeof runtimePeriods === 'boolean' ? { runtimePeriods } : {}),
+    ...(Number.isInteger(warmupBars) ? { warmupBars } : {}),
   }
 }
 export type MarketIssues = Record<string, 'sync' | 'project' | 'unavailable' | 'busy'>

@@ -59,6 +59,7 @@ import {
   type Choice,
   bestRow,
   cardName,
+  changeStrategy,
   countGrid,
   dataIssue,
   datasetSelection,
@@ -461,7 +462,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
     save((s) => ({
       ...s,
       list: s.list.map((item) =>
-        item.id !== id ? item : { ...item, config: { ...item.config, ...data }, updated: Date.now() },
+        item.id !== id ? item : { ...item, config: changeStrategy(item.config, data), updated: Date.now() },
       ),
     }))
   }
@@ -492,6 +493,9 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
       name: t.name,
       code: t.code,
       axes: t.axes,
+      strategyId: t.strategyId,
+      runtimePeriods: t.runtimePeriods,
+      warmupBars: t.warmupBars,
       mode: t.mode ?? info.defaults.mode,
       rebalance: t.mode === 'signals' ? 1 : info.defaults.rebalance,
     })
@@ -1154,15 +1158,16 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
             config={cfg}
             create
             apply={(p) =>
-              create({
-                ...cfg,
-                ...p,
-                axes: [],
-                code:
-                  cfg.mode === 'signals'
-                    ? 'a = rolling_mean(close, 5)\nb = rolling_mean(close, 20)\nbuy = cross_up(a, b)\nsell = cross_down(a, b)'
-                    : 'score = cs_rank(pct_change(close, 20))\n\nportfolio = long_top_k(score, k=10, rebalance_every=5)',
-              })
+              create(
+                changeStrategy(cfg, {
+                  ...p,
+                  axes: [],
+                  code:
+                    cfg.mode === 'signals'
+                      ? 'a = rolling_mean(close, 5)\nb = rolling_mean(close, 20)\nbuy = cross_up(a, b)\nsell = cross_down(a, b)'
+                      : 'score = cs_rank(pct_change(close, 20))\n\nportfolio = long_top_k(score, k=10, rebalance_every=5)',
+                }),
+              )
             }
             close={close}
           />

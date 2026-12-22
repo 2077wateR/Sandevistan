@@ -22,9 +22,12 @@ def _factor_operator(sdv, op, *args):
         return sdv.macd(*args)[2]
     if op == "cs_rank_avg":
         return sdv.cs_rank(*args, ties="average")
-    if op == "finite_or_zero":
-        (value,) = args
-        return sdv.where(sdv.le(sdv.abs(value), float.fromhex("0x1.fffffffffffffp1023")), value, 0.0)
+    if op in ("finite_or_zero", "finite_or"):
+        value = args[0]
+        replacement = 0.0 if op == "finite_or_zero" else args[1]
+        return sdv.where(sdv.le(sdv.abs(value), float.fromhex("0x1.fffffffffffffp1023")), value, replacement)
+    if op == "pow_value":
+        return sdv.power(*args)
     return getattr(sdv, op)(*args)
 
 
@@ -126,8 +129,17 @@ def validate(cfg, *, stream=False):
         r"daily|demo|csv-[a-f0-9]{20}", cfg["dataset"]
     ):
         raise ValueError("请先选择有效的数据集")
+    registered = None
+    if "strategyId" in cfg:
+        from .strategies import get_strategy
+
+        registered = get_strategy(cfg["strategyId"])
+        if cfg.get("code") != registered.code or cfg.get("mode") == "signals":
+            raise ValueError("策略库条目需要使用登记的公式和组合回测模式")
     formula = Formula(cfg.get("code"), cfg.get("axes"), stream=stream, signals=cfg.get("mode") == "signals",
-                      infer_strategy=True)
+                      infer_strategy=True, registered=registered is not None)
+    if registered is not None:
+        registered.check_grid(formula.params)
     cfg = strategy_config(cfg, formula)
     if cfg.get("mode") not in ("top_k", "long_short", "signals"):
         raise ValueError("请选择 Top K 多头、按比例多空或条件交易")

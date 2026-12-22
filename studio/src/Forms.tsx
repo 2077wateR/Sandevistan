@@ -634,11 +634,25 @@ export function OperatorList({
 }
 
 export function Templates({ info, create }: { info: Bootstrap; create: (t: Template) => void }) {
+  const [query, setQuery] = useState('')
+  const term = query.trim().toLowerCase()
+  const results = [...info.templates, ...(info.worldAlpha ?? [])].filter((template) =>
+    `${strategyName(template)} ${description(template.description)}`.toLowerCase().includes(term),
+  )
   return (
     <div className="modal-body">
       <p className="subtle">{tr('从模板新建一份策略，沿用当前回测配置。现有策略会继续保留。')}</p>
+      <div className="arc-ui studio-control search">
+        <SearchField
+          label={tr('搜索策略')}
+          clearLabel={tr('清空搜索')}
+          autoComplete="off"
+          value={query}
+          onValueChange={setQuery}
+        />
+      </div>
       <div className="operator-list">
-        {info.templates.map((t) => (
+        {results.map((t) => (
           <button key={t.name} type="button" onClick={() => create(t)}>
             <Layers3 size={19} />
             <div>
@@ -651,6 +665,7 @@ export function Templates({ info, create }: { info: Bootstrap; create: (t: Templ
             <ChevronRight size={17} />
           </button>
         ))}
+        {!results.length && <Empty icon={Search} title={tr('没有匹配的策略')} />}
       </div>
     </div>
   )
