@@ -690,15 +690,14 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
             combined = scores.run(tasks, metrics)
         sync = 0.
         if worker:
-            for part, result in remote_package.run_batches(
+            remote_package.run_batches(
                 worker, tasks, fwd, mask, start, portfolio,
                 resident=resident, signals=signals, stats=stats,
                 fixed_windows=len(formula.combos) > 1,
                 period_grid=period_grid,
                 prefetch=next_tasks if prefetch else None,
-            ):
-                collect(result, part, "正在汇总远端组合表现")
-                del result
+                publish=lambda part, result: collect(result, part, "正在汇总远端组合表现"),
+            )
             sync = worker.transfer_stats()["syncSeconds"] - previous_sync
         elif signals is not None:
             (expr, indices, vectors), = tasks

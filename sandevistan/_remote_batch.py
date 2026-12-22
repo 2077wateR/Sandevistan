@@ -1,6 +1,7 @@
 """Submit a bounded sequence of CUDA batches and read their results in order."""
 
 import struct
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from queue import SimpleQueue
 
@@ -13,6 +14,9 @@ _MAX_BATCHES = 256
 _SLOT_BYTES = 2 << 20
 _MAX_REPLIES = 8 << 20
 _STREAM_PACKET_ROWS = 256
+_STREAM_REFILL_ROWS = 64
+_STREAM_FLIGHTS = 3
+_STREAM_REPLY_BUDGET = 2 * _MAX_REPLIES
 _LENGTHS = struct.Struct("<II")
 # Match Studio's local scoring bound even if the preceding parameter
 # vector already reserved space for more combinations.
@@ -96,17 +100,20 @@ def _read_batches(worker, pending, sequence):
 class _Flight:
     """The single reader runs independently of the packet builder and writer."""
 
-    def __init__(self, pool, worker, pending, sequence, state):
+    def __init__(self, pool, worker, pending, sequence, state, reply_bytes):
         self.state = state
-        # At most two queues, each bounded by _MAX_REPLIES and _MAX_BATCHES.
-        # Never block the reader on a full queue while the writer needs SSH
-        # window credit. Only the consuming thread touches the CUDA planner.
+        self.reply_bytes = reply_bytes
+        self.remaining = total = sum(len(ids) for ids, *_ in pending)
+        self.low_water = min(_STREAM_REFILL_ROWS, total // 4)
+        # The sender budgets all reserved replies before posting a packet.
+        # The reader must drain SSH independently of the planner and sink.
         self.rows = SimpleQueue()
         self.future = pool.submit(self._receive, worker, pending, sequence)
 
     def _receive(self, worker, pending, sequence):
         try:
             for item in _read_batches(worker, pending, sequence):
+                self.remaining -= len(item[0])
                 self.rows.put(item)
         finally:
             self.rows.put(None)
@@ -117,18 +124,50 @@ class _Flight:
         self.future.result()
 
 
+def _coalesce(replies, limit):
+    """Group compatible ready results for a row-independent controller reduction."""
+    import numpy as np
+
+    ids, sets = [], []
+    for part, results in replies:
+        if sets and (len(ids) + len(part) > limit or results.keys() != sets[0].keys()
+                     or any(value.shape[1:] != sets[0][name].shape[1:]
+                            or value.dtype != sets[0][name].dtype for name, value in results.items())):
+            yield ids, _join_results(sets, np.concatenate)
+            ids, sets = [], []
+        ids.extend(part)
+        sets.append(results)
+        if len(ids) >= limit:
+            yield ids, _join_results(sets, np.concatenate)
+            ids, sets = [], []
+    if sets:
+        yield ids, _join_results(sets, np.concatenate)
+
+
+def _join_results(sets, concatenate):
+    if len(sets) == 1:
+        return sets[0]
+    return {name: concatenate([results[name] for results in sets]) for name in sets[0]}
+
+
 class BatchQueue:
     """Only record a program after its immutable inputs are bound on the GPU."""
 
-    def __init__(self, resident, *, pipeline=False, chunked=False):
+    def __init__(self, resident, *, pipeline=False, chunked=False, result_rows=0):
         self.resident = resident
         self.worker = resident.worker
         self.stats = resident.stats
         self.pipeline = pipeline and self.worker.supports_pipeline
         self.chunked = self.pipeline and chunked
+        self.result_rows = result_rows if self.chunked else 0
         self.reader = None
-        self.flight = None
+        self.flights = deque()
+        self.outstanding_bytes = 0
         self._clear()
+
+    @property
+    def flight(self):
+        return self.flights[-1] if self.flights else None
 
     def close(self):
         if self.reader is not None:
@@ -172,7 +211,7 @@ class BatchQueue:
         # Start scoring a ready part of the assignment while the controller
         # prepares programs for the rest of the rows.
         if self.chunked and self.pending and self.combinations + len(ids) > _STREAM_PACKET_ROWS:
-            yield from self.dispatch(prefetch=True)
+            yield from self.dispatch(prefetch=True, continuing=True)
         if (self.expanded + size + _LENGTHS.size * (len(self.pending) + 1) > _MAX_BYTES
                 or len(self.pending) == _MAX_BATCHES):
             yield from self.flush()
@@ -201,6 +240,12 @@ class BatchQueue:
         # A byte-limit flush above may have just completed an earlier
         # slice of this same program. This slice has no reply yet.
         self.queued.complete = False
+        # Refill before the newest packet runs out. Busy workers can
+        # amortize their next transfer with a larger packet.
+        if (self.chunked and self.fits_slot and self.combinations >= _STREAM_REFILL_ROWS
+                and (self.flight is None or self.flight.remaining <= self.flight.low_water)):
+            self.stats["earlyRefills"] = self.stats.get("earlyRefills", 0) + 1
+            yield from self.dispatch(prefetch=True, continuing=True)
 
     def _count(self, batches, combinations, saved):
         stats = self.stats
@@ -212,20 +257,34 @@ class BatchQueue:
             stats["bulkMaxCombinations"] = max(stats.get("bulkMaxCombinations", 0), combinations)
             stats["bulkSavedBytes"] = stats.get("bulkSavedBytes", 0) + saved
 
-    def _drain(self):
-        if self.flight is not None:
-            yield from self.flight
-            if self.flight.state is not self.queued:
-                self.flight.state.complete = True
-            self.flight = None
+    def _drain(self, keep=0):
+        while len(self.flights) > keep:
+            flight = self.flights[0]
+            yield from _coalesce(flight, self.result_rows) if self.result_rows else flight
+            self.flights.popleft()
+            self.outstanding_bytes -= flight.reply_bytes
+            if flight.state is not self.queued and all(f.state is not flight.state for f in self.flights):
+                flight.state.complete = True
 
-    def dispatch(self, *, prefetch=False):
-        """Post B before consuming A. Never keep more than one packet ahead."""
+    def drain_through(self, flight):
+        """Publish through the last packet of a prior logical assignment."""
+        if flight in self.flights:
+            after = len(self.flights) - self.flights.index(flight) - 1
+            yield from self._drain(keep=after)
+
+    def dispatch(self, *, prefetch=False, continuing=False):
+        """Send ready work before consuming replies, within the wire budget."""
         if not self.pending:
+            if not continuing:
+                yield from self._drain(keep=1 if prefetch else 0)
             return
         worker = self.worker
         staged = self.pipeline and self.fits_slot
         ahead = staged and prefetch and self.reply_bytes <= _MAX_REPLIES
+        if ahead and self.chunked:
+            while (len(self.flights) >= _STREAM_FLIGHTS
+                   or self.outstanding_bytes + self.reply_bytes > _STREAM_REPLY_BUDGET):
+                yield from self._drain(keep=len(self.flights) - 1)
         if not ahead:
             yield from self._drain()
         if worker.cache:
@@ -246,12 +305,14 @@ class BatchQueue:
         if ahead:
             if self.reader is None:
                 self.reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sdv-replies")
-            previous = self.flight
-            self.flight = _Flight(self.reader, worker, self.pending, sequence, self.queued)
-            if previous is not None:
-                yield from previous
-                if previous.state is not self.queued:
-                    previous.state.complete = True
+            self.flights.append(_Flight(self.reader, worker, self.pending, sequence, self.queued, self.reply_bytes))
+            self.outstanding_bytes += self.reply_bytes
+            if self.chunked:
+                self.stats["maxPacketsInFlight"] = max(self.stats.get("maxPacketsInFlight", 0), len(self.flights))
+            # At the assignment boundary publish the predecessor's replies
+            # before requesting another logical claim from Studio.
+            if not continuing:
+                yield from self._drain(keep=1)
         else:
             yield from _read_batches(worker, self.pending, sequence)
             self.queued.complete = True

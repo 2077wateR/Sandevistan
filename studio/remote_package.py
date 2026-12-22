@@ -2,7 +2,9 @@
 
 import hashlib
 import shlex
-from contextlib import contextmanager
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 from types import SimpleNamespace
 
 from . import devices
@@ -94,15 +96,22 @@ def session(package):
         raise ValueError(f"远端运行包启动或执行失败，请检查 SSH、{folder}的写入与执行权限和 NVIDIA 驱动") from None
 
 
+_SUMMARY_AHEAD = 8
+_SUMMARY_BYTES = 8 << 20
+
+
 def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, signals=None,
-                prefetch=None, stats=None, fixed_windows=False, period_grid=None):
-    """Stream ordered replies while preparing at most one further assignment."""
+                prefetch=None, stats=None, fixed_windows=False, period_grid=None, publish=None):
+    """Run native batches. Studio can publish results on a separate thread."""
     import numpy as np
 
     from sandevistan._remote_batch import BatchQueue, ScoreGroups, ScoreRows
     from sandevistan._remote_grid import _summaries
 
-    queue = BatchQueue(resident, pipeline=True, chunked=prefetch is not None)
+    # CUDA scans and moments reduce each row independently. Amortize
+    # controller launches without changing the durable batch limit.
+    queue = BatchQueue(resident, pipeline=True, chunked=prefetch is not None,
+                       result_rows=32 if fwd.is_cuda and signals is None else 0)
     aligned = {"all": (start, len(fwd))}
     if signals is None:
         data = SimpleNamespace(fwd_ret=fwd.contiguous(), tradable_mask=mask.contiguous())
@@ -153,34 +162,38 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, signals
                     stats["factorStores"] += len(group)
         yield from scores.finish()
 
-    def responses():
+    def responses(reserve):
         assignment = tasks
         try:
             while assignment:
                 # Reserve the successor before preparing the first packet.
                 # The parameter expressions themselves stay lazy until that
                 # packet is on the wire. Only one reservation may be pending.
-                early = prefetch() if prefetch is not None and queue.pipeline and queue.flight is None else None
+                predecessor = queue.flight
+                early = reserve() if reserve is not None and queue.pipeline and predecessor is None else None
                 yield from enqueue(assignment)
-                yield from queue.dispatch(prefetch=prefetch is not None)
+                lookahead = reserve is not None
+                yield from queue.dispatch(prefetch=lookahead, continuing=queue.chunked)
                 if early is not None:
                     assignment = early
                 elif queue.flight is not None:
-                    assignment = prefetch()
+                    # The next reservation becomes legal once the preceding
+                    # assignment is published. The current one can stay queued.
+                    yield from queue.drain_through(predecessor)
+                    assignment = reserve()
                 else:
                     break
             yield from queue.flush()
         finally:
             queue.close()
 
-    for part, result in responses():
+    def summarize(part, result):
         if signals is not None:
             import torch
 
             from sandevistan.signals import _summarize
 
-            yield part, _summarize(torch.as_tensor(result["totals"], device=fwd.device), fwd.shape[1])
-            continue
+            return _summarize(torch.as_tensor(result["totals"], device=fwd.device), fwd.shape[1])
         if start:
             for key in ("ic", "rank_ic"):
                 full = np.full((len(part), len(fwd)), np.nan, dtype=result[key].dtype)
@@ -189,7 +202,67 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, signals
         # The controller's FP64 CUDA scans and moments are row independent.
         # Preserve the old reduction width on CPU.
         rows = None if fwd.is_cuda else getattr(part, "reduction_rows", None)
-        yield part, _summaries(result, fwd.device, portfolio, start, aligned, reduction_rows=rows)
+        return _summaries(result, fwd.device, portfolio, start, aligned, reduction_rows=rows)
+
+    def summaries():
+        with closing(responses(prefetch)) as replies:
+            for part, result in replies:
+                yield part, summarize(part, result)
+
+    if publish is None:
+        return summaries()
+    if queue.chunked and fwd.is_cuda and signals is None:
+        _publish_async(responses, prefetch, summarize, publish, fwd.device, resident.stats)
+    else:
+        with closing(summaries()) as results:
+            for part, result in results:
+                publish(part, result)
+    return None
+
+
+def _publish_async(responses, prefetch, summarize, publish, device, stats):
+    """Keep the planner, SSH reader, ordered result sink and writer independent."""
+    import torch
+
+    pending = deque()
+    pending_bytes = 0
+    stream = torch.cuda.Stream(device=device)
+
+    def complete(part, result):
+        with torch.no_grad(), torch.cuda.stream(stream):
+            publish(part, summarize(part, result))
+
+    def consume():
+        nonlocal pending_bytes
+        future, size = pending.popleft()
+        pending_bytes -= size
+        future.result()
+
+    def drain():
+        while pending:
+            consume()
+
+    def reserve():
+        # Studio's pipe carries assignments and results. The final result
+        # of the predecessor must be published before requesting more IDs.
+        drain()
+        return prefetch()
+
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="sdv-summary") as executor:
+        try:
+            with closing(responses(reserve)) as replies:
+                for part, result in replies:
+                    size = sum(values.nbytes for values in result.values())
+                    while pending and (len(pending) >= _SUMMARY_AHEAD or pending_bytes + size > _SUMMARY_BYTES
+                                       or pending[0][0].done()):
+                        consume()
+                    pending.append((executor.submit(complete, part, result), size))
+                    pending_bytes += size
+                    stats["summaryQueueMax"] = max(stats.get("summaryQueueMax", 0), len(pending))
+            drain()
+        finally:
+            for future, _ in pending:
+                future.cancel()
 
 
 def _programs(resident, expr, indices, vectors, data, metrics, start, portfolio,

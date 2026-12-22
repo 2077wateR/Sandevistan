@@ -625,6 +625,42 @@ def test_prefetch_restores_only_durable_rows(fixture, monkeypatch, tmp_path, int
 
 
 @NATIVE
+def test_native_summary_overlaps_preparation_and_finishes_before_next_claim():
+    from threading import Event
+
+    import torch
+
+    from studio.remote_package import _publish_async
+
+    started, prepared = Event(), Event()
+    published = []
+
+    def summarize(part, result):
+        if part == [0]:
+            started.set()
+            assert prepared.wait(5), "preparation waited for the previous summary"
+        return result["gross"]
+
+    def publish(part, value):
+        published.append((part, value.item()))
+
+    def prefetch():
+        # The scheduler sees these rows before the next control message.
+        assert published == [([0], 1.0), ([1], 2.0)]
+
+    def responses(reserve):
+        yield [0], {"gross": np.array([1.0])}
+        assert started.wait(5), "the summary did not start on its own thread"
+        prepared.set()
+        yield [1], {"gross": np.array([2.0])}
+        reserve()
+        yield [2], {"gross": np.array([3.0])}
+
+    _publish_async(responses, prefetch, summarize, publish, torch.device("cuda", 0), {})
+    assert published == [([0], 1.0), ([1], 2.0), ([2], 3.0)]
+
+
+@NATIVE
 @pytest.mark.parametrize("fallback", ["partial_oom", "slot", "reply_limit", "thread"])
 def test_pipeline_resource_limits_preserve_order_and_values(fixture, tmp_path, monkeypatch, fallback):
     from pathlib import Path
