@@ -17,7 +17,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from threading import Condition, Lock, Thread, Timer
 
-from . import market_check, parallel, risk_free, routing, stream_store, stream_wire
+from . import gpu_history, market_check, parallel, risk_free, routing, stream_store, stream_wire
 from .devices import (
     MISSING_PASSWORD,
     auto_prepare,
@@ -75,7 +75,8 @@ def remove_run(identifier):
 def remove_runs(identifiers):
     if not isinstance(identifiers, list) or not identifiers:
         raise ValueError("请求格式无效")
-    remove_records([run_path(key) for key in identifiers], ".gz", standalone=".sqlite")
+    remove_records([run_path(key) for key in identifiers], ".gz", optional=(gpu_history.SUFFIX,),
+                   standalone=".sqlite")
 
 
 def check_result(result, cfg, combos):
@@ -329,12 +330,13 @@ def _workers(value):
 
 
 class Scheduler:
-    def __init__(self):
+    def __init__(self, sample_gpu=None):
         self.lock = Lock()
         self._finished = Condition(self.lock)
         self.jobs = OrderedDict()
         self.active = None
         self._monitor_targets = ()
+        self._sample_gpu = sample_gpu
         self._processes = {}
         self._idle = None
         self._resident_key = None
@@ -758,9 +760,21 @@ class Scheduler:
         timer.daemon = True
         pool = None
         pipeline = None
+        capture = None
         label = ""
         node, request = targets[0]
         try:
+            if self._sample_gpu and self._monitor_targets:
+                def sample(cards, started_at):
+                    if job["state"] == "running":
+                        return self._sample_gpu(cards, started_at)
+
+                capture = gpu_history.Capture(job["startedAt"], self._monitor_targets, sample)
+                try:
+                    capture.start()
+                except RuntimeError:
+                    logger.warning("Cannot start backtest GPU history", exc_info=True)
+                    capture = None
             with self.lock:
                 self._resident_key = _resident_key(targets, job.get("stream"))
                 ready = self._take_idle(self._resident_key)
@@ -800,6 +814,8 @@ class Scheduler:
                             return
                         complete = not job.get("pausing") or job["done"] == job["total"]
                         pipeline.store.finish(stats, time.monotonic() - started, complete)
+                        if capture:
+                            capture.save(run_path(identifier))
                         job.update(state="done" if complete else "paused", pausing=False,
                                    message="回测完成" if complete else "回测已暂停，进度已保存")
                         if complete:
@@ -817,12 +833,16 @@ class Scheduler:
             with self.lock:
                 if job["state"] == "running":
                     _publish_report(identifier, *prepared)
+                    if capture:
+                        capture.save(run_path(identifier))
                     self._observe(targets, result)
                     job.update(state="done", message="回测完成", done=job["total"])
         except Exception as exc:  # noqa: BLE001 - report any worker failure at the job boundary
             self._fail(job, exc, label)
         finally:
             timer.cancel()
+            if capture:
+                capture.stop()
             if pool is not None:
                 pool.shutdown(cancel_futures=True)
             if pipeline:
@@ -831,6 +851,8 @@ class Scheduler:
                     discard = job["state"] == "cancelled" or (job["state"] == "error" and not job["done"])
                     if discard and not job["resuming"]:
                         remove_run(identifier)
+                    elif capture and job["state"] == "error" and job["done"]:
+                        capture.save(run_path(identifier))
                 except (OSError, sqlite3.Error):
                     # A reader can temporarily keep a database open on Windows.
                     # Always release the GPU slot, even if report cleanup fails.

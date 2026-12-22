@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from studio import devices, gpu_metrics, server
+from studio import devices, gpu_history, gpu_metrics, jobs, server
 from studio.tests.test_reusable_worker import wait
 
 SMI = r"""
@@ -235,3 +235,41 @@ def test_backtest_uses_only_active_targets_and_shares_approved_sampler(metrics, 
     assert read(job)["cards"][0]["state"] == "recheck"
     scheduler.jobs["run"]["state"] = "done"
     assert read(job) == {"cards": []}
+
+
+def test_gpu_history_combines_resume_attempts_and_preserves_observation_gaps(tmp_path, monkeypatch):
+    monkeypatch.setattr(jobs, "STATE", tmp_path)
+    identifier = "a" * 32
+    base = jobs.run_path(identifier)
+    base.parent.mkdir()
+    base.with_suffix(".sqlite").touch()
+    assert gpu_history.report(base) is None
+    targets = ((None, 0, "gpu-a"),)
+
+    def point(capture, at, utilization):
+        reading = None if utilization is None else {
+            "sampledAt": at, "used": 4, "total": 8, "utilization": utilization,
+        }
+        capture._append({"at": at, "cards": [{"reading": reading}]})
+
+    first = gpu_history.Capture(100, targets, None)
+    point(first, 105, 0)
+    point(first, 105, 99)
+    point(first, 110, None)
+    point(first, 115, 11)
+    first.save(base)
+
+    resumed = gpu_history.Capture(300, targets, None)
+    point(resumed, 310, 80)
+    resumed.save(base)
+    record = gpu_history.report(base)
+    assert record["startedAt"] == 100 and record["at"] == 310
+    assert record["cards"][0]["points"] == [
+        {"at": 105, "load": 0, "memory": 50},
+        {"at": 115, "load": 11, "memory": 50, "breakBefore": True},
+        {"at": 310, "load": 80, "memory": 50, "breakBefore": True},
+    ]
+    jobs.remove_run(identifier)
+    assert not base.with_suffix(gpu_history.SUFFIX).exists()
+    with pytest.raises(FileNotFoundError):
+        gpu_history.report(base)

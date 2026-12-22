@@ -266,6 +266,8 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
       ? job
       : null
   const reportId = live && live.done > 0 ? live.id : active.runId
+  const chartJob =
+    job && (!reportId || reportId === job.id || owner.current?.strategy === store.id) ? job : null
   const openWindows = live?.counts?.filter((n) => n > 0).length ?? 0
   const report =
     snapshot?.id !== reportId
@@ -1064,7 +1066,7 @@ function Studio({ initial, language }: { initial: Bootstrap; language: Locale })
               {job && job.kind !== 'mining' && <JobProgress job={job} />}
               {(job || reportId) && (
                 <Suspense fallback={null}>
-                  <BacktestGpu job={job} run={run} reportId={reportId} />
+                  <BacktestGpu job={chartJob} run={run} reportId={reportId} />
                 </Suspense>
               )}
             </section>

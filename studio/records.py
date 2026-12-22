@@ -19,7 +19,7 @@ def remove_records(bases: list[Path], payload: str, *, optional: tuple[str, ...]
             suffixes = (".json", payload, *optional)
             if standalone and base.with_suffix(standalone).is_file():
                 suffixes = (standalone, *(standalone + s for s in ("-wal", "-shm")
-                                           if base.with_suffix(standalone + s).is_file()))
+                                           if base.with_suffix(standalone + s).is_file()), *optional)
             for suffix in suffixes:
                 path = base.with_suffix(suffix)
                 if suffix in optional and not path.exists():

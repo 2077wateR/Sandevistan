@@ -83,6 +83,8 @@ type SampleCard = {
 type SamplePoint = { at: number; load?: number; memory?: number; breakBefore?: boolean }
 type CardHistory = SampleCard & { points: SamplePoint[] }
 type History = { id: string; startedAt: number; at: number; cards: CardHistory[] }
+type ChartCard = Pick<CardHistory, 'node' | 'ordinal' | 'points'> & Partial<SampleCard>
+type SavedHistory = Omit<History, 'cards'> & { cards: ChartCard[] }
 type Snapshot = { at: number; cards: SampleCard[] }
 
 const validPercentage = (value: number | null) =>
@@ -175,13 +177,31 @@ function useBacktestGpuHistory(job: Job | null) {
   return history
 }
 
+function useSavedGpuHistory(id?: string) {
+  const [history, setHistory] = useState<SavedHistory>()
+  useEffect(() => {
+    setHistory(undefined)
+    if (!id) return
+    const controller = new AbortController()
+    api<SavedHistory | null>(`runs/${id}/gpu-history`, undefined, controller.signal)
+      .then((saved) => {
+        if (!controller.signal.aborted && saved?.id === id) setHistory(saved)
+      })
+      .catch(() => {
+        // The report and its device summary remain available without archived samples.
+      })
+    return () => controller.abort()
+  }, [id])
+  return history?.id === id ? history : undefined
+}
+
 function GpuChart({
   card,
   start,
   end,
   live,
 }: {
-  card: CardHistory
+  card: ChartCard
   start: number
   end: number
   live: boolean
@@ -208,7 +228,8 @@ function GpuChart({
     live: tr('实时'),
   }
   const hasReading = latest && (latest.load !== undefined || latest.memory !== undefined)
-  const state = card.state === 'live' && (!card.reading || !hasReading) ? 'missing' : card.state
+  const state =
+    card.state === 'live' && (!card.reading || !hasReading) ? 'missing' : (card.state ?? 'missing')
   const empty = live ? labels[state] : tr('监控不可用')
   const rightInset = 42
   return (
@@ -321,17 +342,20 @@ export function BacktestGpu({
 }) {
   const history = useBacktestGpuHistory(job)
   const backtest = job && job.kind !== 'mining' ? job : null
+  const saved = useSavedGpuHistory(backtest ? undefined : reportId)
   const matching =
-    history &&
+    saved ??
+    (history &&
     (backtest
       ? history.id === backtest.id && history.startedAt === backtest.startedAt
       : history.id === reportId)
       ? history
-      : undefined
+      : undefined)
   const at = matching?.at ?? backtest?.startedAt
-  const start = at === undefined ? 0 : Math.max(at - historyMs, matching?.startedAt ?? at)
+  const start =
+    saved?.startedAt ?? (at === undefined ? 0 : Math.max(at - historyMs, matching?.startedAt ?? at))
   const end = Math.max(start + 1000, at ?? 0)
-  const cards: CardHistory[] =
+  const cards: ChartCard[] =
     matching?.cards ??
     (backtest?.startedAt === undefined
       ? []

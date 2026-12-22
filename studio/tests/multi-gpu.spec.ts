@@ -846,6 +846,7 @@ test('回测报表底部逐卡显示双曲线、断线缺口和完成统计', as
     await reportReady
     return r.fulfill({ json: report })
   })
+  await page.route('**/api/runs/' + id + '/gpu-history', (r) => r.fulfill({ json: null }))
   await page.route('**/api/jobs/gpu-metrics', (r) => {
     expect(r.request().postDataJSON()).toEqual({ id, startedAt })
     calls++
