@@ -19,7 +19,7 @@ from .backtest import BacktestMetrics, BacktestResult, PortfolioConfig, _portfol
 from .codegen import _get_kernel
 from .epilogue import IDENTITY_EPILOGUE
 from .eval import GridSearchResult, SliceMetrics, _daily_pearson, _daily_spearman, _prepare_return_order, _summarize
-from .ir import Expr, _PREPROCESS_OPS
+from .ir import Expr, OpCategory, _PREPROCESS_OPS
 from ._device_model import MIB as _MIB, device_profile, memory_fraction, memory_headroom, wave_batch_size
 from ._launch import launch_warps, online_width
 from .lookback import _max_lookback, _read_periods
@@ -125,7 +125,7 @@ def _execute_stage(stage: Stage, env, shape, device, config: CompileConfig, *, b
     inputs = tuple(env[gid] for gid in stage.input_gids)
     entry = _get_kernel(stage.lowered, scalar_buffer=scalar_args is not None,
                         batch_maps=tuple(batch_maps) if batch_maps else (), carry=bool(carry))
-    if stage.lowered.is_stateful:
+    if stage.lowered.is_stateful or stage.lowered.has_shifted_inputs:
         span = n
         dimensions = (t, n)
         block = {"BLOCK_N": config.block_n}
@@ -135,7 +135,12 @@ def _execute_stage(stage: Stage, env, shape, device, config: CompileConfig, *, b
         dimensions = (span,)
         block = {"BLOCK_SIZE": config.pointwise_block}
         block_width = config.pointwise_block
-    grid = (triton.cdiv(span, block_width),)
+    tiles = triton.cdiv(span, block_width)
+    grid = (tiles,)
+    if stage.lowered.has_shifted_inputs and not stage.lowered.is_stateful:
+        # Flatten rows into x to allow time axes longer than CUDA's y-grid limit.
+        grid = (tiles * t,)
+        dimensions += (tiles,)
     bound = stage.lowered.param_values if scalar_args is None else scalar_args
     if stage.lowered.is_batched:
         grid += (batch,)
@@ -772,7 +777,10 @@ def _grid_resident_blocks(profile, plan, config, width, device, online):
                           key=lambda stage: stage.state_regs, default=None)
     if stage is None:
         return min(4, profile.resident_blocks(4, 48))
-    tile = width if stage.lowered.is_stateful or online is not None else config.pointwise_block
+    if stage.lowered.is_stateful or online is not None:
+        tile = width
+    else:
+        tile = config.block_n if stage.lowered.has_shifted_inputs else config.pointwise_block
     warps = launch_warps(device, tile, stage, online=online is not None)
     lanes = warps * profile.warp_size
     registers = 24 + (2 if config.compute_dtype == "float64" else 1) * (
@@ -1046,6 +1054,9 @@ def _grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
 
     mask = _grid_mask(tradable_mask, shape)
     online = _online_ic_stage(plan, metrics) if mode is not False else None
+    if mode == "auto" and online is not None and online.lowered.has_shifted_inputs:
+        # Shift lowering alone should not change the default IC reduction order.
+        online = None
     memory = _grid_memory(device) if auto or (online is not None and mode == "auto") else None
     if online is not None and mode == "auto":
         room = _device_room(device, memory, vram_safety_margin_mb, peak_vram_mb)
@@ -1269,8 +1280,134 @@ def _execute_factor_plan(plan, config, prepared, stage_keys, cache):
     return _execute_plan(plan, config, execute, prepared=prepared)
 
 
-def _factor_cache_room(device, memory, workspace, margin):
-    return max(0, _device_room(device, memory, margin) - workspace)
+_RECURSIVE_FACTOR_OPS = frozenset({
+    "ema", "ewm_mean", "ewm_var", "rsi", "atr", "ffill", "cummax", "drawdown",
+})
+_PREFIX_SENSITIVE_FACTOR_OPS = frozenset({
+    "rolling_mean", "rolling_std", "mean_projection", "std_projection", "rolling_sum", "decay_linear",
+})
+
+
+def _factor_chunk_axis(plan):
+    if any(node.op in _RECURSIVE_FACTOR_OPS for node in plan.graph):
+        return None, "a recursive operator requires complete history"
+    if any("timeframe" in node.attrs or node.op in _PREPROCESS_OPS for node in plan.graph):
+        return None, "timeframe and cross-sectional preprocessing require full-panel execution"
+    uses_prefix = any(
+        node.op == "trange"
+        or (node.op in _PREFIX_SENSITIVE_FACTOR_OPS and node.attrs["window"] > 1)
+        or (node.op in ("rolling_cov", "rolling_corr") and node.attrs["window"] >= rolling_triton._LARGE_WINDOW)
+        for node in plan.graph
+    )
+    if uses_prefix:
+        # Sliding accumulators can round differently when seeded at a new row.
+        # A column-separable graph can retain the original time axis instead.
+        if any(node.category == OpCategory.CROSS_SECTIONAL for node in plan.graph):
+            return None, "rolling accumulators require complete history and the graph couples asset columns"
+        return "columns", None
+    return "time", None
+
+
+def _factor_scores(factor, returns, ic, rank_ic, order):
+    from ._factor_metrics import daily_wide_factor_spearman, prepare_wide_return_order
+
+    factor = factor.unsqueeze(0)
+    if ic is not None:
+        _daily_pearson(factor, returns, ic)
+    if rank_ic is not None:
+        if returns.shape[1] <= grid_eval._PAIR_RANK_TILE_LIMIT:
+            _daily_spearman(factor, returns, rank_ic, return_order=order)
+        else:
+            if order is None:
+                order = prepare_wide_return_order(returns)
+            daily_wide_factor_spearman(factor, returns, rank_ic, order)
+
+
+def _factor_order_slice(order, start, stop):
+    if order is None:
+        return None
+    return type(order)(*(getattr(order, field.name)[start:stop] for field in fields(order)))
+
+
+def _factor_chunk_length(total, room, workspace):
+    low, high = 64, total - 1
+    while low <= high:
+        middle = (low + high) // 2
+        if workspace(middle) <= room:
+            low = middle + 1
+        else:
+            high = middle - 1
+    return high if high >= 64 else 0
+
+
+def _score_factor_in_chunks(plan, config, prepared, returns, ic, rank_ic, order, room, name):
+    shape, device, inputs, _ = prepared
+    t, n = shape
+    panel = t * n * 4
+    axis, reason = _factor_chunk_axis(plan)
+    error = f"Insufficient CUDA memory for factor {name!r}"
+    if axis is None:
+        raise torch.OutOfMemoryError(f"{error}: {reason}")
+    safe = room * 7 // 10
+    needs_rank = rank_ic is not None
+    rank_sort_planes = 5 if needs_rank and order is None else 0
+    if axis == "time":
+        halo = _max_lookback(plan.graph, plan.root_gids, {})
+
+        def workspace(rows):
+            return (_grid_reuse_workspace(plan, (min(t, rows + halo), n), 1, rank_ic=needs_rank)
+                    + (2 * min(t, rows + halo) + rank_sort_planes * rows) * n * 4)
+
+        chunk = _factor_chunk_length(t, safe, workspace)
+        if not chunk:
+            raise torch.OutOfMemoryError(f"{error}: a 64-row block plus {halo} rows of lookback cannot fit")
+        for start in range(0, t, chunk):
+            stop = min(start + chunk, t)
+            lo = max(0, start - halo)
+            sliced = {gid: tensor[lo:stop] for gid, tensor in inputs.items()}
+            factor = _execute_plan(plan, config, _execute_stage, prepared=((stop - lo, n), device, sliced, None))
+            _factor_scores(factor[start - lo:], returns[start:stop],
+                           None if ic is None else ic[:, start:stop],
+                           None if rank_ic is None else rank_ic[:, start:stop],
+                           _factor_order_slice(order, start, stop))
+            del factor
+        return axis
+
+    def workspace(columns):
+        return (_grid_reuse_workspace(plan, (t, columns), 1)
+                + len(inputs) * t * columns * 4 + panel)
+
+    chunk = _factor_chunk_length(n, safe, workspace)
+    # Rolling kernels can replay an entire lane block in compensated mode.
+    # Preserve that grouping across every asset tile boundary.
+    alignment = max(config.block_n, rolling_triton._LARGE_BLOCK)
+    chunk -= chunk % alignment
+    if not chunk:
+        raise torch.OutOfMemoryError(
+            f"{error}: a {max(64, alignment)}-column block with complete history cannot fit"
+        )
+    metric_row_bytes = (1 + _rank_ic_scratch_planes(n, needs_rank) + rank_sort_planes) * n * 4
+    metric_rows = min(t, (safe - panel - _rank_workspace_bytes(plan, n, needs_rank)) // metric_row_bytes)
+    if metric_rows < 1:
+        raise torch.OutOfMemoryError(f"{error}: complete cross-sectional metric workspace cannot fit")
+    factor = torch.empty_like(returns)
+    for start in range(0, n, chunk):
+        stop = min(start + chunk, n)
+        sliced = {gid: tensor[:, start:stop].contiguous() for gid, tensor in inputs.items()}
+        result = _execute_plan(plan, config, _execute_stage, prepared=((t, stop - start), device, sliced, None))
+        factor[:, start:stop].copy_(result)
+        del result, sliced
+    _score_factor_rows(factor, returns, ic, rank_ic, order, metric_rows)
+    return axis
+
+
+def _score_factor_rows(factor, returns, ic, rank_ic, order, rows):
+    for start in range(0, len(returns), rows):
+        stop = min(start + rows, len(returns))
+        _factor_scores(factor[start:stop], returns[start:stop],
+                       None if ic is None else ic[:, start:stop],
+                       None if rank_ic is None else rank_ic[:, start:stop],
+                       _factor_order_slice(order, start, stop))
 
 
 def _factor_window_groups(starts, device):
@@ -1344,6 +1481,25 @@ def _factor_summary(names, metrics, windows, ic_slices, rank_ic_slices, portfoli
     return torch.stack(scores, dim=1)
 
 
+_UNSET_RANK_ORDER = object()
+
+
+def _prepare_factor_rank_order(returns: torch.Tensor, *, margin: int | None, required: bool):
+    from ._factor_metrics import prepare_wide_return_order
+
+    device = returns.device
+    if not required and 5 * returns.nbytes > _device_room(device, _grid_memory(device), margin):
+        return None
+    try:
+        return (_prepare_return_order(returns) if returns.shape[1] <= grid_eval._PAIR_RANK_TILE_LIMIT
+                else prepare_wide_return_order(returns))
+    except torch.OutOfMemoryError:
+        if required:
+            raise
+    torch.cuda.empty_cache()
+    return None
+
+
 @torch.no_grad()
 def eval_factors(
     factors: Mapping[str, Expr | Callable[..., Expr]],
@@ -1360,6 +1516,7 @@ def eval_factors(
     reuse_factor_stages: bool | Literal["auto"] = "auto",
     cache_vram_mb: int | None = None,
     vram_safety_margin_mb: int | None = None,
+    _rank_order=_UNSET_RANK_ORDER,
 ) -> EvalFactorsResult:
     """Evaluate named factors sequentially on one CUDA device.
 
@@ -1372,7 +1529,6 @@ def eval_factors(
     evaluation's CUDA work has completed.
     """
     from ._factor_cse import FactorStageCache, schedule_factor_order, stage_output_costs, stage_output_keys
-    from ._factor_metrics import daily_wide_factor_spearman, prepare_wide_return_order
 
     if not isinstance(factors, Mapping) or not factors or any(not isinstance(name, str) or not name for name in factors):
         raise ValueError("factors must be a nonempty mapping with nonempty string names")
@@ -1411,8 +1567,14 @@ def eval_factors(
     daily_shape = (len(names), shape[0])
     ic = returns.new_empty(daily_shape) if "ic" in metrics else None
     rank_ic = returns.new_empty(daily_shape) if "rank_ic" in metrics else None
-    return_order = _prepare_return_order(returns) if rank_ic is not None else None
-    wide_order = prepare_wide_return_order(returns) if rank_ic is not None and return_order is None else None
+    if rank_ic is None:
+        rank_order = None
+    elif _rank_order is not _UNSET_RANK_ORDER:
+        rank_order = _rank_order
+    else:
+        rank_order = _prepare_factor_rank_order(
+            returns, margin=vram_safety_margin_mb, required=portfolio_config is not None,
+        )
     net = turnover = None
     if portfolio_config is not None:
         net = torch.zeros(daily_shape, device=device, dtype=torch.float64)
@@ -1425,13 +1587,19 @@ def eval_factors(
     order = range(len(names))
     grouped_keys = flat_keys = ()
     memory_retries = 0
+    chunked = Counter()
     enabled = reuse_factor_stages is not False and cache_vram_mb != 0 and len(names) > 1
     margin = vram_safety_margin_mb
+    workspaces = tuple(
+        _grid_reuse_workspace(plan, shape, 1, rank_ic=rank_ic is not None,
+                              portfolio_config=portfolio_config, masked=mask is not None)
+        for plan in plans
+    )
+    workspace = max(workspaces)
+    memory = _grid_memory(device)
+    available = _device_room(device, memory, margin)
     if enabled:
-        workspace = max(_grid_reuse_workspace(plan, shape, 1, rank_ic=rank_ic is not None,
-                        portfolio_config=portfolio_config, masked=mask is not None) for plan in plans)
-        memory = _grid_memory(device)
-        room = _factor_cache_room(device, memory, workspace, margin)
+        room = max(0, available - workspace)
         budget = (min(45 * room // 100, 35 * memory[1] // 100) if cache_vram_mb is None else
                   min(cache_vram_mb * _MIB, room))
         if budget:
@@ -1449,45 +1617,81 @@ def eval_factors(
             if any(tensor._version != version for tensor, version in guards[index]):
                 raise RuntimeError(f"Inputs for factor {names[index]!r} changed during evaluation")
             keys = grouped_keys[index] if cache is not None else ()
-            if cache is not None and position and position % 16 == 0 and not memory_retries:
-                available = _factor_cache_room(device, _grid_memory(device), workspace, margin)
-                cache.trim(min(budget, cache.current_bytes + available))
-            retry = False
-            try:
-                factor = _execute_factor_plan(plans[index], config, prepared[index], keys, cache)
-            except torch.OutOfMemoryError:
-                if cache is None or not cache.current_bytes:
-                    raise
-                cache.trim(0)
-                memory_retries += 1
-                retry = True
-            if retry:
-                torch.cuda.empty_cache()
-                factor = _execute_factor_plan(plans[index], config, prepared[index], keys, cache)
+            if position and position % 16 == 0:
+                available = _device_room(device, _grid_memory(device), margin)
+                if cache is not None:
+                    cache.trim(min(budget, max(0, available + cache.current_bytes - workspace)))
+
+            plan, inputs = plans[index], prepared[index]
+            ic_out = None if ic is None else ic[index:index + 1]
+            rank_ic_out = None if rank_ic is None else rank_ic[index:index + 1]
+
+            def score_full():
+                factor = _execute_factor_plan(plan, config, inputs, keys, cache)
+                if rank_ic_out is not None and rank_order is None:
+                    rank_bytes = max(0, _device_room(device, _grid_memory(device), margin)
+                                     - _rank_workspace_bytes(plan, shape[1], True))
+                    row_bytes = (5 + _rank_ic_scratch_planes(shape[1], True)) * shape[1] * 4
+                    rows = min(max(1, shape[0] // 2), max(1, rank_bytes // row_bytes))
+                    _score_factor_rows(factor, returns, ic_out, rank_ic_out, None, rows)
+                else:
+                    _factor_scores(factor, returns, ic_out, rank_ic_out, rank_order)
+                if portfolio_config is not None:
+                    start = starts[index]
+                    eligible = None if mask is None else mask[start:]
+                    daily, traded = _portfolio_series(
+                        factor[None, start:], returns[start:], portfolio_config, eligible,
+                    )
+                    net[index, start:].copy_(daily[0])
+                    turnover[index, start:].copy_(traded[0])
+
+            over_budget = workspaces[index] > available
+            fallback = portfolio_config is None and over_budget
+            if fallback and _factor_chunk_axis(plan)[0] is None:
+                # The estimate is conservative. Give the original kernel a
+                # chance to fit when it cannot be safely divided.
+                fallback = False
+            if not fallback:
+                had_cache = False
+                try:
+                    score_full()
+                except torch.OutOfMemoryError:
+                    had_cache = cache is not None and cache.current_bytes > 0
+                    if portfolio_config is not None and not had_cache:
+                        raise
+                    fallback = True
+                    memory_retries += 1
+                if fallback and had_cache:
+                    cache.trim(0)
+                    torch.cuda.empty_cache()
+                    try:
+                        score_full()
+                    except torch.OutOfMemoryError:
+                        if portfolio_config is not None:
+                            raise
+                        memory_retries += 1
+                    else:
+                        fallback = False
+            if fallback:
+                if cache is not None:
+                    cache.trim(0)
+                if memory_retries:
+                    torch.cuda.empty_cache()
+                available = _device_room(device, _grid_memory(device), margin)
+                axis = _score_factor_in_chunks(
+                    plan, config, inputs, returns, ic_out, rank_ic_out, rank_order,
+                    available, names[index],
+                )
+                chunked[axis] += 1
             if cache is not None:
                 cache.finish_factor(flat_keys[index])
-            factor = factor.unsqueeze(0)
-            if ic is not None:
-                _daily_pearson(factor, returns, ic[index:index + 1])
-            if rank_ic is not None:
-                if wide_order is None:
-                    _daily_spearman(factor, returns, rank_ic[index:index + 1], return_order=return_order)
-                else:
-                    daily_wide_factor_spearman(factor, returns, rank_ic[index:index + 1], wide_order)
-            if portfolio_config is not None:
-                start = starts[index]
-                eligible = None if mask is None else mask[start:]
-                daily, traded = _portfolio_series(factor[:, start:], returns[start:], portfolio_config, eligible)
-                net[index, start:].copy_(daily[0])
-                turnover[index, start:].copy_(traded[0])
-                del daily, traded
-            del factor
         stats = (cache.stats() if cache is not None else
                  {"stages_total": sum(len(plan.stages) for plan in plans), "stages_skipped": 0,
                   "stage_outputs_reused": 0, "hit_ratio": 0.0, "peak_cache_mb": 0.0,
                   "peak_cache_bytes": 0, "cache_evictions": 0, "evictions": 0, "budget_bytes": 0})
         stats.update(enabled=cache is not None, memory_retries=memory_retries,
-                     shared_return_order=return_order is not None or wide_order is not None)
+                     shared_return_order=rank_order is not None,
+                     time_chunked_factors=chunked["time"], column_chunked_factors=chunked["columns"])
     finally:
         if cache is not None:
             cache.clear()

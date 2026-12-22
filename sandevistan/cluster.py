@@ -5,7 +5,9 @@ from __future__ import annotations
 import io
 import math
 import os
+import re
 import socket
+import sys
 import time
 from collections import deque
 from contextlib import ExitStack, contextmanager, nullcontext
@@ -501,7 +503,10 @@ class GPUGridActor:
         self.oom_retries = 0
         self.stage_totals = [0, 0]
         self.factor_cache_peak_mb = 0.0
+        self.time_chunked_factors = self.column_chunked_factors = 0
         self.factor_names = tuple(self.builders) if factor_mode else ()
+        self._rank_order_ready = False
+        self._rank_order = None
         self.prefix_cache = None
         self.param_order = tuple(maxima)
         self.group_prefixes = False
@@ -571,10 +576,36 @@ class GPUGridActor:
             "peak_limit_mb": self.peak_limit,
         }
 
+    def _ensure_rank_order(self):
+        if self._rank_order_ready:
+            return self._rank_order
+        self._rank_order_ready = True
+        if "rank_ic" not in self.metrics:
+            return None
+        from .runtime import _prepare_factor_rank_order
+
+        portfolio = self.gs_kwargs.get("portfolio_config")
+        self._rank_order = _prepare_factor_rank_order(
+            self.data.fwd_ret.contiguous(), margin=self.margin, required=portfolio is not None,
+        )
+        return self._rank_order
+
     def describe_factors(self):
         from ._factor_cse import stage_output_costs, stage_output_keys
+        from .runtime import _device_room, _grid_memory, _grid_reuse_workspace
 
         stages = []
+        heavy = []
+        rank_ic = "rank_ic" in self.metrics
+        portfolio = self.gs_kwargs.get("portfolio_config")
+        shape = tuple(self.data.fwd_ret.shape)
+        device = self.data.fwd_ret.device
+        available = _device_room(device, _grid_memory(device), self.margin)
+        if rank_ic and not self._rank_order_ready:
+            # Account for the persistent return-order buffers when estimating
+            # whether a factor will trigger chunked fallback on this device.
+            self._ensure_rank_order()
+            available = _device_room(device, _grid_memory(device), self.margin)
         # Reuse identity tokens only for data tensors kept alive throughout
         # all calls. Builders may create temporary tensors and views.
         for builder in self.builders.values():
@@ -585,7 +616,11 @@ class GPUGridActor:
             stages.append({key: cost for keys, costs in zip(stage_output_keys(plan, config),
                                                              stage_output_costs(plan), strict=True)
                            for key, cost in zip(keys, costs, strict=True)})
-        return stages
+            ws = _grid_reuse_workspace(
+                plan, shape, 1, rank_ic=rank_ic, portfolio_config=portfolio, masked=self.mask is not None,
+            )
+            heavy.append(portfolio is None and ws > available)
+        return stages, heavy
 
     def run_factors(self, indices):
         from .runtime import eval_factors
@@ -594,8 +629,9 @@ class GPUGridActor:
         names = tuple(self.factor_names[index] for index in indices)
         options = dict(self.gs_kwargs, vram_safety_margin_mb=self.margin)
         subset = {name: self.builders[name] for name in names}
+        rank_order = self._ensure_rank_order()
         result = eval_factors(subset, self.data.fwd_ret, data=self.data, metrics=self.metrics, slices=self.windows,
-                              warmup_bars=self.warmup, tradable_mask=self.mask, **options)
+                              warmup_bars=self.warmup, tradable_mask=self.mask, _rank_order=rank_order, **options)
         if self.fields == primary_fields(self.metrics):
             block = result.summary.cpu().numpy()
         elif self.windows:
@@ -606,6 +642,9 @@ class GPUGridActor:
         self.stage_totals[0] += result.cache_stats["stages_total"]
         self.stage_totals[1] += result.cache_stats["stages_skipped"]
         self.factor_cache_peak_mb = max(self.factor_cache_peak_mb, result.cache_stats["peak_cache_mb"])
+        self.oom_retries += result.cache_stats["memory_retries"]
+        self.time_chunked_factors += result.cache_stats["time_chunked_factors"]
+        self.column_chunked_factors += result.cache_stats["column_chunked_factors"]
         elapsed = self._record_batch(len(indices), started)
         return tuple(indices), block, elapsed
 
@@ -682,6 +721,7 @@ class GPUGridActor:
             "batch_min": self.batch_min,
             "batch_max": self.batch_max,
             "memory_fraction": self.memory_fraction,
+            "alloc_conf": _allocator_conf(),
             "oom_retries": self.oom_retries,
             "prefix_cache_hits": self.prefix_cache.hits if self.prefix_cache is not None else 0,
             "measured_combos_per_sec": self.combos_done / self.compute_sec if self.compute_sec else 0.0,
@@ -689,6 +729,8 @@ class GPUGridActor:
             "stages_skipped": self.stage_totals[1],
             "stage_skip_ratio": self.stage_totals[1] / self.stage_totals[0] if self.stage_totals[0] else 0.0,
             "factor_cache_peak_mb": self.factor_cache_peak_mb,
+            "time_chunked_factors": self.time_chunked_factors,
+            "column_chunked_factors": self.column_chunked_factors,
             "kernel_spills": self.kernel_spills,
             "kernels_observed": self.kernels_observed,
         }
@@ -882,8 +924,11 @@ def _run_grid_workers(ray, workers, ready, total, axes, names, sink, scheduling)
 
 def _run_factor_workers(ray, workers, ready, total, sink, reuse):
     if reuse:
-        metadata = ray.get(workers[0].describe_factors.remote())
-        groups = deque(factor_groups(metadata, len(workers)))
+        # Query the tightest-memory worker so factors that trigger chunked
+        # fallback on any device are scheduled individually for load balance.
+        tightest = min(range(len(workers)), key=lambda i: ready[i][4]["peak_limit_mb"])
+        metadata, heavy = ray.get(workers[tightest].describe_factors.remote())
+        groups = deque(factor_groups(metadata, len(workers), heavy=heavy))
     else:
         groups = deque((1, (index,)) for index in range(total))
     count = len(workers)
@@ -938,6 +983,24 @@ def _run_factor_workers(ray, workers, ready, total, sink, reuse):
     return finishes
 
 
+_ALLOC_CONF_KEYS = ("PYTORCH_CUDA_ALLOC_CONF", "PYTORCH_ALLOC_CONF")
+
+
+def _allocator_conf() -> str | None:
+    return next((os.environ[key] for key in _ALLOC_CONF_KEYS if key in os.environ), None)
+
+
+def _worker_runtime_env(job_env=None) -> dict | None:
+    if job_env and any(key in job_env.get("env_vars", {}) for key in _ALLOC_CONF_KEYS):
+        return None
+    env = {key: os.environ[key] for key in _ALLOC_CONF_KEYS if key in os.environ}
+    if not env and sys.platform == "linux" and torch.version.cuda is not None:
+        version = re.match(r"(\d+)\.(\d+)", torch.__version__)
+        modern = version is not None and tuple(map(int, version.groups())) >= (2, 10)
+        env[_ALLOC_CONF_KEYS[int(modern)]] = "expandable_segments:True"
+    return {"env_vars": env} if env else None
+
+
 def _ray_workers(cleanup, manifest, panels, private_folder, placement, fractions, builders, kwargs,
                  options, maxima, total, requested, margin, factor_mode):
     """Acquire actors under the caller's cleanup stack, including partial startup failures."""
@@ -952,7 +1015,8 @@ def _ray_workers(cleanup, manifest, panels, private_folder, placement, fractions
     if not ray.is_initialized():
         ray.init(include_dashboard=False)
         cleanup.callback(ray.shutdown)
-    node_id = ray.get_runtime_context().get_node_id()
+    context = ray.get_runtime_context()
+    node_id = context.get_node_id()
     nodes = [node for node in ray.nodes() if node["Alive"]]
     local_gpus = next(node["Resources"].get("GPU", 0) for node in nodes if node["NodeID"] == node_id)
     cluster_gpus = sum(node["Resources"].get("GPU", 0) for node in nodes)
@@ -966,6 +1030,9 @@ def _ray_workers(cleanup, manifest, panels, private_folder, placement, fractions
     ):
         raise ValueError("Cross-node panels must be shared .npy files or use a shared_dir")
     actor = ray.remote(num_gpus=1)(GPUGridActor)
+    runtime_env = _worker_runtime_env(getattr(context, "runtime_env", None))
+    if runtime_env is not None:
+        actor = actor.options(runtime_env=runtime_env)
     if local:
         actor = actor.options(scheduling_strategy=NodeAffinitySchedulingStrategy(node_id, soft=False))
     workers = []

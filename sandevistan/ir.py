@@ -522,6 +522,10 @@ def shift(x, periods: int | RuntimePeriod) -> Expr:
     node = _wrap(x)
     if periods == 0:
         return node
+    if (node.op == "shift" and "timeframe" not in node.attrs
+            and isinstance(periods, int) and isinstance(node.attrs["periods"], int)):
+        periods += node.attrs["periods"]
+        (node,) = node.inputs
     return Expr("shift", (node,), {"periods": periods})
 
 

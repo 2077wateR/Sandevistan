@@ -139,9 +139,12 @@ def _fused(program, stage, inputs, outputs, bindings, config, shape, device, onl
         grid_x = blocks if graph.is_stateful else blocks * t
         dims = (t, n, BATCH, 0, t, blocks)
         block = {"BLOCK_N": width}
-    elif graph.is_stateful:
+    elif graph.is_stateful or graph.has_shifted_inputs:
         width = config.block_n
-        grid_x, dims, block = triton.cdiv(n, width), (t, n, BATCH), {"BLOCK_N": width}
+        blocks = triton.cdiv(n, width)
+        grid_x = blocks if graph.is_stateful else blocks * t
+        dims = (t, n, BATCH) if graph.is_stateful else (t, n, blocks, BATCH)
+        block = {"BLOCK_N": width}
     else:
         width = config.pointwise_block
         grid_x, dims, block = triton.cdiv(t * n, width), (t * n, BATCH), {"BLOCK_SIZE": width}

@@ -36,6 +36,8 @@ import triton
 import sandevistan as sdv
 from sandevistan._device_model import device_profile
 from sandevistan.cluster import LazyParamChunker, _load_device_data, _mapping_manifest, _summary
+from sandevistan.partition import _partition
+from sandevistan.runtime import _grid_peak_planes
 from benchmarks.bench_v18_multi_factor_cse import _SCENARIOS, _factors
 from benchmarks.bench_v19_adaptive_multi_gpu import (
     SMOKE_SHAPES,
@@ -65,6 +67,7 @@ HIGH_VRAM_THRESHOLD_GIB = 16.0
 ALL_GROUPS = ("T1", "G1", "G2", "G3", "G4", "G5", "M1", "M2", "M3")
 STRAT_BY_KEY = {strategy.key: strategy for strategy in STRATEGIES}
 PV_FIELDS = set(ALL_INPUT_FIELDS)
+ALPHA158_FIELDS = ("open", "high", "low", "close", "volume", "vwap")
 
 
 def _clean_float(value: float | None) -> float | None:
@@ -171,7 +174,8 @@ def _selection_quality(reference: np.ndarray, observed: np.ndarray, metrics: tup
     return per_metric
 
 
-def _enrich_stats(stats: dict, *, single_sec: float | None = None) -> dict:
+def _enrich_stats(stats: dict, *, single_sec: float | None = None,
+                  single_compute_sec: float | None = None) -> dict:
     workers = stats.get("worker_stats") or []
     load_max = max((float(w.get("load_sec", 0.0)) for w in workers), default=0.0)
     compute_max = max((float(w.get("compute_sec", 0.0)) for w in workers), default=0.0)
@@ -195,8 +199,8 @@ def _enrich_stats(stats: dict, *, single_sec: float | None = None) -> dict:
     if single_sec is not None and single_sec > 0:
         out["speedup_vs_single_e2e"] = round(single_sec / max(stats["seconds"], 1e-9), 4)
         out["speedup_vs_single_dispatch"] = round(single_sec / max(stats["dispatch_sec"], 1e-9), 4)
-        if compute_max > 0:
-            out["speedup_vs_single_compute"] = round(single_sec / compute_max, 4)
+    if single_compute_sec is not None and compute_max > 0:
+        out["speedup_vs_single_compute"] = round(single_compute_sec / compute_max, 4)
     return out
 
 
@@ -219,6 +223,24 @@ def _pure_pv_factors(families: tuple[str, ...] = ("alpha101", "alpha158", "alpha
                 continue
             selected[f"{family}.{name}"] = builder
     return selected
+
+
+def _factor_memory_audit(factors, source, shape, cuda_bytes):
+    panel_bytes = math.prod(shape) * 4
+    inputs = {name: torch.empty((8, 4)) for name in source["inputs"]}
+    peaks = {
+        name: _grid_peak_planes(_partition(builder(inputs)), shape[1], batch_planes=1, static_planes=1)
+        for name, builder in factors.items()
+    }
+    largest = max(peaks, key=peaks.get)
+    peak_bytes = (peaks[largest] + len(inputs) + 1) * panel_bytes
+    return {
+        "peak_factor": largest,
+        "peak_live_planes": peaks[largest],
+        "graph_and_inputs_mib": round(peak_bytes / MIB, 2),
+        "device_total_mib": round(cuda_bytes / MIB, 2),
+        "graph_exceeds_device": peak_bytes > cuda_bytes,
+    }
 
 
 def _smoke_trim_factors(factors: dict, per_family: int = 6) -> dict:
@@ -313,10 +335,12 @@ def _run_grid_task(
 ) -> dict:
     raw_axes = axes_override if axes_override is not None else strategy.axes
     axes = {name: values[:2] if args.smoke else values for name, values in raw_axes.items()}
-    single_time = None
+    single_time = single_compute_sec = None
     reference64 = None
     if run_single:
-        reference64, single_time = _single_grid(strategy, source, axes, shape, "float64")
+        reference64, single_time, single_compute_sec = _single_grid(
+            strategy, source, axes, shape, "float64", include_compute_time=True,
+        )
 
     row: dict = {
         "kind": "grid",
@@ -341,7 +365,9 @@ def _run_grid_task(
             checks = _compare(reference64, result.summary, strategy.metrics, cross_arch=cross_arch)
             stats["comparison_vs_single"] = checks
             stats["pass"] &= all(item["pass"] for item in checks.values())
-        row["runs"][f"fp64_{policy}"] = _enrich_stats(stats, single_sec=single_time)
+        row["runs"][f"fp64_{policy}"] = _enrich_stats(
+            stats, single_sec=single_time, single_compute_sec=single_compute_sec,
+        )
 
     if compare_static:
         st = row["runs"]["fp64_static"]
@@ -385,15 +411,18 @@ def _run_factor_task(
     slices = {"all": (0, shape[0]), "first": (0, shape[0] // 2), "second": (shape[0] // 2, shape[0])}
     options = {"metrics": metrics, "slices": slices, "warmup_bars": 0}
 
-    single_sec = None
+    single_sec = single_compute_sec = None
     reference64 = None
     if run_single:
         started = perf_counter()
         with _single_data(source) as data:
+            compute_started = perf_counter()
             reference64 = sdv.eval_factors(
                 factors, data.fwd_ret, data=data, reuse_factor_stages=True,
                 config=sdv.CompileConfig(compute_dtype="float64"), **options,
             ).summary.cpu().numpy()
+            single_compute_sec = perf_counter() - compute_started
+            del data
         torch.cuda.empty_cache()
         single_sec = perf_counter() - started
 
@@ -442,7 +471,11 @@ def _run_factor_task(
             ref_arr = ref_cluster64 if ref_cluster64 is not None else reference64
             if ref_arr is not None:
                 stats["fp32_vs_fp64_quality"] = _selection_quality(ref_arr, result.summary, metrics)
-        row["runs"][run_name] = _enrich_stats(stats, single_sec=single_sec if (dtype == "float64" and reuse) else None)
+        reference_run = dtype == "float64" and reuse
+        row["runs"][run_name] = _enrich_stats(
+            stats, single_sec=single_sec if reference_run else None,
+            single_compute_sec=single_compute_sec if reference_run else None,
+        )
 
     if "fp64_no_reuse" in row["runs"] and "fp64_reuse" in row["runs"]:
         base = row["runs"]["fp64_no_reuse"]
@@ -535,8 +568,8 @@ def _render_markdown(payload: dict) -> str:
     lines.extend([
         "## Benchmark Matrix (G1–G5 Grid Search & M1–M3 Multi-Factor)",
         "",
-        "| Group | Task | Dataset | Shape | Run | E2E (s) | Dispatch (s) | Compute (s) | Load (s) | Throughput | 1vN Speedup | Tail Skew (ms) | Peak Phys VRAM | Status |",
-        "| :--- | :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+        "| Group | Task | Dataset | Shape | Run | E2E (s) | Dispatch (s) | Compute (s) | Load (s) | Throughput | 1vN E2E | 1vN Compute | Tail Skew (ms) | Peak Phys VRAM | Status |",
+        "| :--- | :--- | :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ])
     for group in ALL_GROUPS:
         if group == "T1":
@@ -545,11 +578,11 @@ def _render_markdown(payload: dict) -> str:
         for name, row in tasks.items():
             if row.get("skipped"):
                 lines.append(
-                    f"| {group} | {name} | {row.get('dataset', '—')} | — | SKIPPED | — | — | — | — | — | — | — | — | SKIP ({row.get('reason', '')}) |"
+                    f"| {group} | {name} | {row.get('dataset', '—')} | — | SKIPPED | — | — | — | — | — | — | — | — | — | SKIP ({row.get('reason', '')}) |"
                 )
                 continue
             if "error" in row:
-                lines.append(f"| {group} | {name} | — | — | ERROR | — | — | — | — | — | — | — | — | FAIL (`{row['error']}`) |")
+                lines.append(f"| {group} | {name} | — | — | ERROR | — | — | — | — | — | — | — | — | — | FAIL (`{row['error']}`) |")
                 continue
             shape_str = f"{row['shape'][0]:,}×{row['shape'][1]:,}"
             unit = "c/s" if row.get("kind") == "grid" else "f/s"
@@ -560,11 +593,26 @@ def _render_markdown(payload: dict) -> str:
                     f"{_fmt(stats.get('compute_sec_max'))} | {_fmt(stats.get('load_sec_max'))} | "
                     f"{_fmt(stats.get('throughput'), ' ' + unit, 1)} | "
                     f"{_fmt(stats.get('speedup_vs_single_e2e'), '×')} | "
+                    f"{_fmt(stats.get('speedup_vs_single_compute'), '×')} | "
                     f"{_fmt((stats.get('tail_skew_sec') or 0.0) * 1000.0, '', 2)} | "
                     f"{stats.get('peak_physical_vram_mib', 0):,} MiB | "
                     f"{'PASS' if stats.get('pass') else 'FAIL'} |"
                 )
     lines.append("")
+
+    for tasks in (payload.get("tests") or {}).values():
+        for task, row in tasks.items():
+            audit = row.get("memory_audit")
+            if audit:
+                diagnosis = ("single-factor graph exceeds device capacity" if audit["graph_exceeds_device"]
+                             else "graph estimate fits; check metric scratch, cache and allocator overhead on failure")
+                lines.append(
+                    f"- **{task} memory audit** — {audit['peak_factor']} uses up to "
+                    f"{audit['peak_live_planes']} live planes. Graph plus resident inputs "
+                    f"{audit['graph_and_inputs_mib']:,.2f} MiB / {audit['device_total_mib']:,.2f} MiB "
+                    f"({diagnosis})."
+                )
+                lines.append("")
 
     # FP32 vs FP64 quality table (especially valuable on real D4/D5)
     quality_rows = []
@@ -624,7 +672,7 @@ def _compare_summaries(paths: list[Path], out_path: Path | None) -> int:
                         seen.add(k)
                         keys.append(k)
 
-    header = "| Group | Task | Run | " + " | ".join(f"{lbl} (E2E / VRAM / 1vN)" for lbl in labels) + " |"
+    header = "| Group | Task | Run | " + " | ".join(f"{lbl} (E2E / Compute / VRAM / 1vN E2E\\|Compute)" for lbl in labels) + " |"
     sep = "| :--- | :--- | :--- | " + " | ".join(":---:" for _ in labels) + " |"
     lines = ["# Cross-GPU Dual-Card Comparison", "", header, sep]
     for group, task, run_name in keys:
@@ -645,7 +693,9 @@ def _compare_summaries(paths: list[Path], out_path: Path | None) -> int:
                     e2e = _fmt(st.get("seconds"), "s")
                     vram = f"{st.get('peak_physical_vram_mib', 0)}M"
                     sp = _fmt(st.get("speedup_vs_single_e2e"), "×")
-                    cells.append(f"{e2e} / {vram} / {sp}")
+                    compute = _fmt(st.get("compute_sec_max"), "s")
+                    compute_sp = _fmt(st.get("speedup_vs_single_compute"), "×")
+                    cells.append(f"{e2e} / {compute} / {vram} / {sp}\\|{compute_sp}")
         lines.append(f"| {group} | {task} | `{run_name}` | " + " | ".join(cells) + " |")
     text = "\n".join(lines) + "\n"
     if out_path is not None:
@@ -690,12 +740,14 @@ def run(args) -> int:
         write_json(args.out_dir / f"{STEM}_summary.json", clean)
         (args.out_dir / f"{STEM}_report.md").write_text(_render_markdown(clean), encoding="utf-8")
 
-    def record(group: str, name: str, fn, *pos, **kw):
+    def record(group: str, name: str, fn, *pos, memory_audit=None, **kw):
         print(f"[{group}] {name} ...", flush=True)
         try:
             row = fn(*pos, **kw)
         except Exception as exc:
             row = {"pass": False, "error": str(exc), "traceback": traceback.format_exc()}
+        if memory_audit:
+            row["memory_audit"] = memory_audit
         payload["tests"].setdefault(group, {})[name] = row
         status = "SKIP" if row.get("skipped") else ("PASS" if row.get("pass") else "FAIL")
         print(f"[{group}] {name} -> {status}", flush=True)
@@ -882,11 +934,13 @@ def run(args) -> int:
 
         # M3: D5 Real A-Share 5m 2025 Multi-Factor (Alpha158, 148 pure price-volume factors)
         if "M3" in args.groups:
+            audit = {}
+
             def _m3():
                 factors = _pure_pv_factors(("alpha158",))
                 with _real_source_context(
                     args.real_dir, "real_5m_2025",
-                    fields=ALL_INPUT_FIELDS, include_mask=False,
+                    fields=ALPHA158_FIELDS, include_mask=False,
                     smoke=args.smoke, smoke_shape=SMOKE_SHAPES["5m"],
                     verify=args.verify_real_data,
                 ) as (src, sh, manifest):
@@ -895,6 +949,8 @@ def run(args) -> int:
                         "total_mib": manifest["total_mib"],
                         "dataset_sha256": manifest["dataset_sha256"],
                     }
+                    measured_factors = _smoke_trim_factors(factors) if args.smoke else factors
+                    audit.update(_factor_memory_audit(measured_factors, src, sh, min_vram_gib * GIB))
                     return _run_factor_task(
                         args, factors, src, sh,
                         dataset_label="D5_real_5m_2025",
@@ -904,7 +960,7 @@ def run(args) -> int:
                         run_fp32=True,
                         run_single=run_single,
                     )
-            record("M3", "real_5m_alpha158", _m3)
+            record("M3", "real_5m_alpha158", _m3, memory_audit=audit)
     finally:
         if owns_ray:
             ray.shutdown()

@@ -126,12 +126,13 @@ def _single_data(source):
         yield data
 
 
-def _single_grid(strategy, source, axes, shape, dtype):
+def _single_grid(strategy, source, axes, shape, dtype, *, include_compute_time=False):
     chunker = LazyParamChunker(tuple(axes), tuple(np.asarray(axis) for axis in axes.values()), 1)
     columns = chunker.block(0, chunker.total)
     started = perf_counter()
     portfolio = strategy.portfolio(shape[1])
     with _single_data(source) as data:
+        compute_started = perf_counter()
         result = sdv.grid_search(
             strategy.builder(data), columns, data.fwd_ret,
             metrics=strategy.metrics, config=sdv.CompileConfig(compute_dtype=dtype),
@@ -139,9 +140,11 @@ def _single_grid(strategy, source, axes, shape, dtype):
             fuse_online_ic=strategy.online or strategy.key == "S15a",
         )
         summary = _summary(result, strategy.metrics, {"all": (0, shape[0])})
+        compute_sec = perf_counter() - compute_started
         del result, data
     torch.cuda.empty_cache()
-    return summary.reshape(*chunker.sizes, 1, len(strategy.metrics)), perf_counter() - started
+    result = summary.reshape(*chunker.sizes, 1, len(strategy.metrics)), perf_counter() - started
+    return (*result, compute_sec) if include_compute_time else result
 
 
 def _compare(reference, observed, metrics, *, cross_arch=False):

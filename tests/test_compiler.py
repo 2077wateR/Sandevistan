@@ -299,7 +299,8 @@ def test_new_operator_parameter_validation(op, args, error):
 
 
 @cuda_only
-def test_intermediates_are_released_after_their_last_stage(monkeypatch):
+@pytest.mark.parametrize("fuse_shifts", [True, False])
+def test_intermediates_are_released_after_their_last_stage(monkeypatch, fuse_shifts):
     import weakref
 
     import sandevistan.runtime as runtime
@@ -307,17 +308,20 @@ def test_intermediates_are_released_after_their_last_stage(monkeypatch):
     close = torch.randn((8, 17), device="cuda")
     fused = sdv.abs(close)
     expr = sdv.cs_demean(sdv.shift(fused, 1) + sdv.rolling_mean(fused, 2) + fused)
-    plan = _partition(expr)
-    prefix, lag, rolling, combine, final = plan.stages
+    config = sdv.CompileConfig(fuse_shifts=fuse_shifts)
+    plan = _partition(expr, config)
+    prefix, *consumers, final = plan.stages
+    assert len(consumers) == (2 if fuse_shifts else 3)
     (shared_gid,) = prefix.output_gids
+    released = {shared_gid, *(gid for stage in consumers[:-1] for gid in stage.output_gids)}
     refs = {}
     original = runtime._execute_stage
 
     def observe(stage, env, shape, device, block_n):
-        if stage.output_gids in (lag.output_gids, rolling.output_gids, combine.output_gids):
+        if stage.input_gids and shared_gid in stage.input_gids:
             assert refs[shared_gid]() is env[shared_gid]
         if stage.output_gids == final.output_gids:
-            for gid in (shared_gid, lag.output_gid, rolling.output_gid):
+            for gid in released:
                 assert gid not in env
                 assert refs[gid]() is None
         outputs = original(stage, env, shape, device, block_n)
@@ -325,7 +329,7 @@ def test_intermediates_are_released_after_their_last_stage(monkeypatch):
         return outputs
 
     monkeypatch.setattr(runtime, "_execute_stage", observe)
-    result = expr.compute()
+    result = expr.compute(config=config)
     (root_gid,) = plan.root_gids
     assert result is refs[root_gid]()
     assert all(ref() is None for gid, ref in refs.items() if gid != root_gid)

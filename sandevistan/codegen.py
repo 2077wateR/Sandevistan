@@ -366,7 +366,15 @@ def _generate_source(graph: LoweredFusedStage, *, online_ic: bool = False, scala
     path_ops = ("ffill", "cummax", "diff1", "pct_change1")
     ewm_vars = {slot.group for op, _, slot in graph.nodes if op == "ewm_var"}
     ewm_unbiased = {slot.group for op, _, slot in graph.nodes if op == "ewm_var" and not slot.bias}
-    if graph.is_stateful:
+    shifted_rows = graph.has_shifted_inputs and not graph.is_stateful and not online_ic
+    if shifted_rows:
+        dimensions = ("T: tl.int64", "N: tl.int64", "grid_x: tl.int32")
+        block = "BLOCK_N"
+        decorator = (
+            f"@triton.jit(do_not_specialize={('T', 'N', 'grid_x', *scalars)!r}, "
+            f"do_not_specialize_on_alignment={tuple(inputs)!r})"
+        )
+    elif graph.is_stateful:
         dimensions = ("T", "N")
         block = "BLOCK_N"
         decorator = f"@triton.jit(do_not_specialize={(*dimensions, *scalars)!r})"
@@ -390,7 +398,9 @@ def _generate_source(graph: LoweredFusedStage, *, online_ic: bool = False, scala
             dim_names = ("T", "N", "B", "start", "stop", "grid_x")
             block = "BLOCK_N"
         else:
-            dim_names = ("T", "N", "B") if graph.is_stateful else ("total", "B")
+            dim_names = ("T", "N", "grid_x", "B") if shifted_rows else (
+                ("T", "N", "B") if graph.is_stateful else ("total", "B")
+            )
         dimensions = tuple(f"{name}: tl.int64" for name in dim_names)
         pointers = (*inputs, *outputs, *clocks, *mappings, *(name for name in scalars if name.endswith("_ptr")))
         decorator = (
@@ -403,9 +413,11 @@ def _generate_source(graph: LoweredFusedStage, *, online_ic: bool = False, scala
     ]
     if scalar_buffer:
         scalar_args = ["integer_values", "float_bits", "integer_offset: tl.int64", "float_offset: tl.int64"]
-        dimensions = ("T: tl.int64", "N: tl.int64") if graph.is_stateful else ("total: tl.int64",)
-        dim_names = ("T", "N") if graph.is_stateful else ("total",)
-        pointers = (*inputs, *outputs, *clocks, "integer_values", "float_bits")
+        dim_names = ("T", "N", "grid_x") if shifted_rows else (("T", "N") if graph.is_stateful else ("total",))
+        if graph.is_batched:
+            dim_names += ("B",)
+        dimensions = tuple(f"{name}: tl.int64" for name in dim_names)
+        pointers = (*inputs, *outputs, *clocks, *mappings, "integer_values", "float_bits")
         decorator = (f"@triton.jit(do_not_specialize={(*dim_names, 'integer_offset', 'float_offset')!r}, "
                      f"do_not_specialize_on_alignment={pointers!r})")
     state_args = ["state_ptr", "resume: tl.int32"] if carry else []
@@ -444,8 +456,10 @@ def _generate_source(graph: LoweredFusedStage, *, online_ic: bool = False, scala
                 "    t = start + pid.to(tl.int64) // grid_x",
                 "    pid = pid.to(tl.int64) % grid_x",
             ])
+    if shifted_rows:
+        source.extend(["    t = (pid // grid_x).to(tl.int64)", "    pid = pid % grid_x"])
     if graph.is_batched:
-        volume = "T * N" if graph.is_stateful or online_ic else "total"
+        volume = "T * N" if graph.is_stateful or online_ic or shifted_rows else "total"
         if not online_ic:
             source.append("    pid_b = tl.program_id(1)")
         if not online_ic or any(graph.batched_inputs):
@@ -456,7 +470,7 @@ def _generate_source(graph: LoweredFusedStage, *, online_ic: bool = False, scala
             if isinstance(value, ParamSlot):
                 other = "0" if value.is_period else "0.0"
                 source.append(f"    p{i} = tl.load(p{i}_ptr + pid_b, mask=pid_b < B, other={other})")
-    if graph.is_stateful or online_ic:
+    if graph.is_stateful or online_ic or shifted_rows:
         source.extend([
             "    offs_n = pid.to(tl.int64) * BLOCK_N + tl.arange(0, BLOCK_N)",
             "    mask = (offs_n < N) & (pid_b < B)"
@@ -479,15 +493,30 @@ def _generate_source(graph: LoweredFusedStage, *, online_ic: bool = False, scala
         indent = "    "
     bindings = {idx: (f"edge_{axis}", mode) for idx, axis, mode in graph.timeframe_nodes}
     buckets = {}
+    direct_uses = set(graph.out_ids)
+    direct_uses.update(dep for op, deps, _ in graph.nodes if op != "shifted_input" for dep in deps)
+
+    def batch_base(slot):
+        if slot in batch_maps:
+            return f"batch_offset_{slot} + "
+        return "batch_offset + " if graph.batched_inputs[slot] else ""
+
     for idx, (op, in_ids, slot) in enumerate(graph.nodes):
         edge, mode = bindings.get(idx, (None, None))
         if op in ("const", "param"):
             source.append(f"    v{idx} = tl.full([{block}], p{slot}, {dtype})")
         elif op == "input":
-            base = "batch_offset + " if graph.batched_inputs[slot] else ""
-            if slot in batch_maps:
-                base = f"batch_offset_{slot} + "
-            body.append(f"{indent}v{idx} = tl.load(in{slot}_ptr + {base}offset, mask=mask, other=0.0).to({dtype})")
+            if idx in direct_uses:
+                base = batch_base(slot)
+                body.append(f"{indent}v{idx} = tl.load(in{slot}_ptr + {base}offset, mask=mask, other=0.0).to({dtype})")
+        elif op == "shifted_input":
+            (src,) = in_ids
+            input_slot = graph.nodes[src][2]
+            base = batch_base(input_slot)
+            body.append(
+                f"{indent}v{idx} = tl.load(in{input_slot}_ptr + {base}(t.to(tl.int64) - p{slot}) * N + offs_n, "
+                f"mask=mask & (t >= p{slot}), other=float('nan')).to({dtype})"
+            )
         elif isinstance(slot, EwmSlot):
             if idx == slot.group:
                 _emit_ewm(source, body, f"v{in_ids[0]}", slot, dtype,
