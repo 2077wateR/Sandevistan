@@ -12,7 +12,7 @@ import {
 import { Checkbox } from './prism/shared/arc/free/checkbox/checkbox'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from './prism/shared/arc/free/tabs/tabs'
 import { Input } from './prism/shared/dashboardcn/primitives/input'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -61,6 +61,7 @@ import { preview, useStreamQuery } from './useStream.ts'
 
 function riskFreeText(rate: NonNullable<Run['riskFree']>) {
   if ('reason' in rate) {
+    if (rate.reason === 'zero') return tr('年化无风险利率 0%')
     if (rate.reason === 'market') return tr('年化无风险利率 0% · 无对应计价市场')
     const name = rate.curveName ?? tr(rate.currency === 'CNY' ? '中债国债' : '美国国债')
     return rate.curveName || rate.currency
@@ -286,24 +287,31 @@ function GridTable({
     if (r == null) return -1
     return (l - r) * (order.direction === 'descending' ? -1 : 1)
   })
-  const { data, error, retry } = useStreamQuery<{ rows: Brief[]; count: number; offset: number }>(
+  const gridQuery = {
+    id: run.id,
+    window: rangeIndex,
+    limit: size,
+    ...order,
+    ...filter,
+    sharpe: filter.sharpe ? Number(filter.sharpe) : null,
+  }
+  const { data, previousData, error, retry } = useStreamQuery<{
+    rows: Brief[]
+    count: number
+    offset: number
+  }>(
     'runs/page',
-    run.paged
-      ? {
-          id: run.id,
-          window: rangeIndex,
-          offset: current * size,
-          limit: size,
-          ...order,
-          ...filter,
-          sharpe: filter.sharpe ? Number(filter.sharpe) : null,
-        }
-      : null,
+    run.paged ? { ...gridQuery, offset: current * size } : null,
     run.counts?.[rangeIndex],
+    false,
+    // Retain the displayed page only when the report, period, sort and filters match.
+    run.paged ? JSON.stringify(gridQuery) : undefined,
   )
-  const count = run.paged ? (data?.count ?? 0) : local.length
-  const page = data ? data.offset / size : Math.min(current, Math.max(0, Math.ceil(count / size) - 1))
-  const rows = run.paged ? (data?.rows ?? []) : local.slice(page * size, page * size + size)
+  const pageData = data ?? previousData
+  const loading = !!run.paged && !data && !error
+  const count = run.paged ? (pageData?.count ?? 0) : local.length
+  const page = pageData ? pageData.offset / size : Math.min(current, Math.max(0, Math.ceil(count / size) - 1))
+  const rows = run.paged ? (pageData?.rows ?? []) : local.slice(page * size, page * size + size)
   const header = (field: string, title: string) => {
     const direction = sort?.field === field ? sort.direction : undefined
     const { Icon, next, description } = sortActions[direction ?? 'default']
@@ -330,7 +338,10 @@ function GridTable({
   )
   return (
     <>
-      <TableScroll label={isIC ? tr('因子表现') : tr('参数组合表现')}>
+      <TableScroll
+        label={isIC ? tr('因子表现') : tr('参数组合表现')}
+        minRows={count > size ? size : undefined}
+      >
         <span role="status" className="sr-only">
           {tr(
             sort ? '按{0}{1}排列' : '默认按{0}{1}排列',
@@ -342,7 +353,7 @@ function GridTable({
             order.direction === 'ascending' ? tr('升序') : tr('降序'),
           )}
         </span>
-        <Table className="grid-table">
+        <Table className="grid-table" aria-busy={loading}>
           <TableCaption className="sr-only">
             {isIC ? tr('因子分析') : tr('网格回测结果')}
             {tr('，选择组合可同步切换曲线')}
@@ -405,6 +416,7 @@ function GridTable({
           </TableBody>
         </Table>
       </TableScroll>
+      {!!rows.length && <Pages count={count} index={page} size={size} change={setPage} loading={loading} />}
       {error ? (
         <div className="warning" role="alert">
           {error}
@@ -412,7 +424,7 @@ function GridTable({
             {tr('重试')}
           </button>
         </div>
-      ) : run.paged && !data ? (
+      ) : loading && !pageData ? (
         <p role="status" className="table-note">
           {tr('正在加载')}
         </p>
@@ -424,9 +436,7 @@ function GridTable({
             {tr('清空筛选')}
           </button>
         </Empty>
-      ) : (
-        <Pages count={count} index={page} size={size} change={setPage} />
-      )}
+      ) : null}
       {detail && (
         <Modal
           title={tr('组合 #{0}  ·  {1}', idLabel(detail.id), strategyName(run.config))}
@@ -521,9 +531,46 @@ export function Reports({
   const filters = Number(filter.ic) + Number(filter.profit) + Number(!!filter.sharpe)
   const canFilter = tab === 'grid' || tab === 'ic'
   const partial = run?.stream && run.state !== 'done'
+  const reportFrame = useRef<HTMLDivElement>(null)
+  const [minHeight, setMinHeight] = useState(0)
+
+  function changeTab(value: string) {
+    const frame = reportFrame.current
+    const page = document.scrollingElement
+    if (frame && page && page.scrollTop > 0) {
+      const spare = page.scrollHeight - page.clientHeight - page.scrollTop
+      setMinHeight(Math.max(0, Math.ceil(frame.getBoundingClientRect().height - spare)))
+    }
+    setTab(value as Tab)
+  }
+
+  useEffect(() => {
+    const frame = reportFrame.current
+    const panel = frame?.lastElementChild
+    const page = document.scrollingElement
+    if (!minHeight || !frame || !panel || !page) return
+
+    // Release the extra height once the real content can retain the current scroll position.
+    const releaseSpace = () => {
+      const reserved = frame.getBoundingClientRect().bottom - panel.getBoundingClientRect().bottom
+      const maxScroll = Math.max(0, page.scrollHeight - page.clientHeight - reserved)
+      if (page.scrollTop <= maxScroll) setMinHeight(0)
+    }
+    const observer = new ResizeObserver(releaseSpace)
+    observer.observe(panel)
+    window.addEventListener('scroll', releaseSpace, { passive: true })
+    window.addEventListener('resize', releaseSpace)
+    releaseSpace()
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('scroll', releaseSpace)
+      window.removeEventListener('resize', releaseSpace)
+    }
+  }, [minHeight, tab])
+
   return (
-    <Tabs asChild value={tab} onValueChange={(value) => setTab(value as Tab)}>
-      <div>
+    <Tabs asChild value={tab} onValueChange={changeTab}>
+      <div ref={reportFrame} style={{ minHeight: minHeight || undefined }}>
         <div className="reports-bar">
           <div className="arc-ui studio-control report-tabs">
             <TabsList className="tabs" aria-label={tr('回测报表')}>

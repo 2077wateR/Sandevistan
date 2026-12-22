@@ -271,17 +271,31 @@ export function Pages({
   index,
   change,
   summary = tr('共 {0} 组', count),
+  loading,
 }: {
   count: number
   size: number
   index: number
   change: (n: number) => void
   summary?: string
+  loading?: boolean
 }) {
   const pages = Math.max(1, Math.ceil(count / size))
   return (
     <div className="pages">
-      <span>{summary}</span>
+      <div className="page-summary">
+        <span aria-live="polite">{summary}</span>
+        {loading !== undefined && (
+          <span className="page-loading" role="status">
+            {loading && (
+              <>
+                <LoaderCircle size={14} className="spin" aria-hidden="true" />
+                <span className="sr-only">{tr('正在加载')}</span>
+              </>
+            )}
+          </span>
+        )}
+      </div>
       <div className="arc-ui studio-control studio-pager">
         <Pagination
           label={tr('报表分页')}

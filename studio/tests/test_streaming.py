@@ -346,14 +346,14 @@ def test_resume_in_a_new_scheduler_does_not_recompute_any_saved_id(policy, monke
 
 def test_pause_waits_for_outstanding_write_before_releasing_checkpoint(monkeypatch):
     gate, started = Event(), Event()
-    append = store.Store.append
+    commit = store.Store.commit
 
-    def slow(self, w, rows):
+    def slow(self, batches):
         started.set()
         assert gate.wait(6)
-        append(self, w, rows)
+        commit(self, batches)
 
-    monkeypatch.setattr(store.Store, "append", slow)
+    monkeypatch.setattr(store.Store, "commit", slow)
     payload = {"config": config(200), "stream": True, "ordinal": 0}
     with closing(jobs.Scheduler()) as scheduler:
         monkeypatch.setattr(scheduler, "_worker", worker)
@@ -381,6 +381,34 @@ def test_pause_waits_for_outstanding_write_before_releasing_checkpoint(monkeypat
         wait_idle(scheduler)
         assert scheduler.status(uid)["restored"] == paused["done"]
         assert scheduler.status(uid)["state"] == "done"
+
+
+def test_group_commit_rolls_back_curves_rankings_and_all_window_counts():
+    cfg = config() | {"extraRanges": [{"start": "2024-01-02", "end": "2024-01-10"}]}
+    with closing(create(cfg)) as s:
+        s.register(0, calendar())
+        s.register(1, calendar(1))
+        s.append(0, [row(0)])
+        first = s.prepare(0, [row(1)])
+        second = s.prepare(1, [row(2)])
+        assert s.counts == [1, 0]
+        s.db.executescript(
+            "CREATE TEMP TRIGGER fail_details BEFORE INSERT ON details WHEN NEW.w=1 "
+            "BEGIN SELECT RAISE(ABORT, 'write failed'); END;"
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="write failed"):
+            s.commit([first, second])
+        for table in ("ranking", "details"):
+            assert s.db.execute(f"SELECT w,i FROM {table}").fetchall() == [(0, 0)]
+        assert s.db.execute("SELECT done FROM windows ORDER BY w").fetchall() == [(1,), (0,)]
+        assert s.counts == [1, 0]
+        s.db.execute("DROP TRIGGER fail_details")
+        s.commit([first, second])
+        assert s.counts == [2, 1]
+    with closing(create(cfg, resume=True)) as s:
+        assert s.counts == [2, 1]
+        assert store.detail(s.db, 0, 1) == row(1)
+        assert store.detail(s.db, 1, 2) == row(2)
 
 
 @pytest.mark.parametrize("mode", ["pause", "cancel", "bad_id", "duplicate", "incomplete", "crash"])

@@ -24,7 +24,7 @@ def _reference(values, keep):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
-@pytest.mark.parametrize("width", [4097, 5951, 6144, 6145, 8192])
+@pytest.mark.parametrize("width", [1, 160, 1024, 2048, 4096, 4097, 5951, 6144, 6145, 8191])
 def test_wide_double_radix_matches_stable_cpu_sort(width, monkeypatch):
     driver = pytest.importorskip("cuda.bindings.driver")
     nvrtc = pytest.importorskip("cuda.bindings.nvrtc")
@@ -45,7 +45,8 @@ def test_wide_double_radix_matches_stable_cpu_sort(width, monkeypatch):
     data[:, 2] = rng.integers(-3, 4, size=(batch, width))
     data[:, 3] = 1 + np.spacing(1.) * rng.integers(-1000, 1000, size=(batch, width))
     data[:, 4] = rng.integers(0, 2**64, size=(batch, width), dtype=np.uint64).view(np.float64)
-    data[:, 5, :8] = [0., -0., np.inf, -np.inf, np.nan, 1., np.nextafter(1., 2.), -1.e-310]
+    edge_values = [0., -0., np.inf, -np.inf, np.nan, 1., np.nextafter(1., 2.), -1.e-310]
+    data[:, 5, :len(edge_values)] = edge_values[:width]
     labels = data[1].copy()
     labels[1, ::3] = np.nan
     mask = rng.random(labels.shape) > .2
@@ -99,9 +100,12 @@ def test_wide_double_radix_matches_stable_cpu_sort(width, monkeypatch):
             np.testing.assert_array_equal(ranks[b, r].cpu(), expected)
 
 
-@pytest.mark.parametrize("width,algo,enabled", [(4096, "auto", False), (5951, "bitonic", False),
-                                                 (5951, "auto", True)])
-def test_fp64_tile_dispatch_and_fallback(width, algo, enabled, monkeypatch):
+@pytest.mark.parametrize("width,algo", [
+    (160, "auto"), (1024, "auto"), (2048, "auto"), (4096, "bitonic"),
+    (5951, "radix"), (8191, "auto"), (8192, "auto"), (160, "unavailable"),
+])
+@pytest.mark.parametrize("mode", ["long_short", "top_k"])
+def test_studio_fp64_tiles_require_cuda_sort(width, algo, mode, monkeypatch):
     from types import SimpleNamespace
 
     from sandevistan import _shared_rank
@@ -109,26 +113,39 @@ def test_fp64_tile_dispatch_and_fallback(width, algo, enabled, monkeypatch):
     from sandevistan._remote_program import Program, ResidentPrograms
     from sandevistan._remote_tiles import _Scores
     from sandevistan.backtest import PortfolioConfig
+    from sandevistan.epilogue import ADD, MULTIPLY, Epilogue
 
     monkeypatch.setenv("SANDEVISTAN_RANK_ALGO", algo)
-    monkeypatch.setattr(_shared_rank, "_kernel",
-                        lambda sm, warps, items, name: _shared_rank._Kernel(b"", name, warps, 0))
+
+    def compile_rank(sm, warps, items, name):
+        if algo != "unavailable":
+            return _shared_rank._Kernel(b"", name, warps, 0)
+
+    monkeypatch.setattr(_shared_rank, "_kernel", compile_rank)
     worker = ResidentPrograms(SimpleNamespace(sm=75), {})
-    p = Program(worker)
+    program = Program(worker)
     triton_ops = []
-    monkeypatch.setattr(p, "add", lambda fn, *args, **kw: triton_ops.append(fn.__name__))
+    monkeypatch.setattr(program, "add", lambda fn, *args, **kw: triton_ops.append(fn.__name__))
     data = SimpleNamespace(fwd_ret=torch.empty((35, width), dtype=torch.float64),
                            tradable_mask=torch.empty((35, width), dtype=torch.bool))
-    scores = _Scores(p, data, 2, PortfolioConfig(mode="long_short", rebalance_every=5), True, 0)
-    stage = SimpleNamespace(is_batched=True, op="cs_rank", attrs={}, epilogues=())
-    x, y = (p.array(32 * width, np.float64) for _ in range(2))
-    _standalone(p, stage, [x], [y], (32, width), None)
+    portfolio = PortfolioConfig(mode=mode, rebalance_every=5)
+    if width == 8192 or algo == "unavailable":
+        message = "8,192" if width == 8192 else "CUDA FP64 排序不可用"
+        with pytest.raises(ValueError, match=message):
+            _Scores(program, data, 2, portfolio, True, 0)
+        assert not worker.pending and not triton_ops
+        return
+
+    scores = _Scores(program, data, 2, portfolio, True, 0)
+    stage = SimpleNamespace(is_batched=True, op="cs_rank", attrs={},
+                            epilogues=(Epilogue(2.25, -0.3, ADD | MULTIPLY),))
+    x, y = (program.array(32 * width, np.float64) for _ in range(2))
+    _standalone(program, stage, [x], [y], (32, width), None, shared_only=True)
     scores.block(y, 0, 32)
     names = {args[1] for args in worker.pending}
-    slow = {"_rank", "_targets", "_return_order"}
-    if enabled:
-        assert names == {"factor_rank64", "portfolio_order64", "pair_rank64", "return_order64"}
-        assert slow.isdisjoint(triton_ops)
-    else:
-        assert not names
-        assert slow.issubset(triton_ops)
+    rankers = {"portfolio_order64", "pair_rank64"}
+    if getattr(scores, "pair_portfolio", None):
+        rankers = {"pair_portfolio_order64"}
+    assert names == {"factor_rank64", "return_order64"} | rankers
+    assert "_rank_epilogue" in triton_ops
+    assert {"_rank", "_targets", "_return_order"}.isdisjoint(triton_ops)

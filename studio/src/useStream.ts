@@ -7,9 +7,18 @@ export function preview(row: Brief | Row) {
 
 // Query changes abort stale reads. Progress changes coalesce behind a slow query instead of
 // continually cancelling a global sort when the writer commits faster than the browser reads.
-export function useStreamQuery<T>(path: string, query: object | null, revision = 0, immutable = false) {
+export function useStreamQuery<T>(
+  path: string,
+  query: object | null,
+  revision = 0,
+  immutable = false,
+  retainKey?: string,
+) {
   const key = query ? JSON.stringify(query) : ''
-  const [snapshot, setSnapshot] = useState<{ key: string; value?: T; error?: string }>()
+  const [snapshot, setSnapshot] = useState<{
+    result?: { key: string; value: T; retainKey?: string }
+    failure?: { key: string; message: string }
+  }>()
   const refresh = useRef<() => void>(null)
   useEffect(() => {
     if (!key) return
@@ -29,9 +38,14 @@ export function useStreamQuery<T>(path: string, query: object | null, revision =
         try {
           const value = await api<T>(path, JSON.parse(key), controller.signal)
           resolved = immutable
-          if (!controller.signal.aborted) setSnapshot({ key, value })
+          if (!controller.signal.aborted) setSnapshot({ result: { key, value, retainKey } })
         } catch (e) {
-          if (!controller.signal.aborted) setSnapshot({ key, error: message(e) })
+          if (!controller.signal.aborted) {
+            setSnapshot((previous) => ({
+              result: retainKey === undefined ? undefined : previous?.result,
+              failure: { key, message: message(e) },
+            }))
+          }
         }
       } while (pending && !resolved && !controller.signal.aborted)
       busy = false
@@ -41,13 +55,16 @@ export function useStreamQuery<T>(path: string, query: object | null, revision =
       controller.abort()
       refresh.current = null
     }
-  }, [key, path, immutable])
+  }, [key, path, immutable, retainKey])
   useEffect(() => {
     refresh.current?.()
-  }, [key, path, revision, immutable])
+  }, [key, path, revision, immutable, retainKey])
+  const result = snapshot?.result
+  const error = snapshot?.failure?.key === key ? snapshot.failure.message : undefined
   return {
-    data: snapshot?.key === key ? snapshot.value : undefined,
-    error: snapshot?.key === key ? snapshot.error : undefined,
+    data: !error && result?.key === key ? result.value : undefined,
+    previousData: retainKey !== undefined && result?.retainKey === retainKey ? result.value : undefined,
+    error,
     retry: () => refresh.current?.(),
   }
 }

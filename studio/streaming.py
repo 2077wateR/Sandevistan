@@ -2,17 +2,39 @@
 
 import math
 import time
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from dataclasses import dataclass
 from itertools import islice
-from threading import Condition
+from queue import Empty, Queue
+from threading import Condition, Thread
+from time import monotonic
 
 from . import parallel
 from .records import file_lock
 from .stream_store import Store
 
+_NATIVE_WRITE_AHEAD = 8
+_SAVE_BATCHES = 4
+_SAVE_DELAY = .020
+
+
+@dataclass(slots=True)
+class _WriteBatch:
+    rank: int
+    prepared: tuple
+    saved: Future
+
+
+@dataclass(slots=True)
+class _RegisterWindow:
+    window: int
+    event: dict
+    saved: Future
+
 
 class Pipeline:
-    """Keep at most one outstanding write per device. GPU work overlaps compression and I/O."""
+    """Overlap GPU work and disk writes with a bounded per-device queue."""
 
     def __init__(self, path, scheduler, job, targets, combos):
         self.scheduler = scheduler
@@ -36,8 +58,11 @@ class Pipeline:
         self.refill_since = [None] * size
         self.recovered = []
         self.retired = set()
-        self.pending = [None] * size
-        self.writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="studio-save")
+        self.pending = [deque() for _ in targets]
+        self.write_depth = [_NATIVE_WRITE_AHEAD if "package" in request else 1 for _, request in targets]
+        self.preparer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="studio-prepare")
+        # Each queued batch already holds a slot in pending for its device.
+        self.save_queue = Queue()
         self.last_commit = time.monotonic()
         self.started = self.last_commit
         self.guided = None
@@ -61,9 +86,13 @@ class Pipeline:
             job.update(done=sum(store.counts), restored=sum(store.counts), counts=store.counts.copy())
             if self.guided:
                 job["scheduling"].update(probe=self.guided.probe, measured=0)
+        self.writer = Thread(target=self._save, name="studio-save", daemon=True)
+        self.writer.start()
 
     def close(self):
-        self.writer.shutdown(wait=True)
+        self.preparer.shutdown(wait=True)
+        self.save_queue.put(None)
+        self.writer.join()
         for lane in self.queue:
             for cursor in lane:
                 cursor.close()
@@ -79,11 +108,15 @@ class Pipeline:
             done, pending = wait(pending, timeout=timeout, return_when=FIRST_COMPLETED)
             yield from done
 
+    @staticmethod
+    def _wait_write(writes):
+        writes[0].result()
+        writes.popleft()
+
     def flush(self, rank):
-        future = self.pending[rank]
-        if future is not None:
-            future.result()
-            self.pending[rank] = None
+        writes = self.pending[rank]
+        while writes:
+            self._wait_write(writes)
 
     def begin_batch(self, rank):
         # Pin ownership before reading the binary body. It stays pinned
@@ -110,7 +143,9 @@ class Pipeline:
             if self.ready[rank] or type(event["window"]) is not int or w != event["window"]:
                 raise ValueError("显卡任务分配无效")
             self.flush(rank)
-            self.writer.submit(self.store.register, w, event).result()
+            saved = Future()
+            self.save_queue.put(_RegisterWindow(w, event, saved))
+            saved.result()
             if self.guided:
                 with self.lock:
                     # A new fixed-period pair may require another full panel
@@ -139,8 +174,12 @@ class Pipeline:
             if type(i) is not int or i not in self.inflight[rank]:
                 raise ValueError("返回的参数组合与分配不一致，请核对各节点的工作台版本")
             self.inflight[rank].remove(i)
-        self.flush(rank)
-        self.pending[rank] = self.writer.submit(self._write, rank, w, rows)
+        writes = self.pending[rank]
+        while writes and (len(writes) >= self.write_depth[rank] or writes[0].done()):
+            self._wait_write(writes)
+        saved = Future()
+        writes.append(saved)
+        self.preparer.submit(self._prepare, rank, w, rows, saved)
         with self.lock:
             now = self.last_batch[rank] = time.monotonic()
             if self.guided and not self.guided.remaining:
@@ -162,17 +201,66 @@ class Pipeline:
                     self._measure_native(rank, now)
                     self.last_claim[rank] = (count, now)
 
-    def _write(self, rank, w, rows):
-        self.store.append(w, rows)
+    def _prepare(self, rank, w, rows, saved):
+        try:
+            prepared = self.store.prepare(w, rows)
+        except Exception as exc:
+            saved.set_exception(exc)
+        else:
+            self.save_queue.put(_WriteBatch(rank, prepared, saved))
+
+    def _save(self):
+        # A single local lane has only one pending slot. Commit immediately
+        # there, and bound the wait for a partial group on other runs.
+        limit = _SAVE_BATCHES if self.size > 1 or self.write_depth[0] > 1 else 1
+        item = self.save_queue.get()
+        while item is not None:
+            if isinstance(item, _RegisterWindow):
+                try:
+                    self.store.register(item.window, item.event)
+                except Exception as exc:
+                    item.saved.set_exception(exc)
+                else:
+                    item.saved.set_result(None)
+                item = self.save_queue.get()
+                continue
+            group = [item]
+            deadline = monotonic() + _SAVE_DELAY
+            following = ...
+            for _ in range(limit - 1):
+                try:
+                    candidate = self.save_queue.get(timeout=max(0., deadline - monotonic()))
+                except Empty:
+                    break
+                if not isinstance(candidate, _WriteBatch):
+                    # Registration and shutdown stay ordered with earlier writes.
+                    following = candidate
+                    break
+                group.append(candidate)
+            try:
+                self._write(group)
+            except Exception as exc:
+                for batch in group:
+                    batch.saved.set_exception(exc)
+            else:
+                for batch in group:
+                    batch.saved.set_result(None)
+            item = self.save_queue.get() if following is ... else following
+
+    def _write(self, group):
+        self.store.commit([batch.prepared for batch in group])
         with self.scheduler.lock:
             self.last_commit = time.monotonic()
             job = self.job
-            job["done"] += len(rows)
-            job["counts"][w] += len(rows)
+            for batch in group:
+                w, records, _ = batch.prepared
+                count = len(records)
+                job["done"] += count
+                job["counts"][w] += count
+                lane = job["devices"][batch.rank]
+                lane.update(done=lane["done"] + count, message="正在分批保存回测结果")
             if job["state"] == "running" and not job.get("pausing"):
                 job["message"] = "正在分批保存回测结果"
-            lane = job["devices"][rank]
-            lane.update(done=lane["done"] + len(rows), message="正在分批保存回测结果")
 
     def _record_speed(self, rank, now, count):
         queue = self.guided
@@ -228,8 +316,8 @@ class Pipeline:
         # steady workers four passes at the slower of the two measured rates.
         if lane.get("phase") != "running" or not last:
             return None
-        pending = self.pending[other]
-        if pending is not None and not pending.done():
+        pending = tuple(self.pending[other])
+        if pending and not pending[-1].done():
             return None
         quiet = max(start, last)
         if not self.ahead[other] and now - quiet < 1.:

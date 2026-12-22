@@ -78,7 +78,6 @@ export const streamMessages = {
     '매개변수별로 최대 {0}개 값을 지원합니다.',
     '各パラメータに最大 {0} 個の値を設定できます。',
   ],
-  '热图分区 {0} / {1}': ['Heatmap section {0} of {1}', '히트맵 구역 {0} / {1}', 'ヒートマップ区画 {0} / {1}'],
   请在回测完成后导出全量网格: [
     'Export the full grid once the backtest finishes.',
     '백테스트 완료 후 전체 그리드를 내보내세요.',

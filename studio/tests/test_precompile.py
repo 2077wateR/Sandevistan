@@ -94,19 +94,19 @@ def test_only_native_targets_and_new_wide_datasets_are_queued(compiler, monkeypa
     compiler.request([CARD])
     wait_ready(compiler)
     assert not compiled
-    widths.extend((4097, 4097, 8192))
+    widths.extend((4097, 4097, 8191, 8192))
     compiler.request([dict(CARD, capability=sm) for sm in (None, "7.0", "8.60", "8.6 -x", 86)]
                      + [dict(CARD, available=False), dict(CARD, usePackage=False)])
     wait_ready(compiler)
     assert not compiled
     compiler.request([CARD, dict(CARD, capability="7.5"), dict(CARD, capability="12.0")])
     wait_ready(compiler)
-    assert sorted(compiled) == [(sm, [4097, 8192]) for sm in (75, 86, 120)]
+    assert sorted(compiled) == [(sm, [4097, 8191]) for sm in (75, 86, 120)]
     widths.append(5900)
     compiler.request([CARD])
     wait_ready(compiler)
     assert compiled[-1] == (86, [5900])
-    assert compiler.ready[86] == {4097, 5900, 8192}
+    assert compiler.ready[86] == {4097, 5900, 8191}
 
 
 def test_failed_warmup_can_retry_and_never_marks_a_width_ready(compiler, monkeypatch, caplog):

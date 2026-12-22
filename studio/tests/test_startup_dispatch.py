@@ -1,6 +1,8 @@
 """Multi-GPU startup and tail behavior on the real Studio queues and store."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+from threading import Event
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -36,6 +38,56 @@ def send(queue, rank, ids):
         assert queue.begin_batch(rank)
         queue.receive(rank, {"batch": [row(i) for i in ids[pos:pos + 32]]})
     queue.flush(rank)
+
+
+def test_native_write_ahead_is_bounded_and_only_counts_durable_rows(tmp_path, monkeypatch):
+    release, blocked, prepared = Event(), Event(), Event()
+    with pipeline(tmp_path, monkeypatch) as (queue, _):
+        ids = queue.claim(1, 0)
+        depth = queue.write_depth[1]
+        assert queue.write_depth[0] == 1 and depth == 8 and len(ids) > depth
+        write, wait_write = queue._write, queue._wait_write
+        prepare = queue.store.prepare
+        preparations, transactions = [], []
+
+        def delayed(group):
+            assert release.wait(5)
+            transactions.append(len(group))
+            write(group)
+
+        def preparing(w, rows):
+            payload = prepare(w, rows)
+            preparations.append(len(rows))
+            if len(preparations) == depth:
+                prepared.set()
+            return payload
+
+        def waiting(writes):
+            blocked.set()
+            wait_write(writes)
+
+        def receive(i):
+            assert queue.begin_batch(1)
+            queue.receive(1, {"batch": [row(i)]})
+
+        monkeypatch.setattr(queue, "_write", delayed)
+        monkeypatch.setattr(queue, "_wait_write", waiting)
+        monkeypatch.setattr(queue.store, "prepare", preparing)
+        with ThreadPoolExecutor(max_workers=1) as receiver:
+            try:
+                for i in ids[:depth]:
+                    receive(i)
+                assert prepared.wait(3)
+                assert len(queue.pending[1]) == depth and queue.job["done"] == 0
+                incoming = receiver.submit(receive, ids[depth])
+                assert blocked.wait(3) and not incoming.done()
+            finally:
+                release.set()
+            incoming.result(timeout=5)
+        queue.flush(1)
+        assert sum(transactions) == depth + 1 and max(transactions) == 4
+        assert queue.job["done"] == depth + 1
+        assert queue.inflight[1] == set(ids[depth + 1:])
 
 
 @pytest.mark.parametrize("mode", ["auto", "guided"])

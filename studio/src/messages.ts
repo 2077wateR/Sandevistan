@@ -13,7 +13,8 @@ export const messages = {
   中债国债: ['ChinaBond government bonds', '중국 국채', '中国国債'],
   美国国债: ['U.S. Treasury', '미국 국채', '米国債'],
   年化无风险利率: ['Annual risk-free rate', '연간 무위험 수익률', '年率無リスク金利'],
-  按市场自动匹配: ['Automatic by market', '시장별 자동 선택', '市場に応じて自動選択'],
+  '0%（默认）': ['0% (default)', '0% (기본값)', '0%（既定）'],
+  '年化无风险利率 0%': ['Annual risk-free rate 0%', '연간 무위험 수익률 0%', '年率無リスク金利 0%'],
   本机缺少所选曲线: [
     'Selected curve missing locally',
     '선택한 곡선이 로컬에 없음',

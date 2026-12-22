@@ -48,7 +48,7 @@ class Precompiler:
         try:
             widths = {
                 d["count"] for d in market.datasets()
-                if type(d.get("count")) is int and 4096 < d["count"] <= 8192
+                if type(d.get("count")) is int and 4096 < d["count"] < 8192
             }
             with self.lock:
                 widths.difference_update(self.ready.get(sm, ()))

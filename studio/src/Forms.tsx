@@ -33,8 +33,10 @@ import {
   type RiskFreeCurveId,
   type Template,
   availableDatasets,
+  configuredRiskFreeCurve,
   countGrid,
   datasetSelection,
+  defaultRiskFreeCurve,
   usableDataset,
   parseValues,
   message,
@@ -308,7 +310,7 @@ export function Settings({
   const curveHint = useId()
   const curveRow = useRef<HTMLDivElement>(null)
   const focusCurve = useRef(false)
-  const curveId = state.riskFreeCurve ?? 'auto'
+  const curveId = configuredRiskFreeCurve(state.riskFreeCurve)
   const selectedCurve = curves.find((curve) => curve.id === curveId)
   const missingCurve = curveId.startsWith('curve-') && !selectedCurve
   useLayoutEffect(() => {
@@ -362,7 +364,7 @@ export function Settings({
     }
     const issue = rangeIssue(state, source)
     if (issue) return warn(issue)
-    apply(state)
+    apply(!datesOnly && state.riskFreeCurve === 'auto' ? { ...state, riskFreeCurve: curveId } : state)
   }
   return (
     <Modal
@@ -484,7 +486,7 @@ export function Settings({
                     value={curveId}
                     disabled={uploading}
                     options={[
-                      { value: 'auto', label: tr('按市场自动匹配') },
+                      { value: defaultRiskFreeCurve, label: tr('0%（默认）') },
                       { value: 'CNY', label: tr('中债国债') },
                       { value: 'USD', label: tr('美国国债') },
                       ...curves.map(({ id, name, start, end }) => ({

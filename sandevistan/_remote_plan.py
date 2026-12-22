@@ -18,6 +18,7 @@ from ._remote_kernels import (
     _ic_summary,
     _paired_returns,
     _rank,
+    _rank_epilogue,
     _rank_radix,
     _return_order,
     _return_order_radix,
@@ -142,7 +143,8 @@ def _fused(program, stage, inputs, outputs, bindings, config, shape, device, onl
                 fp_fusion=config.compute_dtype == "float32", **block)
 
 
-def _standalone(program, stage, inputs, outputs, shape, config, radix=None, *, output_rows=None):
+def _standalone(program, stage, inputs, outputs, shape, config, radix=None, *, output_rows=None,
+                shared_only=False):
     t, n = shape
     attrs = stage.attrs
     epilogues = stage.epilogues or (IDENTITY_EPILOGUE,) * len(outputs)
@@ -163,6 +165,13 @@ def _standalone(program, stage, inputs, outputs, shape, config, radix=None, *, o
         block, warps = _rank_width(n)
         average = attrs.get("ties") == "average"
         options = factor_options(average, epilogues[0])
+        if shared_only:
+            kernel = shared_rank(program.worker.sm, n, "factor_rank64", required=True)
+            program.add_shared(kernel, (t, batches), inputs[0], outputs[0], t, n, *(options or (int(average), 0)))
+            if options is None:
+                program.add(_rank_epilogue, (triton.cdiv(t * n, 256), batches), outputs[0], t * n,
+                            *epilogues[0], BLOCK=256)
+            return ()
         kernel = None
         if options and inputs[0].dtype == outputs[0].dtype == np.float64:
             kernel = shared_rank(program.worker.sm, n, "factor_rank64")
