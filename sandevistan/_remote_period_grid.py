@@ -13,6 +13,10 @@ from ._remote_tiles import build_tiled_program
 from ._runtime_period import RuntimePeriod
 
 
+class RuntimePeriodCapacityError(ValueError):
+    """The fixed native program cannot fit a complete score batch."""
+
+
 class RemotePeriodGrid:
     """Retain the compiled plan and bind scalar slots in each launch.
 
@@ -38,7 +42,7 @@ class RemotePeriodGrid:
             if resident.fits(program, PARAM_BATCH):
                 break
             if day_block <= DAY_BLOCK:
-                raise ValueError("The runtime period grid requires space for one native score batch")
+                raise RuntimePeriodCapacityError("The runtime period grid requires space for one native score batch")
             day_block = max(DAY_BLOCK, day_block // 2)
         self.modules = tuple(resident.pending)
         resident.pending.clear()

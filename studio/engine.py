@@ -14,7 +14,7 @@ from . import parallel, remote_package, risk_free
 from .devices import supports_cuda
 from .formula import Formula, number
 from .market import MAX_RANGES, REPLICA_REQUIRED, load_market, requested_ranges
-from .templates import DEFAULT_SELECTION, DEFAULT_TOP_K
+from .templates import DEFAULT_SELECTION, DEFAULT_TOP_K, VOLUME_REVERSAL_CODE
 
 
 def _factor_operator(sdv, op, *args):
@@ -118,6 +118,26 @@ def _validate_ranges(cfg):
         seen[key] = index
 
 
+def _step_signature(steps):
+    return tuple((name, ast.dump(node)) for name, node in steps)
+
+
+_VOLUME_REVERSAL = _step_signature(
+    (stmt.targets[0].id, stmt.value) for stmt in ast.parse(VOLUME_REVERSAL_CODE).body
+)
+
+
+def _auto_volume_reversal(formula):
+    if (not formula.stream or formula.signals or formula.static != {"window", "period"}
+            or formula.params.keys() != {"window", "period", "weight"}
+            or any(type(value) is not int for key in formula.static for value in formula.params[key])):
+        return False
+    steps = formula.steps
+    if isinstance(formula.portfolio_score, ast.Name) and formula.portfolio_score.id == "score":
+        steps = steps[:-1]
+    return _step_signature(steps) == _VOLUME_REVERSAL
+
+
 def validate(cfg, *, stream=False):
     if (
         not isinstance(cfg, dict)
@@ -147,7 +167,9 @@ def validate(cfg, *, stream=False):
         raise ValueError("对照基准设置无效")
     if type(cfg.get("runtimePeriods", False)) is not bool:
         raise ValueError("运行时周期设置无效")
-    formula.period_slots = formula.runtime_periods() if cfg.get("runtimePeriods", False) else None
+    formula.auto_runtime_periods = "runtimePeriods" not in cfg and _auto_volume_reversal(formula)
+    enabled = cfg.get("runtimePeriods", formula.auto_runtime_periods)
+    formula.period_slots = formula.runtime_periods() if enabled else None
     history = cfg.get("warmupBars", 0)
     if type(history) is not int or not 0 <= history <= 4096:
         raise ValueError("预热交易日应为 0 至 4096 之间的整数")
@@ -498,7 +520,7 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
             result["periodExecution"] = {
                 key: reuse_stats.get(key, 0) for key in
                 ("periodFormulaBuilds", "periodPlanBuilds", "periodProgramBuilds", "periodProgramAttempts",
-                 "periodBinds", "returnOrderBuilds", "nativeLayoutBuilds")
+                 "periodBinds", "returnOrderBuilds", "nativeLayoutBuilds", "periodFallbackWindows")
             }
         if emit is not None:
             return dict(result, shard=shard, completed=completed)
@@ -641,9 +663,18 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
         if worker is None:
             scores.period_plan = template
         else:
-            from sandevistan._remote_period_grid import RemotePeriodGrid
+            from sandevistan._remote_period_grid import (
+                RemotePeriodGrid,
+                RuntimePeriodCapacityError,
+            )
 
-            period_grid = RemotePeriodGrid(resident, template, fwd, mask, start, portfolio)
+            try:
+                period_grid = RemotePeriodGrid(resident, template, fwd, mask, start, portfolio)
+            except RuntimePeriodCapacityError:
+                if not formula.auto_runtime_periods:
+                    raise
+                runtime_periods = None
+                reuse_stats["periodFallbackWindows"] = reuse_stats.get("periodFallbackWindows", 0) + 1
 
     def build(fixed, indices, vectors):
         if runtime_periods is not None:

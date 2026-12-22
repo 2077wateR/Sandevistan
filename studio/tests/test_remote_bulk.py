@@ -181,6 +181,7 @@ def test_capacity_limited_slices_different_layouts_and_two_windows(fixture, monk
     package = package_for(node)
     package["marketVersion"] = run_action(package, "sync")["version"]
     cfg = default_config() | {
+        "runtimePeriods": False,
         "start": "2023-02-15", "end": "2023-03-10",
         "extraRanges": [{"start": "2023-06-01", "end": "2023-07-24"}],
         "axes": [{"name": "window", "values": [3, 4]},
@@ -477,6 +478,7 @@ def test_ordered_prefetch_across_layout_switches_and_windows(fixture, monkeypatc
     package = package_for(node)
     package["marketVersion"] = run_action(package, "sync")["version"]
     cfg = default_config() | {
+        "runtimePeriods": False,
         "start": "2023-02-15", "end": "2023-04-10",
         "extraRanges": [{"start": "2023-06-01", "end": "2023-07-24"}],
         "axes": [{"name": "window", "values": [3, 4, 5, 6]},
@@ -526,6 +528,42 @@ def test_ordered_prefetch_across_layout_switches_and_windows(fixture, monkeypatc
             assert stats["scoreBatches"] == 16 and stats["scoreGroups"] == 56
     else:
         assert not offers and stats["bulkRequests"] == old_stats["bulkRequests"]
+
+
+@NATIVE
+def test_volume_reversal_automatically_loads_one_layout_per_window(fixture):
+    node, _ = fixture
+    source()
+    package = package_for(node)
+    package["marketVersion"] = run_action(package, "sync")["version"]
+    cfg = default_config() | {
+        "start": "2023-02-15", "end": "2023-04-10",
+        "extraRanges": [{"start": "2023-06-01", "end": "2023-07-24"}],
+        "axes": [{"name": "window", "values": [1, 4]},
+                 {"name": "period", "values": [1, 7]},
+                 {"name": "weight", "values": [.2, .4]}],
+    }
+
+    def run(config):
+        rows, cursor = [], [iter(range(8)), iter(range(8))]
+
+        def claim(window):
+            return list(itertools.islice(cursor[window], 4))
+
+        outcome = engine.evaluate(config, 0, package=package, shard=[0, 1], pull=claim, prefetch=claim,
+                                  emit=lambda **event: rows.extend(event.get("batch", ())))
+        assert [r["id"] for r in rows] == list(range(8)) * 2
+        return outcome, rows
+
+    reference, expected = run(cfg | {"runtimePeriods": False})
+    result, actual = run(cfg)
+    assert "periodExecution" not in reference
+    assert actual == expected
+    execution = result["periodExecution"]
+    assert execution["periodFormulaBuilds"] == execution["periodPlanBuilds"] == 2
+    assert execution["periodProgramAttempts"] == execution["periodProgramBuilds"] == 2
+    assert execution["nativeLayoutBuilds"] == execution["returnOrderBuilds"] == 2
+    assert execution["periodFallbackWindows"] == 0
 
 
 @NATIVE

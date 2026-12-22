@@ -11,7 +11,7 @@ from sandevistan._period_grid import PeriodGridPlan
 from sandevistan._remote_program import RuntimeArgument
 from sandevistan._runtime_period import RuntimePeriod, RuntimeScalar
 from studio.engine import validate
-from studio.templates import TEMPLATES, default_config
+from studio.templates import DEFAULT_PORTFOLIO, TEMPLATES, default_config
 
 PERIODS = (
     RuntimePeriod("momentum_lag", 1, 20),
@@ -183,3 +183,19 @@ def test_reversal_runtime_mixed_plan_preserves_all_fp64_scores():
         valid = ~expected.isnan()
         assert torch.equal(actual[valid].view(torch.int64), expected[valid].view(torch.int64))
     assert stats == {"periodPlanBuilds": 1, "periodBinds": len(cases)}
+
+
+def test_volume_reversal_implicitly_reuses_plan_for_saved_and_editor_configs():
+    cfg = default_config() | {"name": "saved reversal"}
+    for code in (cfg["code"], cfg["code"] + "\n\n" + DEFAULT_PORTFOLIO):
+        saved = cfg | {"code": code}
+        formula = validate(saved, stream=True)
+        assert formula.auto_runtime_periods
+        assert {slot.name for slot in formula.period_slots} == {"window", "period"}
+        assert "runtimePeriods" not in saved
+    assert validate(cfg, stream=False).period_slots is None
+    assert validate(cfg | {"runtimePeriods": False}, stream=True).period_slots is None
+    edited = cfg | {"code": cfg["code"].replace("score = rev - weight", "score = rev + weight")}
+    assert validate(edited, stream=True).period_slots is None
+    old_axes = [axis | {"values": [1.0, 5.0]} if axis["name"] == "window" else axis for axis in cfg["axes"]]
+    assert validate(cfg | {"axes": old_axes}, stream=True).period_slots is None
