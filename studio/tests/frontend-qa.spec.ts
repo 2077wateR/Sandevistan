@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 import type { Bootstrap } from '../src/model.ts'
+import { choose } from './controls.ts'
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 
@@ -207,6 +208,33 @@ test('回测配置可用复选框启用或关闭基准，导入入口在数据�
   await page.goto('/#database')
   await expect(button(page, '添加 CSV')).toBeVisible()
   await expect(button(page, '添加 Parquet')).toBeVisible()
+})
+
+test('年化无风险利率默认是 0%，支持手动选择并恢复默认', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/')
+  const open = button(page, '回测配置')
+  const rate = page.getByRole('combobox', { name: '年化无风险利率' })
+  const option = (name: string, selected?: boolean) =>
+    page.getByRole('option', { name, exact: true, selected })
+  await open.click()
+  await rate.press('Space')
+  await expect(option('0%（默认）', true)).toBeVisible()
+  await expect(option('按市场自动匹配', false)).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(rate).toBeFocused()
+  await choose(page, '年化无风险利率', '美国国债')
+  await button(page, '应用配置').click()
+  await page.reload()
+  await open.click()
+  await rate.click()
+  await expect(option('美国国债', true)).toBeVisible()
+  await option('0%（默认）').click()
+  await button(page, '应用配置').click()
+  await page.reload()
+  await open.click()
+  await rate.click()
+  await expect(option('0%（默认）', true)).toBeVisible()
 })
 
 test('关闭基准的报表只导出策略收益，IC 图仍可查看 Rank IC', async ({ page }) => {

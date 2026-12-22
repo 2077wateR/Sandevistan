@@ -17,6 +17,7 @@ from . import market, stocks
 
 ANNUAL_PERIODS = 252
 MAX_UPLOAD = 2 * 1024**2
+DEFAULT_CURVE = "zero"
 _DAYS = {
     "0S": 0, "1M": 30, "1.5M": 45, "2M": 60, "3M": 90, "4M": 120, "6M": 180, "9M": 270,
     **{f"{years}Y": 365 * years for years in (*range(1, 11), 15, 20, 30, 40, 50)},
@@ -148,18 +149,22 @@ def catalog():
 
 
 def validate_selection(selection):
-    if not isinstance(selection, str) or (selection not in ("auto", "CNY", "USD") and not _CUSTOM.fullmatch(selection)):
+    if not isinstance(selection, str) or (
+        selection not in (DEFAULT_CURVE, "auto", "CNY", "USD") and not _CUSTOM.fullmatch(selection)
+    ):
         raise ValueError("年化无风险利率来源无效")
 
 
 def require_available(cfg):
-    selection = cfg.get("riskFreeCurve", "auto")
+    selection = cfg.get("riskFreeCurve", DEFAULT_CURVE)
     if _CUSTOM.fullmatch(selection):
         _descriptor(selection)
 
 
 def select_basis(cfg, source, start, end):
-    selection = cfg.get("riskFreeCurve", "auto")
+    selection = cfg.get("riskFreeCurve", DEFAULT_CURVE)
+    if selection == DEFAULT_CURVE:
+        return {"annualRate": 0.0, "reason": "zero"}
     if selection == "auto":
         return basis(currency(source), start, end)
     if selection in ("CNY", "USD"):

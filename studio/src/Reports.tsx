@@ -61,6 +61,7 @@ import { preview, useStreamQuery } from './useStream.ts'
 
 function riskFreeText(rate: NonNullable<Run['riskFree']>) {
   if ('reason' in rate) {
+    if (rate.reason === 'zero') return tr('年化无风险利率 0%')
     if (rate.reason === 'market') return tr('年化无风险利率 0% · 无对应计价市场')
     const name = rate.curveName ?? tr(rate.currency === 'CNY' ? '中债国债' : '美国国债')
     return rate.curveName || rate.currency

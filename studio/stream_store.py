@@ -163,6 +163,7 @@ class Store:
                     "node": None, "device": "CUDA", "ordinal": -1, "seconds": 0,
                     "source": {"id": cfg["dataset"], "name": cfg["dataset"]},
                     "useTreasuryRiskFree": True,
+                    "defaultRiskFreeCurve": risk_free.DEFAULT_CURVE,
                 }
                 db.execute("INSERT INTO report VALUES(1,?)", (_json(info),))
             self.info = _info(db)
@@ -230,7 +231,9 @@ class Store:
             raise ValueError("各显卡或断点使用的行情不一致，请核对数据集")
         if not previous:
             if self.info.get("useTreasuryRiskFree"):
-                part["riskFree"] = risk_free.select_basis(self.cfg, source, part["baseDate"], part["dates"][-1])
+                # Older checkpoints defaulted to market matching in every window.
+                rate_cfg = {"riskFreeCurve": self.info.get("defaultRiskFreeCurve", "auto")} | self.cfg
+                part["riskFree"] = risk_free.select_basis(rate_cfg, source, part["baseDate"], part["dates"][-1])
             with self.db:
                 self.db.execute("INSERT INTO windows(w,fingerprint,calendar) VALUES(?,?,?)",
                                 (w, fingerprint, _json(part)))

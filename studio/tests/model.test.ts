@@ -84,6 +84,22 @@ test('the benchmark setting survives strategy export and controls report freshne
   assert.throws(() => readStrategy(JSON.stringify(invalid)), /对照基准/)
 })
 
+test('missing and explicit zero rates are equivalent for new reports and differ from older automatic rates', () => {
+  const config = { name: '策略', axes: [] } as unknown as Config
+  const zero = { ...config, riskFreeCurve: 'zero' } as const
+  const auto = { ...config, riskFreeCurve: 'auto' } as const
+  const report = { config, riskFree: { annualRate: 0, reason: 'zero' } } as Run
+  const legacy = {
+    config,
+    riskFree: { annualRate: 0.02, currency: 'CNY', date: '2025-01-02', tenor: '1M' },
+  } as Run
+  assert.equal(readStrategy(strategyText(zero)).riskFreeCurve, 'zero')
+  assert.equal(isStale(zero, report), false)
+  assert.equal(isStale(auto, report), true)
+  assert.equal(isStale(config, legacy), true)
+  assert.equal(isStale(auto, legacy), false)
+})
+
 test('missing data, unavailable fields and imported data on remote are blocked in advance', () => {
   const cfg = {
     dataset: 'csv-1',

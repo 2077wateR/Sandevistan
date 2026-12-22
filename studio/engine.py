@@ -121,7 +121,7 @@ def validate(cfg, *, stream=False):
         raise ValueError("请选择 Top K 多头、按比例多空或条件交易")
     if type(cfg.get("useBenchmark", True)) is not bool:
         raise ValueError("对照基准设置无效")
-    risk_free.validate_selection(cfg.get("riskFreeCurve", "auto"))
+    risk_free.validate_selection(cfg.get("riskFreeCurve", risk_free.DEFAULT_CURVE))
     if cfg["mode"] == "long_short" or (not formula.portfolio and ("longPct" in cfg or "shortPct" in cfg)):
         selection_percentages(cfg)
     for key, low, high, label in (

@@ -5,7 +5,8 @@ export type Axis = { name: string; values: number[] }
 export type Template = { name: string; code: string; axes: Axis[]; description: string; mode?: 'signals' }
 export type DateWindow = { start: string; end: string }
 export type RiskFreeCurve = DateWindow & { id: `curve-${string}`; name: string }
-export type RiskFreeCurveId = 'auto' | 'CNY' | 'USD' | RiskFreeCurve['id']
+export const defaultRiskFreeCurve = 'zero'
+export type RiskFreeCurveId = typeof defaultRiskFreeCurve | 'auto' | 'CNY' | 'USD' | RiskFreeCurve['id']
 export type Config = Omit<Template, 'description' | 'mode'> &
   DateWindow & {
     dataset: string
@@ -343,6 +344,7 @@ export type PeriodResult<R extends Brief = Row> = {
   riskFree?:
     | { annualRate: number; currency: 'CNY' | 'USD'; date: string; tenor: string }
     | { annualRate: number; curveName: string; date: string; tenor?: string }
+    | { annualRate: 0; reason: 'zero' }
     | { annualRate: 0; reason: 'market' | 'coverage'; curveName?: string; currency?: 'CNY' | 'USD' }
   rows: R[]
 }
@@ -573,7 +575,11 @@ export const paramsText = (p: Record<string, number>) =>
 export const errorText = (e: unknown) => (e instanceof Error ? e.message : tr('操作失败，请重试'))
 export const message = (e: unknown) => serviceText(errorText(e))
 export function isStale(cfg: Config, run: RunView, source?: Dataset) {
-  const { config } = run
+  const { config, riskFree } = run
+  // Reports with a recorded curve and no setting predate the zero-rate default.
+  const savedCurve =
+    config.riskFreeCurve ??
+    (riskFree && (!('reason' in riskFree) || riskFree.reason !== 'zero') ? 'auto' : defaultRiskFreeCurve)
   const settings = ['dataset', 'start', 'end', 'mode', 'rebalance', 'feeBps', 'lag'] as const
   return (
     run.source?.revision !== source?.revision ||
@@ -581,7 +587,7 @@ export function isStale(cfg: Config, run: RunView, source?: Dataset) {
     editableStrategy(cfg).code !== editableStrategy(config).code ||
     (cfg.mode === 'top_k' && cfg.topK !== config.topK) ||
     (cfg.useBenchmark ?? true) !== (config.useBenchmark ?? true) ||
-    (cfg.riskFreeCurve ?? 'auto') !== (config.riskFreeCurve ?? 'auto') ||
+    (cfg.riskFreeCurve ?? defaultRiskFreeCurve) !== savedCurve ||
     (cfg.mode === 'long_short' &&
       ((cfg.longPct ?? defaultTailPct) !== (config.longPct ?? defaultTailPct) ||
         (cfg.shortPct ?? defaultTailPct) !== (config.shortPct ?? defaultTailPct))) ||
@@ -818,7 +824,7 @@ export function readStrategy(text: string): Config {
     throw Error(serviceText('对照基准设置无效'))
   if (
     riskFreeCurve !== undefined &&
-    (typeof riskFreeCurve !== 'string' || !/^(?:auto|CNY|USD|curve-[a-f0-9]{24})$/.test(riskFreeCurve))
+    (typeof riskFreeCurve !== 'string' || !/^(?:zero|auto|CNY|USD|curve-[a-f0-9]{24})$/.test(riskFreeCurve))
   )
     throw Error(serviceText('年化无风险利率来源无效'))
   if (!Array.isArray(axes) || axes.some((a) => !a || !Array.isArray(a.values)))
