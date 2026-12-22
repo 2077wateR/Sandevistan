@@ -30,7 +30,7 @@ def factor(close, low, volume, lag, mean, corr):
 def test_period_slots_stay_distinct_from_equal_literal_and_validate_bounds():
     close, low, volume = torch.empty((3, 91, 61), dtype=torch.float64)
     expr = factor(close, low, volume, *PERIODS)
-    plan = runtime._partition(expr)
+    plan = runtime._partition(expr, sdv.CompileConfig(fuse_shifts=False))
     shifts = [stage.attrs["periods"] for stage in plan.stages if getattr(stage, "op", None) == "shift"]
     assert 10 in shifts and PERIODS[0] in shifts
     assert sdv.infer_lookback(expr) == 39
