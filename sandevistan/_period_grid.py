@@ -5,7 +5,7 @@ from dataclasses import replace
 import torch
 
 from . import runtime
-from ._grid_tiles import FactorTiles
+from ._grid_tiles import FactorTiles, _factor_plan
 from ._runtime_period import RUNTIME_VALUES, RuntimePeriod
 from .partition import FusedStage, RollingWindowStage
 
@@ -15,7 +15,7 @@ class PeriodGridPlan:
         self.periods = {p.name: p for p in periods}
         if not self.periods or len(self.periods) != len(periods):
             raise ValueError("A scalar period grid requires distinct, named slots")
-        self.plan, self.config, self.prepared = runtime._grid_plan(expr, None, storage_dtype=torch.float64)
+        self.plan, self.config, self.prepared = _factor_plan(expr)
         plan = self.plan
         if len(plan.root_gids) != 1 or self.periods.keys() & {slot.name for slot in plan.param_slots}:
             raise ValueError("The period grid requires one factor and disjoint scalar and vector slots")

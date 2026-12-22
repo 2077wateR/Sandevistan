@@ -6,7 +6,7 @@ import torch
 
 from . import runtime as rt
 from .codegen import _tile_states
-from .partition import FusedStage, RollingWindowStage
+from .partition import CompileConfig, FusedStage, RollingWindowStage
 
 PARAM_BATCH = 16
 DAY_BLOCK = 32
@@ -29,6 +29,11 @@ def history_rows(stage):
     if getattr(stage, "op", None) == "shift":
         return attrs["periods"]
     return attrs.get("window", 1) - 1 + attrs.get("lag", 0)
+
+
+def _factor_plan(expr):
+    # Tiled evaluation carries history across blocks at standalone shift stages.
+    return rt._grid_plan(expr, CompileConfig(fuse_shifts=False), storage_dtype=torch.float64)
 
 
 class FactorTiles:
@@ -55,7 +60,7 @@ class FactorTiles:
 
     @classmethod
     def prepare(cls, expr, vectors, *, fixed_ranks=None):
-        plan, config, prepared = rt._grid_plan(expr, None, storage_dtype=torch.float64)
+        plan, config, prepared = _factor_plan(expr)
         batch, params, _ = rt._parameter_vectors(plan, vectors, prepared[1], config)
         if fixed_ranks is not None:
             plan, prepared = fixed_ranks.apply(plan, config, prepared, storage_dtype=torch.float64)

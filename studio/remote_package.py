@@ -269,12 +269,11 @@ def _programs(resident, expr, indices, vectors, data, metrics, start, portfolio,
               *, replay=False, fixed_windows=False):
     import torch
 
-    from sandevistan._grid_tiles import DAY_BLOCK, PARAM_BATCH
+    from sandevistan._grid_tiles import DAY_BLOCK, PARAM_BATCH, _factor_plan
     from sandevistan._remote_plan import UnsupportedRemoteStage, split_plan
     from sandevistan._remote_tiles import build_tiled_program
-    from sandevistan.runtime import _grid_plan
 
-    plan, config, prepared = _grid_plan(expr, None, storage_dtype=torch.float64)
+    plan, config, prepared = _factor_plan(expr)
     worker = resident.worker
     daily = getattr(worker, "daily", None)
     signals = metrics == ("signals",)
