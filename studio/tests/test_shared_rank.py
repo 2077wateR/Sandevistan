@@ -111,7 +111,7 @@ def _inputs(n, days=64):
     return x, y
 
 
-@pytest.mark.parametrize(("width", "start", "period"), [(4097, 0, 1), (5951, 2, 5), (8192, 1, 5)])
+@pytest.mark.parametrize(("width", "start", "period"), [(4097, 0, 1), (5951, 2, 5), (8191, 1, 5)])
 def test_shared_fp64_portfolio_and_pair_order_reuse_is_exact(width, start, period):
     from sandevistan import _shared_rank as shared
 

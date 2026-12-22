@@ -51,14 +51,17 @@ def test_stable_fp64_sort_keeps_low_bits_and_signed_zero(monkeypatch, descending
         float("inf"), 1.0 + 2**-52, 1., 1. - 2**-53, -0., 0., -0., -float("inf"), float("nan"), 1.,
     ])
     values, ids = shared.sorted_scores(scores, descending)
-    # The block radix sort groups non-finite items at the end. Their relative
-    # order is immaterial to both consumers. Finite ties must be stable.
+    # CUDA groups non-finite scores at the end. The wide Torch path keeps
+    # its own ordering of infinities and NaNs. Compare each finite subsequence.
     fill = -float("inf") if descending else float("inf")
-    ref = scores.masked_fill(~scores.isfinite(), fill).argsort(dim=-1, descending=descending, stable=True)
-    valid = scores.isfinite().gather(-1, ref)
-    assert torch.equal(ids[valid].long(), ref[valid])
-    _exact(values[valid], scores.gather(-1, ref)[valid])
-    assert not values[~valid].isfinite().any()
+    valid = scores.isfinite()
+    ref = scores.masked_fill(~valid, fill).argsort(dim=-1, descending=descending, stable=True)
+    expected_finite = valid.gather(-1, ref)
+    actual_finite = valid.gather(-1, ids.long())
+    assert torch.equal(values.isfinite(), actual_finite)
+    assert torch.equal(actual_finite.sum(dim=-1), expected_finite.sum(dim=-1))
+    assert torch.equal(ids[actual_finite].long(), ref[expected_finite])
+    _exact(values[actual_finite], scores.gather(-1, ref)[expected_finite])
     narrow = scores[..., ::2]
     actual = shared.sorted_scores(narrow, descending)
     expected = narrow.contiguous().sort(dim=-1, descending=descending, stable=True)
