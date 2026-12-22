@@ -532,7 +532,7 @@ def _daily_spearman(factors: torch.Tensor, returns: torch.Tensor, out: torch.Ten
             )
         return
 
-    if not _HAS_GLUON_RANK and _PAIR_RANK_TILE_LIMIT < n <= _RANK_TILE_LIMIT:
+    if not fast_rank and _PAIR_RANK_TILE_LIMIT < n <= _RANK_TILE_LIMIT:
         # A single time series may also exceed the temporary storage budget.
         rows = max(1, _FALLBACK_RANK_ELEMENTS // n)
         for index in range(batch):
