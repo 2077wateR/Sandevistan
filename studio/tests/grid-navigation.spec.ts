@@ -11,7 +11,7 @@ const rows = Array.from({ length: 21 }, (_, id) => {
     metrics: { total, sharpe: 21 - id },
     preview: gain,
     curves: { gain, draw: [], daily: [], ic: [], rankIc: [], turnover: [] },
-    periods: {},
+    periods: { '2025': total, '2025-01': total },
   }
 })
 const briefs = rows.map(({ id, params, metrics, preview }) => ({ id, params, metrics, preview }))
@@ -29,9 +29,11 @@ async function openGrid(
   {
     rowGate,
     pageGate,
+    icGate,
   }: {
     rowGate?: Promise<void>
     pageGate?: Promise<void>
+    icGate?: Promise<void>
   },
 ) {
   const boot: Bootstrap = await (await page.request.get('/api/bootstrap')).json()
@@ -70,10 +72,21 @@ async function openGrid(
     await route.fulfill({ json: rows[index] })
   })
   await page.route('**/api/runs/page', async (route: Route) => {
-    const { offset, limit } = route.request().postDataJSON()
+    const { offset, limit, field } = route.request().postDataJSON()
     if (offset > 0) await pageGate
+    if (field === 'ic_mean') await icGate
     await route.fulfill({ json: { rows: briefs.slice(offset, offset + limit), count: rows.length, offset } })
   })
+  await page.route('**/api/runs/selection', (route) =>
+    route.fulfill({
+      json: [
+        route
+          .request()
+          .postDataJSON()
+          .ids.map((id: number) => briefs[id]),
+      ],
+    }),
+  )
   await page.goto('/')
   await expect(page.getByRole('button', { name: '查看组合 01', exact: true })).toBeVisible()
 }
@@ -98,6 +111,48 @@ test('换组合等待曲线时，图表的位置和尺寸保持稳定', async ({
   }
   await expect(plot).toHaveAttribute('aria-valuetext', /\+2\.00%/)
   expect(await geometry()).toEqual(original)
+})
+
+test('热图、因子分析和月度收益切换时保留页面滚动位置', async ({ page }) => {
+  await page.setViewportSize({ width: page.viewportSize()!.width, height: 1050 })
+  const gate = deferred()
+  await openGrid(page, { icGate: gate.promise })
+  await expect(page.locator('.metrics')).toBeVisible()
+  await page.waitForLoadState('networkidle')
+  const grid = page.getByRole('tab', { name: /网格结果/ })
+  const scroll = () => page.evaluate(() => window.scrollY)
+  const goToBottom = async () => {
+    await page.evaluate(() => window.scrollTo(0, document.scrollingElement!.scrollHeight))
+    const y = await scroll()
+    expect(y).toBeGreaterThan(200)
+    return y
+  }
+  const heat = page.getByRole('tab', { name: '参数热图', exact: true })
+  const ic = page.getByRole('tab', { name: '因子分析', exact: true })
+  const monthly = page.getByRole('tab', { name: '月度收益', exact: true })
+  let original = await goToBottom()
+  await heat.click()
+  await expect(page.locator('.sensitivity button').first()).toBeVisible()
+  expect(await scroll()).toBe(original)
+  await grid.click()
+  await expect(page.locator('.grid-table tbody tr')).toHaveCount(10)
+  original = await goToBottom()
+  await ic.click()
+  try {
+    await expect(page.locator('.reports').getByText('正在加载', { exact: true })).toBeVisible()
+    expect(await scroll()).toBe(original)
+  } finally {
+    gate.resolve()
+  }
+  await expect(page.locator('.grid-table tbody tr')).toHaveCount(10)
+  expect(await scroll()).toBe(original)
+  await expect(ic).toBeFocused()
+  await ic.press('ArrowRight')
+  await expect(monthly).toBeFocused()
+  await expect(page.locator('.heatmap tbody tr')).toHaveCount(1)
+  expect(await scroll()).toBe(original)
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await expect.poll(() => page.locator('.reports > div').evaluate((el) => el.style.minHeight)).toBe('')
 })
 
 test('网格翻页保留滚动位置和分页焦点，包括只有一行的末页', async ({ page }) => {

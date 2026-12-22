@@ -12,7 +12,7 @@ import {
 import { Checkbox } from './prism/shared/arc/free/checkbox/checkbox'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from './prism/shared/arc/free/tabs/tabs'
 import { Input } from './prism/shared/dashboardcn/primitives/input'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -530,9 +530,46 @@ export function Reports({
   const filters = Number(filter.ic) + Number(filter.profit) + Number(!!filter.sharpe)
   const canFilter = tab === 'grid' || tab === 'ic'
   const partial = run?.stream && run.state !== 'done'
+  const reportFrame = useRef<HTMLDivElement>(null)
+  const [minHeight, setMinHeight] = useState(0)
+
+  function changeTab(value: string) {
+    const frame = reportFrame.current
+    const page = document.scrollingElement
+    if (frame && page && page.scrollTop > 0) {
+      const spare = page.scrollHeight - page.clientHeight - page.scrollTop
+      setMinHeight(Math.max(0, Math.ceil(frame.getBoundingClientRect().height - spare)))
+    }
+    setTab(value as Tab)
+  }
+
+  useEffect(() => {
+    const frame = reportFrame.current
+    const panel = frame?.lastElementChild
+    const page = document.scrollingElement
+    if (!minHeight || !frame || !panel || !page) return
+
+    // Release the extra height once the real content can retain the current scroll position.
+    const releaseSpace = () => {
+      const reserved = frame.getBoundingClientRect().bottom - panel.getBoundingClientRect().bottom
+      const maxScroll = Math.max(0, page.scrollHeight - page.clientHeight - reserved)
+      if (page.scrollTop <= maxScroll) setMinHeight(0)
+    }
+    const observer = new ResizeObserver(releaseSpace)
+    observer.observe(panel)
+    window.addEventListener('scroll', releaseSpace, { passive: true })
+    window.addEventListener('resize', releaseSpace)
+    releaseSpace()
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('scroll', releaseSpace)
+      window.removeEventListener('resize', releaseSpace)
+    }
+  }, [minHeight, tab])
+
   return (
-    <Tabs asChild value={tab} onValueChange={(value) => setTab(value as Tab)}>
-      <div>
+    <Tabs asChild value={tab} onValueChange={changeTab}>
+      <div ref={reportFrame} style={{ minHeight: minHeight || undefined }}>
         <div className="reports-bar">
           <div className="arc-ui studio-control report-tabs">
             <TabsList className="tabs" aria-label={tr('回测报表')}>
