@@ -14,7 +14,8 @@ import {
   type Brief,
   type RunView as Run,
 } from './model.ts'
-import { Empty, Pages, SelectField } from './ui.tsx'
+import { Empty, SelectField } from './ui.tsx'
+import { Slider } from './prism/shared/arc/free/slider/slider'
 import { combinationId, useStreamQuery } from './useStream.ts'
 
 const factorFields: Field[] = [
@@ -48,37 +49,72 @@ function heatColor(value: Metric, low: number, high: number) {
   return `color-mix(in srgb, ${color} ${Math.round(9 + strength * 27)}%, var(--surface))`
 }
 
+function HeatAxisSlider({
+  values,
+  width,
+  offset,
+  label,
+  move,
+}: {
+  values: number[]
+  width: number
+  offset: number
+  label: string
+  move: (offset: number) => void
+}) {
+  const [preview, setPreview] = useState<number>()
+  return (
+    <Slider
+      label={label}
+      value={preview ?? offset}
+      max={values.length - width}
+      format={(start) => `${values[start]} – ${values[start + width - 1]}`}
+      onValueChange={setPreview}
+      onValueCommit={(next) => {
+        move(next)
+        setPreview(undefined)
+      }}
+    />
+  )
+}
+
+function axisOffset(values: number[], selected: number, width: number) {
+  const block = Math.floor(Math.max(0, values.indexOf(selected)) / width) * width
+  return Math.min(block, Math.max(0, values.length - width))
+}
+
 export function Sensitivity({ run, row, select, rangeIndex }: Props) {
   const { axes, mode } = run.config
   const fields = mode === 'signals' ? reportFields(mode) : factorFields
   const [field, changeField] = useState<Field>('sharpe')
   const [[x, y], setAxes] = useState([axes[0]?.name, axes[1]?.name])
   const [focus, focusCell] = useState<number | null>(null)
-  const [tile, setTile] = useState<number>()
+  const [offsets, setOffsets] = useState<[number, number]>()
   const horizontal = axes.find((a) => a.name === x)
   const vertical = axes.find((a) => a.name === y)
   const across = horizontal?.values ?? []
   const down = vertical?.values ?? [0]
   const width = run.paged ? 16 : Math.max(1, across.length, down.length)
-  const columns = Math.max(1, Math.ceil(across.length / width))
-  const pages = columns * Math.ceil(down.length / width)
-  const current =
-    tile ??
-    Math.floor(Math.max(0, across.indexOf(row.params[x])) / width) +
-      columns * Math.floor(Math.max(0, down.indexOf(row.params[y])) / width)
-  const left = (current % columns) * width,
-    top = Math.floor(current / columns) * width
+  const [left, top] = offsets ?? [
+    axisOffset(across, row.params[x], width),
+    axisOffset(down, row.params[y], width),
+  ]
   const shown = across.slice(left, left + width)
   const levels = down.slice(top, top + width)
+  const fixed = axes.filter((a) => a.name !== x && a.name !== y)
   const ids = run.paged
     ? levels.flatMap((b) =>
         shown.map((a) => combinationId(run, { ...row.params, [x]: a, ...(vertical ? { [y]: b } : {}) })),
       )
     : []
-  const { data, error, retry } = useStreamQuery<Brief[][]>(
+  const { data, previousData, error, retry } = useStreamQuery<Brief[][]>(
     'runs/selection',
     ids.length ? { id: run.id, ids, window: rangeIndex } : null,
     run.counts?.[rangeIndex],
+    false,
+    run.paged
+      ? JSON.stringify([run.id, rangeIndex, x, y, fixed.map(({ name }) => row.params[name])])
+      : undefined,
   )
   if (!axes.length)
     return (
@@ -88,9 +124,15 @@ export function Sensitivity({ run, row, select, rangeIndex }: Props) {
         icon={Grid2x2}
       />
     )
-  const fixed = axes.filter((a) => a.name !== x && a.name !== y)
+  const showing = new Set(shown)
+  const showingLevels = new Set(levels)
+  const loading = !!ids.length && !data && !error
   const slice = run.paged
-    ? (data?.[0] ?? [])
+    ? (data?.[0] ??
+      previousData?.[0].filter(
+        (r) => showing.has(r.params[x]) && showingLevels.has(vertical ? r.params[y] : 0),
+      ) ??
+      [])
     : run.rows.filter((r) => fixed.every(({ name }) => r.params[name] === row.params[name]))
   const position = (a: number, b: number) => a + ',' + b
   const cells = slice.map((r) => ({ row: r, ...heatMetric(field, r.metrics[field]) }))
@@ -111,7 +153,7 @@ export function Sensitivity({ run, row, select, rangeIndex }: Props) {
   const options = axes.map(({ name }) => ({ value: name, label: name }))
   function fixAxis(name: string, value: number) {
     select(combinationId(run, { ...row.params, [name]: value }))
-    setTile(undefined)
+    setOffsets(undefined)
     focusCell(null)
   }
   function move(e: KeyboardEvent<HTMLButtonElement>, i: number, j: number) {
@@ -149,7 +191,7 @@ export function Sensitivity({ run, row, select, rangeIndex }: Props) {
           options={options}
           onValueChange={(next) => {
             setAxes([next, next === y ? x : y])
-            setTile(undefined)
+            setOffsets(undefined)
             focusCell(null)
           }}
         />
@@ -161,7 +203,7 @@ export function Sensitivity({ run, row, select, rangeIndex }: Props) {
             options={options}
             onValueChange={(next) => {
               setAxes([next === x ? y : x, next])
-              setTile(undefined)
+              setOffsets(undefined)
               focusCell(null)
             }}
           />
@@ -189,6 +231,30 @@ export function Sensitivity({ run, row, select, rangeIndex }: Props) {
           </div>
         )}
       </div>
+      {(across.length > width || down.length > width) && (
+        <div className="arc-ui studio-control heat-axis-sliders">
+          {across.length > width && (
+            <HeatAxisSlider
+              key={x}
+              values={across}
+              width={width}
+              offset={left}
+              label={tr('浏览横轴 {0}', x)}
+              move={(offset) => setOffsets([offset, top])}
+            />
+          )}
+          {down.length > width && (
+            <HeatAxisSlider
+              key={y}
+              values={down}
+              width={width}
+              offset={top}
+              label={tr('浏览纵轴 {0}', y)}
+              move={(offset) => setOffsets([left, offset])}
+            />
+          )}
+        </div>
+      )}
       {error && (
         <p className="warning" role="alert">
           {error}
@@ -201,6 +267,7 @@ export function Sensitivity({ run, row, select, rangeIndex }: Props) {
         <table
           className="sensitivity"
           role="grid"
+          aria-busy={loading}
           aria-label={tr('{0}参数热图，方向键移动，回车选中组合', reportLabel(field, mode))}
         >
           <thead>
@@ -256,15 +323,6 @@ export function Sensitivity({ run, row, select, rangeIndex }: Props) {
           </tbody>
         </table>
       </div>
-      {pages > 1 && (
-        <Pages
-          count={pages}
-          index={current}
-          change={setTile}
-          size={1}
-          summary={tr('热图分区 {0} / {1}', current + 1, pages)}
-        />
-      )}
       <p className="table-note heat-note">
         <span data-sign="positive">{tr('正值')}</span>
         <span data-sign="negative">{tr('负值')}</span>

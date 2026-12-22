@@ -89,3 +89,103 @@ test('参数热图以零为界，按显示值区分正负、零与缺失', async
     expect(await colors()).toEqual(Array(4).fill(missing))
   }
 })
+
+test('热图使用轴滑块逐个浏览参数值，拖动结束才读取结果', async ({ page }) => {
+  const info: Bootstrap = await (await page.request.get('/api/bootstrap')).json()
+  const axis = (name: string, first: number, length: number) => ({
+    name,
+    values: Array.from({ length }, (_, i) => first + i),
+  })
+  const x = axis('window', 2, 25)
+  const y = axis('lag', 30, 20)
+  const brief = (id: number) => ({
+    id,
+    params: { window: x.values[Math.floor(id / y.values.length)], lag: y.values[id % y.values.length] },
+    metrics: { sharpe: id / 100, total: id / 1000 },
+  })
+  const count = x.values.length * y.values.length
+  const report = {
+    id: 'heat-sliders',
+    config: {
+      ...info.defaults,
+      code: 'score = pct_change(close, window) - pct_change(close, lag)',
+      axes: [x, y],
+    },
+    source: info.datasets[0],
+    seconds: 1,
+    device: 'GPU',
+    dates: ['2025-01-02', '2025-01-03'],
+    benchmark: null,
+    stream: true,
+    state: 'done',
+    paged: true,
+    count,
+    counts: [count],
+    bestId: 0,
+    rows: [],
+  }
+  const reads: number[][] = []
+  await page.route('**/api/bootstrap', (route) =>
+    route.fulfill({ json: { ...info, history: [report], job: null } }),
+  )
+  await page.route('**/api/runs/heat-sliders', (route) => route.fulfill({ json: report }))
+  await page.route('**/api/runs/page', (route) =>
+    route.fulfill({ json: { rows: [brief(0)], count, offset: 0 } }),
+  )
+  await page.route('**/api/runs/row', (route) => {
+    const { index } = route.request().postDataJSON()
+    return route.fulfill({ json: { ...brief(index), curves: { gain: [0, index / 1000] } } })
+  })
+  await page.route('**/api/runs/selection', (route) => {
+    const { ids }: { ids: number[] } = route.request().postDataJSON()
+    reads.push(ids)
+    return route.fulfill({ json: [ids.map(brief)] })
+  })
+  await page.goto('/')
+  await expect(page.locator('.metrics')).toBeVisible()
+  await page.getByRole('tab', { name: '参数热图' }).click()
+
+  const horizontal = page.getByRole('slider', { name: '浏览横轴 window' })
+  const vertical = page.getByRole('slider', { name: '浏览纵轴 lag' })
+  const matrix = page.locator('.sensitivity')
+  const firstColumn = matrix.locator('thead th').nth(1)
+  const firstRow = matrix.locator('tbody th').first()
+  const cells = matrix.locator('tbody button')
+  await expect(page.getByRole('navigation', { name: '报表分页' })).toHaveCount(0)
+  await expect(horizontal).toHaveAttribute('aria-valuetext', '2 – 17')
+  await expect(vertical).toHaveAttribute('aria-valuetext', '30 – 45')
+  await expect(cells).toHaveCount(256)
+
+  await horizontal.press('ArrowRight')
+  await expect(horizontal).toBeFocused()
+  await expect(horizontal).toHaveAttribute('aria-valuetext', '3 – 18')
+  await expect(firstColumn).toHaveText('3')
+  await expect(cells).toHaveCount(256)
+  await vertical.press('End')
+  await expect(vertical).toHaveAttribute('aria-valuetext', '34 – 49')
+  await expect(firstRow).toHaveText('34')
+  await expect(cells).toHaveCount(256)
+  expect(reads.at(-1)?.[0]).toBe(24)
+
+  await horizontal.press('Home')
+  await expect(cells).toHaveCount(256)
+  await expect(horizontal).toHaveAttribute('aria-valuenow', '0')
+  await horizontal.scrollIntoViewIfNeeded()
+  const slider = (await horizontal.boundingBox())!
+  const rail = (await page.locator('.heat-axis-sliders > div').first().boundingBox())!
+  const point = { x: slider.x + slider.width / 2, y: slider.y + slider.height / 2 }
+  const beforeDrag = reads.length
+  await page.mouse.move(point.x, point.y)
+  await page.mouse.down()
+  await page.mouse.move(rail.x + rail.width - 10, point.y, { steps: 8 })
+  await expect(horizontal).toHaveAttribute('aria-valuetext', '11 – 26')
+  expect(reads.length).toBe(beforeDrag)
+  await page.mouse.up()
+  await expect(firstColumn).toHaveText('11')
+  await expect(cells).toHaveCount(256)
+  expect(reads.length).toBe(beforeDrag + 1)
+  expect(reads.at(-1)?.[0]).toBe(184)
+
+  await cells.first().click()
+  await expect(page.locator('.performance .plot')).toHaveAttribute('aria-valuetext', /\+18\.40%/)
+})

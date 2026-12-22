@@ -1417,6 +1417,13 @@ td .plain {
   white-space: nowrap;
   max-width: 100%;
 }
+.heat-axis-sliders {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 8px 24px;
+  padding: 10px 20px 0;
+  border-bottom: 1px solid var(--rule);
+}
 .heat-key {
   display: flex;
   align-items: center;
