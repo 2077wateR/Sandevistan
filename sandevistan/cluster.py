@@ -1031,10 +1031,13 @@ def _ray_workers(cleanup, manifest, panels, private_folder, placement, fractions
         raise ValueError("Cross-node panels must be shared .npy files or use a shared_dir")
     actor = ray.remote(num_gpus=1)(GPUGridActor)
     runtime_env = _worker_runtime_env(getattr(context, "runtime_env", None))
+    actor_options = {}
     if runtime_env is not None:
-        actor = actor.options(runtime_env=runtime_env)
+        actor_options["runtime_env"] = runtime_env
     if local:
-        actor = actor.options(scheduling_strategy=NodeAffinitySchedulingStrategy(node_id, soft=False))
+        actor_options["scheduling_strategy"] = NodeAffinitySchedulingStrategy(node_id, soft=False)
+    if actor_options:
+        actor = actor.options(**actor_options)
     workers = []
     for fraction in fractions:
         worker = actor.remote(
