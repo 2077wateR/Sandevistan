@@ -102,7 +102,7 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, signals
     from sandevistan._remote_batch import BatchQueue, ScoreGroups, ScoreRows
     from sandevistan._remote_grid import _summaries
 
-    queue = BatchQueue(resident, pipeline=True)
+    queue = BatchQueue(resident, pipeline=True, chunked=prefetch is not None)
     aligned = {"all": (start, len(fwd))}
     if signals is None:
         data = SimpleNamespace(fwd_ret=fwd.contiguous(), tradable_mask=mask.contiguous())

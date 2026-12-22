@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from studio import engine, jobs, streaming
+from studio import engine, jobs, parallel, streaming
 from studio import stream_store as store
 from studio.tests.market_fixture import ready_target
 from studio.tests.test_streaming import UID, calendar, config, row
@@ -76,7 +76,7 @@ def test_tail_keeps_committed_rows_and_reassigns_only_missing_ids(case, monkeypa
         if case == "reading":
             assert queue.begin_batch(1)
         elif case == "pending":
-            queue.pending[1] = Future()
+            queue.pending[1].append(Future())
         elif case == "pausing":
             job["pausing"] = True
         elif case == "healthy":
@@ -90,8 +90,9 @@ def test_tail_keeps_committed_rows_and_reassigns_only_missing_ids(case, monkeypa
             assert not stops
             return
         elif case == "write_error":
-            queue.pending[1] = Future()
-            queue.pending[1].set_exception(OSError("disk full"))
+            failed = Future()
+            failed.set_exception(OSError("disk full"))
+            queue.pending[1].append(failed)
             with pytest.raises(OSError, match="disk full"):
                 queue.claim(0, 0)
             assert not stops
@@ -120,7 +121,7 @@ def test_tail_keeps_committed_rows_and_reassigns_only_missing_ids(case, monkeypa
 
 
 @pytest.mark.parametrize("pause", [False, True])
-def test_three_lanes_can_share_or_resume_a_480_row_tail(monkeypatch, tmp_path, pause):
+def test_three_lanes_can_share_or_resume_two_outstanding_native_packets(monkeypatch, tmp_path, pause):
     now = [10.]
     monkeypatch.setattr(streaming, "time", SimpleNamespace(monotonic=lambda: now[0]))
     cfg = config(4096)
@@ -143,11 +144,11 @@ def test_three_lanes_can_share_or_resume_a_480_row_tail(monkeypatch, tmp_path, p
         for rank, ids in enumerate(probes):
             send(queue, rank, ids)
         local, peer, remote = [queue.claim(rank, 0) for rank in range(3)]
-        now[0] += len(remote) / 256
+        now[0] += len(remote) / 1024
         send(queue, 2, remote)
         packet = queue.claim(2, 0)
         ahead = queue.prefetch(2, 0)
-        assert len(packet) == len(ahead) == 256
+        assert len(packet) == len(ahead) == parallel.REMOTE_CLAIM
         send(queue, 2, packet[:32])
         send(queue, 1, peer)
         while local:
@@ -161,27 +162,28 @@ def test_three_lanes_can_share_or_resume_a_480_row_tail(monkeypatch, tmp_path, p
         missing = packet[32:] + ahead
         a = queue.claim(0, 0)
         b = queue.claim(1, 0)
-        assert stopped == [2] and len(a) == 32 and len(b) == 256
-        assert a + b == missing[:288]
+        assert stopped == [2] and len(a) == 32 and len(b) == parallel.REMOTE_CLAIM
+        split = len(a) + len(b)
+        assert split < len(missing) and a + b == missing[:split]
         send(queue, 1, b)
         send(queue, 0, a)
         if pause:
             job["pausing"] = True
         else:
             rest = queue.claim(1, 0)
-            assert rest == missing[288:]
+            assert rest == missing[split:]
             send(queue, 1, rest)
         assert not queue.claim(0, 0) and not queue.claim(1, 0)
         results = [{"config": cfg, "completed": job["devices"][rank]["done"], "device": "GPU", "ordinal": 0,
                     "shard": [rank, 3], "seconds": 50., "source": calendar()["source"]} for rank in (0, 1)]
         stats = queue.verify(results + [None])
-        assert stats["scheduling"]["reclaimed"] == 480
+        assert stats["scheduling"]["reclaimed"] == len(missing)
         queue.store.finish(stats, 50., not pause)
     if pause:
         with closing(store.Store(path, UID, cfg, grid, resume=True)) as writer:
-            assert list(writer.missing(0, range(len(grid)))) == sorted(missing[288:])
+            assert list(writer.missing(0, range(len(grid)))) == sorted(missing[split:])
             writer.register(0, calendar())
-            for i in range(288, 480, 32):
+            for i in range(split, len(missing), 32):
                 writer.append(0, [row(j) for j in missing[i:i + 32]])
             writer.finish({}, 1., True)
     with store.reader(path) as db:

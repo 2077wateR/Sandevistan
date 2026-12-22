@@ -12,6 +12,7 @@ _MAX_BATCHES = 256
 # Bounds for one pinned device I/O slot and one controller-side reply queue.
 _SLOT_BYTES = 2 << 20
 _MAX_REPLIES = 8 << 20
+_STREAM_PACKET_ROWS = 256
 _LENGTHS = struct.Struct("<II")
 # Match Studio's local scoring bound even if the preceding parameter
 # vector already reserved space for more combinations.
@@ -119,11 +120,12 @@ class _Flight:
 class BatchQueue:
     """Only record a program after its immutable inputs are bound on the GPU."""
 
-    def __init__(self, resident, *, pipeline=False):
+    def __init__(self, resident, *, pipeline=False, chunked=False):
         self.resident = resident
         self.worker = resident.worker
         self.stats = resident.stats
         self.pipeline = pipeline and self.worker.supports_pipeline
+        self.chunked = self.pipeline and chunked
         self.reader = None
         self.flight = None
         self._clear()
@@ -142,6 +144,7 @@ class BatchQueue:
         self.queued = None
         self.previous = ()
         self.expanded = 0
+        self.combinations = 0
 
     def prepare(self, program, limit):
         if (self.pending or self.flight is not None) and not self.resident.can_chain(program, limit):
@@ -166,6 +169,10 @@ class BatchQueue:
         reads = [_read_frame(*request) for request in requests]
         frames = record.frames + reads
         size = sum(map(len, frames))
+        # Start scoring a ready part of the assignment while the controller
+        # prepares programs for the rest of the rows.
+        if self.chunked and self.pending and self.combinations + len(ids) > _STREAM_PACKET_ROWS:
+            yield from self.dispatch(prefetch=True)
         if (self.expanded + size + _LENGTHS.size * (len(self.pending) + 1) > _MAX_BYTES
                 or len(self.pending) == _MAX_BATCHES):
             yield from self.flush()
@@ -185,6 +192,7 @@ class BatchQueue:
         self.payload.extend(b"".join(frames)[:size - suffix])
         self.previous = frames
         self.expanded += size
+        self.combinations += len(ids)
         reply_bytes = sum(_FRAME.unpack(frame)[2] for frame in reads)
         self.reply_bytes += reply_bytes
         self.fits_slot &= size + reply_bytes <= _SLOT_BYTES
@@ -234,7 +242,7 @@ class BatchQueue:
             sequence = 0
             packet = _FRAME.pack(ord("P"), count, len(self.payload)) + self.payload
         worker._write(packet)
-        self._count(count, sum(len(item[0]) for item in self.pending), self.expanded - len(packet))
+        self._count(count, self.combinations, self.expanded - len(packet))
         if ahead:
             if self.reader is None:
                 self.reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sdv-replies")

@@ -266,9 +266,8 @@ class Store:
         ids = [row["id"] for row in rows]
         parallel.check_part(dict(self.parts[w], rows=rows), ids, self.combos, self.windows[w],
                             use_benchmark=self.cfg.get("useBenchmark", True))
-        # At most one validated batch (32 rows) is in flight. zlib releases
-        # the GIL while the single writer serializes metadata. Only that
-        # writer ever touches SQLite, after all compression has succeeded.
+        # The single writer validates and commits one batch (up to 32 rows)
+        # at a time. zlib releases the GIL during curve compression.
         if len(rows) >= 4 and len(rows) * len(self.parts[w]["dates"]) >= 2048:
             if self._compressors is None:
                 self._compressors = ThreadPoolExecutor(max_workers=4, thread_name_prefix="studio-compress")

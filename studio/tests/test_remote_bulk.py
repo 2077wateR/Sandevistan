@@ -684,9 +684,9 @@ def test_pipeline_resource_limits_preserve_order_and_values(fixture, tmp_path, m
     actual, offers, stats = run()
     assert actual == expected
     if fallback == "slot":
-        assert not offers and not stats.get("asyncPackets") and stats["bulkRequests"] == 2
+        assert offers == [0, 0] and not stats.get("asyncPackets") and stats["bulkRequests"] == 2
     elif fallback == "reply_limit":
-        assert not offers and stats["asyncBatches"] == 8
+        assert offers == [0, 0] and stats["asyncBatches"] == 8 and stats["prefetchHits"] == 0
     elif fallback == "thread":
         assert offers and stats["inlinePackets"] == 2 and stats["asyncBatches"] == 8
     else:

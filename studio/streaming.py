@@ -2,6 +2,7 @@
 
 import math
 import time
+from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from itertools import islice
 from threading import Condition
@@ -10,9 +11,11 @@ from . import parallel
 from .records import file_lock
 from .stream_store import Store
 
+_NATIVE_WRITE_AHEAD = 8
+
 
 class Pipeline:
-    """Keep at most one outstanding write per device. GPU work overlaps compression and I/O."""
+    """Overlap GPU work and disk writes with a bounded per-device queue."""
 
     def __init__(self, path, scheduler, job, targets, combos):
         self.scheduler = scheduler
@@ -36,7 +39,8 @@ class Pipeline:
         self.refill_since = [None] * size
         self.recovered = []
         self.retired = set()
-        self.pending = [None] * size
+        self.pending = [deque() for _ in targets]
+        self.write_depth = [_NATIVE_WRITE_AHEAD if "package" in request else 1 for _, request in targets]
         self.writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="studio-save")
         self.last_commit = time.monotonic()
         self.started = self.last_commit
@@ -79,11 +83,15 @@ class Pipeline:
             done, pending = wait(pending, timeout=timeout, return_when=FIRST_COMPLETED)
             yield from done
 
+    @staticmethod
+    def _wait_write(writes):
+        writes[0].result()
+        writes.popleft()
+
     def flush(self, rank):
-        future = self.pending[rank]
-        if future is not None:
-            future.result()
-            self.pending[rank] = None
+        writes = self.pending[rank]
+        while writes:
+            self._wait_write(writes)
 
     def begin_batch(self, rank):
         # Pin ownership before reading the binary body. It stays pinned
@@ -139,8 +147,10 @@ class Pipeline:
             if type(i) is not int or i not in self.inflight[rank]:
                 raise ValueError("返回的参数组合与分配不一致，请核对各节点的工作台版本")
             self.inflight[rank].remove(i)
-        self.flush(rank)
-        self.pending[rank] = self.writer.submit(self._write, rank, w, rows)
+        writes = self.pending[rank]
+        while writes and (len(writes) >= self.write_depth[rank] or writes[0].done()):
+            self._wait_write(writes)
+        writes.append(self.writer.submit(self._write, rank, w, rows))
         with self.lock:
             now = self.last_batch[rank] = time.monotonic()
             if self.guided and not self.guided.remaining:
@@ -228,8 +238,8 @@ class Pipeline:
         # steady workers four passes at the slower of the two measured rates.
         if lane.get("phase") != "running" or not last:
             return None
-        pending = self.pending[other]
-        if pending is not None and not pending.done():
+        pending = tuple(self.pending[other])
+        if pending and not pending[-1].done():
             return None
         quiet = max(start, last)
         if not self.ahead[other] and now - quiet < 1.:
