@@ -7,6 +7,9 @@ export type DateWindow = { start: string; end: string }
 export type RiskFreeCurve = DateWindow & { id: `curve-${string}`; name: string }
 export const defaultRiskFreeCurve = 'zero'
 export type RiskFreeCurveId = typeof defaultRiskFreeCurve | 'auto' | 'CNY' | 'USD' | RiskFreeCurve['id']
+export function configuredRiskFreeCurve(curve?: RiskFreeCurveId) {
+  return curve === 'auto' ? defaultRiskFreeCurve : (curve ?? defaultRiskFreeCurve)
+}
 export type Config = Omit<Template, 'description' | 'mode'> &
   DateWindow & {
     dataset: string
@@ -576,10 +579,15 @@ export const errorText = (e: unknown) => (e instanceof Error ? e.message : tr('æ
 export const message = (e: unknown) => serviceText(errorText(e))
 export function isStale(cfg: Config, run: RunView, source?: Dataset) {
   const { config, riskFree } = run
-  // Reports with a recorded curve and no setting predate the zero-rate default.
+  // Historical reports can contain a rate selected by the previous automatic policy.
   const savedCurve =
-    config.riskFreeCurve ??
-    (riskFree && (!('reason' in riskFree) || riskFree.reason !== 'zero') ? 'auto' : defaultRiskFreeCurve)
+    riskFree && 'reason' in riskFree && riskFree.reason === 'zero'
+      ? defaultRiskFreeCurve
+      : (config.riskFreeCurve ?? (riskFree ? 'auto' : defaultRiskFreeCurve))
+  const configuredCurve =
+    cfg.riskFreeCurve === 'auto' && savedCurve === 'auto'
+      ? 'auto'
+      : configuredRiskFreeCurve(cfg.riskFreeCurve)
   const settings = ['dataset', 'start', 'end', 'mode', 'rebalance', 'feeBps', 'lag'] as const
   return (
     run.source?.revision !== source?.revision ||
@@ -587,7 +595,7 @@ export function isStale(cfg: Config, run: RunView, source?: Dataset) {
     editableStrategy(cfg).code !== editableStrategy(config).code ||
     (cfg.mode === 'top_k' && cfg.topK !== config.topK) ||
     (cfg.useBenchmark ?? true) !== (config.useBenchmark ?? true) ||
-    (cfg.riskFreeCurve ?? defaultRiskFreeCurve) !== savedCurve ||
+    configuredCurve !== savedCurve ||
     (cfg.mode === 'long_short' &&
       ((cfg.longPct ?? defaultTailPct) !== (config.longPct ?? defaultTailPct) ||
         (cfg.shortPct ?? defaultTailPct) !== (config.shortPct ?? defaultTailPct))) ||
@@ -854,7 +862,7 @@ export function readStrategy(text: string): Config {
     rebalance,
     lag,
     ...(useBenchmark !== undefined ? { useBenchmark } : {}),
-    ...(riskFreeCurve !== undefined ? { riskFreeCurve } : {}),
+    ...(riskFreeCurve !== undefined ? { riskFreeCurve: configuredRiskFreeCurve(riskFreeCurve) } : {}),
   }
 }
 export type MarketIssues = Record<string, 'sync' | 'project' | 'unavailable' | 'busy'>

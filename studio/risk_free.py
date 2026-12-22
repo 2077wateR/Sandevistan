@@ -161,8 +161,13 @@ def require_available(cfg):
         _descriptor(selection)
 
 
-def select_basis(cfg, source, start, end):
+def configured_curve(cfg):
     selection = cfg.get("riskFreeCurve", DEFAULT_CURVE)
+    return DEFAULT_CURVE if selection == "auto" else selection
+
+
+def select_basis(cfg, source, start, end, *, legacy_auto=False):
+    selection = cfg.get("riskFreeCurve", DEFAULT_CURVE) if legacy_auto else configured_curve(cfg)
     if selection == DEFAULT_CURVE:
         return {"annualRate": 0.0, "reason": "zero"}
     if selection == "auto":

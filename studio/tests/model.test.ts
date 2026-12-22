@@ -94,8 +94,10 @@ test('missing and explicit zero rates are equivalent for new reports and differ 
     riskFree: { annualRate: 0.02, currency: 'CNY', date: '2025-01-02', tenor: '1M' },
   } as Run
   assert.equal(readStrategy(strategyText(zero)).riskFreeCurve, 'zero')
+  assert.equal(readStrategy(strategyText(auto)).riskFreeCurve, 'zero')
   assert.equal(isStale(zero, report), false)
-  assert.equal(isStale(auto, report), true)
+  assert.equal(isStale(auto, report), false)
+  assert.equal(isStale(zero, { ...report, config: auto }), false)
   assert.equal(isStale(config, legacy), true)
   assert.equal(isStale(auto, legacy), false)
 })

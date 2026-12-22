@@ -163,7 +163,7 @@ class Store:
                     "node": None, "device": "CUDA", "ordinal": -1, "seconds": 0,
                     "source": {"id": cfg["dataset"], "name": cfg["dataset"]},
                     "useTreasuryRiskFree": True,
-                    "defaultRiskFreeCurve": risk_free.DEFAULT_CURVE,
+                    "riskFreeCurve": risk_free.configured_curve(cfg),
                 }
                 db.execute("INSERT INTO report VALUES(1,?)", (_json(info),))
             self.info = _info(db)
@@ -231,9 +231,15 @@ class Store:
             raise ValueError("各显卡或断点使用的行情不一致，请核对数据集")
         if not previous:
             if self.info.get("useTreasuryRiskFree"):
-                # Older checkpoints defaulted to market matching in every window.
-                rate_cfg = {"riskFreeCurve": self.info.get("defaultRiskFreeCurve", "auto")} | self.cfg
-                part["riskFree"] = risk_free.select_basis(rate_cfg, source, part["baseDate"], part["dates"][-1])
+                # Checkpoints created before the removal retain their original selection.
+                legacy = "riskFreeCurve" not in self.info
+                selection = (
+                    self.cfg.get("riskFreeCurve", self.info.get("defaultRiskFreeCurve", "auto"))
+                    if legacy else self.info["riskFreeCurve"]
+                )
+                part["riskFree"] = risk_free.select_basis(
+                    {"riskFreeCurve": selection}, source, part["baseDate"], part["dates"][-1], legacy_auto=legacy,
+                )
             with self.db:
                 self.db.execute("INSERT INTO windows(w,fingerprint,calendar) VALUES(?,?,?)",
                                 (w, fingerprint, _json(part)))

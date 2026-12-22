@@ -220,7 +220,7 @@ test('年化无风险利率默认是 0%，支持手动选择并恢复默认', as
   await open.click()
   await rate.press('Space')
   await expect(option('0%（默认）', true)).toBeVisible()
-  await expect(option('按市场自动匹配', false)).toBeVisible()
+  await expect(option('按市场自动匹配')).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(rate).toBeFocused()
   await choose(page, '年化无风险利率', '美国国债')
@@ -235,6 +235,26 @@ test('年化无风险利率默认是 0%，支持手动选择并恢复默认', as
   await open.click()
   await rate.click()
   await expect(option('0%（默认）', true)).toBeVisible()
+})
+
+test('旧自动匹配配置打开时选中 0%', async ({ page }) => {
+  const info: Bootstrap = await (await page.request.get('/api/bootstrap')).json()
+  await page.route('**/api/bootstrap', (route) =>
+    route.fulfill({
+      json: {
+        ...info,
+        defaults: { ...info.defaults, riskFreeCurve: 'auto' },
+        history: [],
+        job: null,
+        nodes: [],
+      },
+    }),
+  )
+  await page.goto('/')
+  await button(page, '回测配置').click()
+  await page.getByRole('combobox', { name: '年化无风险利率' }).press('Space')
+  await expect(page.getByRole('option', { name: '0%（默认）', selected: true })).toBeVisible()
+  await expect(page.getByRole('option', { name: '按市场自动匹配' })).toHaveCount(0)
 })
 
 test('关闭基准的报表只导出策略收益，IC 图仍可查看 Rank IC', async ({ page }) => {

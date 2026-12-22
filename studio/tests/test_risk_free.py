@@ -35,7 +35,7 @@ def test_selects_explicit_curve_independent_of_market(tmp_path, monkeypatch):
     zero = {"annualRate": 0, "reason": "zero"}
     assert risk_free.select_basis({}, source, *dates) == zero
     assert risk_free.select_basis({"riskFreeCurve": "zero"}, source, *dates) == zero
-    assert risk_free.select_basis({"riskFreeCurve": "auto"}, source, *dates)["annualRate"] == 0.01
+    assert risk_free.select_basis({"riskFreeCurve": "auto"}, source, *dates) == zero
     assert risk_free.select_basis({"riskFreeCurve": "USD"}, source, *dates)["annualRate"] == 0.04
     assert risk_free.select_basis({"riskFreeCurve": "CNY"}, source | {"group": "US"}, *dates)["annualRate"] == 0.01
 
@@ -144,17 +144,29 @@ def test_stream_resume_keeps_rates_frozen_per_window(tmp_path, monkeypatch):
         assert scores == pytest.approx([1 - risk_free.annualized_daily_rate(0.0425) / 0.2] * 2)
 
 
-@pytest.mark.parametrize("legacy", [False, True])
-def test_stream_resume_keeps_original_default_for_unregistered_windows(tmp_path, monkeypatch, legacy):
+@pytest.mark.parametrize(("curve", "old_default", "expected"), [
+    (None, None, 0),
+    ("auto", None, 0),
+    (None, "auto", 0.0425),
+    (None, "zero", 0),
+    ("auto", "zero", 0.0425),
+])
+def test_stream_resume_keeps_original_selection_for_unregistered_windows(
+    tmp_path, monkeypatch, curve, old_default, expected,
+):
     monkeypatch.setenv("SDV_STUDIO_RISK_FREE", str(tmp_path))
     (tmp_path / "USD.csv").write_text("date,6M\n2025-01-02,0.0425\n")
     cfg = default_config("demo") | {"start": "2025-01-02", "end": "2025-12-31"}
+    if curve:
+        cfg["riskFreeCurve"] = curve
     combos = engine.validate(cfg, stream=True).combos
     path = tmp_path / "report.sqlite"
     with closing(stream_store.Store(path, "id", cfg, combos, resume=False)) as store:
-        if legacy:
+        if old_default is not None:
             with store.db:
-                del store.info["defaultRiskFreeCurve"]
+                del store.info["riskFreeCurve"]
+                if old_default == "zero":
+                    store.info["defaultRiskFreeCurve"] = "zero"
                 store._save_info()
     with closing(stream_store.Store(path, "id", cfg, combos, resume=True)) as store:
         store.register(0, {
@@ -162,4 +174,4 @@ def test_stream_resume_keeps_original_default_for_unregistered_windows(tmp_path,
             "fingerprint": "a" * 64, "baseDate": "2025-01-02", "dates": ["2025-01-03", "2025-12-31"],
             "benchmark": {key: [0.0, 0.0] for key in ("gain", "draw", "daily")},
         })
-        assert store.parts[0]["riskFree"]["annualRate"] == (0.0425 if legacy else 0)
+        assert store.parts[0]["riskFree"]["annualRate"] == expected
