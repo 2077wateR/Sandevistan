@@ -8,7 +8,8 @@ from sandevistan import runtime
 from sandevistan._fixed_ranks import FixedRanks
 from sandevistan._grid_tiles import FactorTiles, day_blocks
 from sandevistan._period_grid import PeriodGridPlan
-from sandevistan._runtime_period import RuntimePeriod
+from sandevistan._remote_program import RuntimeArgument
+from sandevistan._runtime_period import RuntimePeriod, RuntimeScalar
 from studio.engine import validate
 from studio.templates import default_config
 
@@ -55,6 +56,53 @@ def test_stream_submission_opt_in_binds_only_supported_period_positions():
                  stream=True)
     with pytest.raises(ValueError, match="整数"):
         validate(cfg | {"axes": [axes[0] | {"values": [1.0, 20.0]}, *axes[1:]]}, stream=True)
+
+
+def test_native_runtime_abi_for_period_and_fp64_scalar():
+    period = RuntimePeriod("d", 2, 20)
+    scalar = RuntimeScalar("threshold", -1.0, 1.0)
+    assert RuntimeArgument(period, "i64").bits(10) == 10
+    assert RuntimeArgument(period, "fp64").bits(10) == 0x4024000000000000
+    assert RuntimeArgument(scalar, "fp64").bits(-0.0) == 1 << 63
+    with pytest.raises(ValueError, match="threshold"):
+        scalar.bind(float("nan"))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_same_period_drives_integer_window_and_fp64_division(monkeypatch):
+    gen = torch.Generator(device="cuda").manual_seed(187)
+    x = torch.randn(83, 75, dtype=torch.float64, device="cuda", generator=gen)
+    x[9, 7:12] = torch.nan
+    period = RuntimePeriod("window", 2, 12)
+    scalar = RuntimeScalar("cutoff", -0.25, 0.125)
+
+    def factor(window, cutoff):
+        slow = sdv.rolling_sum(x, window) / window
+        return sdv.where(slow < cutoff, sdv.rolling_std(x, window), sdv.decay_linear(x, window))
+
+    def collect(tiles):
+        return torch.cat([tiles.block(first, end) for first, end in day_blocks(tiles.days, 23)], dim=1)
+
+    cases = [(2, -0.25), (12, 0.125), (5, 0.0), (12, -0.25), (2, -0.25)]
+    reference = [collect(FactorTiles.prepare(factor(*values), {"i": [0]})) for values in cases]
+    expr = factor(period, scalar)
+    builds = []
+    original = runtime._partition
+
+    def counted(*args, **kwargs):
+        builds.append(args[0])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(runtime, "_partition", counted)
+    stats = {}
+    plan = PeriodGridPlan(expr, (period, scalar), stats)
+    cache = FixedRanks()
+    for (window, cutoff), expected in zip(cases, reference, strict=True):
+        actual = collect(plan.local({"window": window, "cutoff": cutoff}, cache))
+        assert actual.dtype == expected.dtype == torch.float64
+        assert torch.equal(actual.view(torch.int64), expected.view(torch.int64))
+    assert builds == [expr]
+    assert stats == {"periodPlanBuilds": 1, "periodBinds": len(cases)}
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")

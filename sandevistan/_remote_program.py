@@ -17,7 +17,7 @@ from triton.experimental.gluon import _runtime as gluon_runtime
 from ._device_model import memory_reserve
 from ._remote_cuda import Buffer
 from ._remote_factors import FactorCache
-from ._runtime_period import RuntimePeriod
+from ._runtime_period import RUNTIME_VALUES, RuntimeScalar
 
 # Launch dimensions and explicit kernel arguments can depend on the final
 # (possibly partial) batch. All other dimensions are fixed for the sweep.
@@ -27,6 +27,15 @@ _POINTER = {
     "int32": "*i32", "bool": "*i1", "uint8": "*u8", "uint16": "*u16", "uint32": "*u32",
 }
 _SCALAR = {"i64": "q", "i32": "i", "fp64": "d", "fp32": "f"}
+
+
+@dataclass(frozen=True)
+class RuntimeArgument:
+    slot: object
+    dtype: str
+
+    def bits(self, value):
+        return int.from_bytes(struct.pack("<" + _SCALAR[self.dtype], value), "little")
 
 
 def _compile(fn, arguments, constants, arch, warps, fp_fusion, *, compiler=None):
@@ -42,10 +51,10 @@ def _compile(fn, arguments, constants, arch, warps, fp_fusion, *, compiler=None)
         else:
             ty = param.annotation or "i64"
             signature[param.name] = ty
-            if isinstance(arg, RuntimePeriod):
-                if ty != "i64":
-                    raise TypeError("Runtime periods require an int64 launch argument")
-                operands.append(arg)
+            if isinstance(arg, RUNTIME_VALUES):
+                if ty not in ("i64", "fp64") or (isinstance(arg, RuntimeScalar) and ty != "fp64"):
+                    raise TypeError("Unexpected runtime slot launch argument type")
+                operands.append(RuntimeArgument(arg, ty))
             elif arg is BATCH:
                 operands.append(arg)
             else:

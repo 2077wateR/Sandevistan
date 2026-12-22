@@ -81,7 +81,7 @@ def _rank_workspace(program, days, n):
 
 
 def split_plan(plan, prepared, config, metrics, portfolio, *, single=False, native_inputs=False,
-               storage_dtype=torch.float32, fixed_windows=False):
+               storage_dtype=torch.float32, fixed_windows=False, allow_window_root=False):
     """Compute parameter-independent stages once. Send only required operands."""
     (t, n), device, inputs, _ = prepared
     if "rank_ic" in metrics or portfolio is not None:
@@ -98,7 +98,7 @@ def split_plan(plan, prepared, config, metrics, portfolio, *, single=False, nati
         fixed = fixed_windows and single and native_inputs and not plan.param_slots
         if fixed and isinstance(stage, RollingWindowStage):
             if (stage.is_batched or period_bound(stage.window) > t or not all(isinstance(v, int) for v in stage.operands)
-                    or plan.root_gids[0] in stage.output_gids):
+                    or (not allow_window_root and plan.root_gids[0] in stage.output_gids)):
                 raise UnsupportedRemoteStage("Native FP64 windows require fixed panel operands before the root")
         elif fixed and getattr(stage, "op", None) == "cs_scale":
             if stage.is_batched or isinstance(stage.attrs["a"], ParamSlot):

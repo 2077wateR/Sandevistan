@@ -8,6 +8,7 @@ import torch
 
 from ._grid_tiles import PARAM_BATCH
 from ._remote_plan import split_plan
+from ._remote_program import RuntimeArgument
 from ._remote_tiles import build_tiled_program
 from ._runtime_period import RuntimePeriod
 
@@ -25,7 +26,7 @@ class RemotePeriodGrid:
         self.resident = resident
         metrics = ("ic", "rank_ic", portfolio.mode)
         split = split_plan(plan, prepared, config, metrics, portfolio, single=True, native_inputs=True,
-                           fixed_windows=True, storage_dtype=torch.float64)
+                           fixed_windows=True, allow_window_root=True, storage_dtype=torch.float64)
         data = SimpleNamespace(fwd_ret=fwd.contiguous(), tradable_mask=mask.contiguous())
         day_block = min(512, len(fwd) - start)
         program, slots, outputs = build_tiled_program(
@@ -39,11 +40,11 @@ class RemotePeriodGrid:
         self.template, self.outputs = program, outputs
         self.locations = {
             index: tuple((place, arg) for place, arg in enumerate(launch.args)
-                         if isinstance(arg, RuntimePeriod))
+                         if isinstance(arg, RuntimeArgument))
             for index, launch in enumerate(program._launches)
-            if any(isinstance(arg, RuntimePeriod) for arg in launch.args)
+            if any(isinstance(arg, RuntimeArgument) for arg in launch.args)
         }
-        actual = {slot.name: slot for locations in self.locations.values() for _, slot in locations}
+        actual = {arg.slot.name: arg.slot for locations in self.locations.values() for _, arg in locations}
         if actual != template.periods:
             raise ValueError("Some runtime periods did not reach a native launch")
         resident.stats["periodProgramBuilds"] = resident.stats.get("periodProgramBuilds", 0) + 1
@@ -60,8 +61,8 @@ class RemotePeriodGrid:
         for index, locations in self.locations.items():
             launch = template._launches[index]
             args = list(launch.args)
-            for place, slot in locations:
-                args[place] = bound[slot.name]
+            for place, runtime_arg in locations:
+                args[place] = runtime_arg.bits(bound[runtime_arg.slot.name])
             updated = replace(launch, args=tuple(args))
             program._launches[index] = updated
             if index in program._stages:

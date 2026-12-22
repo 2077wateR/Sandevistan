@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Literal, Mapping
 
 import torch
 
-from ._runtime_period import RuntimePeriod
+from ._runtime_period import RUNTIME_VALUES, RuntimePeriod
 from .timeframe import TimeframeIndex
 
 if TYPE_CHECKING:
@@ -231,6 +231,8 @@ def _wrap(value) -> Expr:
         return value
     if isinstance(value, torch.Tensor):
         return Expr("input", attrs={"tensor": value})
+    if isinstance(value, RUNTIME_VALUES):
+        return Expr("const", attrs={"val": value})
     if isinstance(value, (int, float)):
         return Expr("const", attrs={"val": float(value)})
     raise TypeError(f"Expected an Expr, torch.Tensor, or Python scalar, got {type(value).__name__}")
@@ -505,6 +507,14 @@ def _check_int(name: str, value: int, minimum: int) -> None:
         raise ValueError(f"{name} must be at least {minimum}")
 
 
+def _check_window(name, value, minimum):
+    if isinstance(value, RuntimePeriod):
+        if value.minimum < minimum:
+            raise ValueError(f"{name} must be at least {minimum}")
+    else:
+        _check_int(name, value, minimum)
+
+
 def shift(x, periods: int | RuntimePeriod) -> Expr:
     """Lag each column by a nonnegative number of bars."""
     if not isinstance(periods, RuntimePeriod):
@@ -551,15 +561,18 @@ def rolling_mean(x, window: int | RuntimePeriod) -> Expr:
 
 def rolling_std(x, window: int, ddof: int = 1) -> Expr:
     """Compute a trailing standard deviation requiring a complete window."""
-    _check_int("window", window, 1)
     _check_int("ddof", ddof, 0)
-    if window <= ddof:
-        raise ValueError("window must be greater than ddof")
+    if isinstance(window, RuntimePeriod):
+        _check_window("window", window, ddof + 1)
+    else:
+        _check_int("window", window, 1)
+        if window <= ddof:
+            raise ValueError("window must be greater than ddof")
     return Expr("rolling_std", (_wrap(x),), {"window": window, "ddof": ddof})
 
 
 def _fixed_window(op, x, d):
-    _check_int("d", d, 1)
+    _check_window("d", d, 1)
     return Expr(op, (_wrap(x),), {"window": d})
 
 
@@ -570,7 +583,10 @@ def rolling_sum(x, d) -> Expr:
 
 def rolling_prod(x, d) -> Expr:
     """Multiply a full window of finite values; a one-bar window is identity."""
-    _check_int("d", d, 1)
+    if isinstance(d, RuntimePeriod):
+        _check_window("d", d, 2)
+    else:
+        _check_int("d", d, 1)
     return _wrap(x) if d == 1 else _fixed_window("rolling_prod", x, d)
 
 
@@ -606,7 +622,10 @@ def ts_rank(x, d) -> Expr:
 
 def rolling_cov(x, y, d, ddof=1) -> Expr:
     """Return d-bar trailing covariance with divisor d - ddof."""
-    if (isinstance(d, bool) or not isinstance(d, int) or isinstance(ddof, bool)
+    if isinstance(d, RuntimePeriod):
+        _check_int("ddof", ddof, 0)
+        _check_window("d", d, ddof + 1)
+    elif (isinstance(d, bool) or not isinstance(d, int) or isinstance(ddof, bool)
             or not isinstance(ddof, int) or not 0 <= ddof < d):
         raise ValueError("rolling_cov requires integer d and ddof with 0 <= ddof < d")
     return Expr("rolling_cov", (_wrap(x), _wrap(y)), {"window": d, "ddof": ddof})
@@ -740,7 +759,8 @@ def _canonicalize(
                 key = (op, id(node.attrs["tensor"]), node.attrs.get("batched_input", False))
             elif op == "const":
                 # Bitwise keys distinguish positive/negative zero and deduplicate NaNs.
-                key = (op, struct.pack(">d", node.attrs["val"]))
+                value = node.attrs["val"]
+                key = (op, value if isinstance(value, RUNTIME_VALUES) else struct.pack(">d", value))
             else:
                 attrs = tuple((name, id(value) if name in ("group_id", "exposures") else value)
                               for name, value in sorted(node.attrs.items()))

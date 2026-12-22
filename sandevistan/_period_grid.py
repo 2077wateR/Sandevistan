@@ -6,8 +6,8 @@ import torch
 
 from . import runtime
 from ._grid_tiles import FactorTiles
-from ._runtime_period import RuntimePeriod
-from .partition import RollingWindowStage
+from ._runtime_period import RUNTIME_VALUES, RuntimePeriod
+from .partition import FusedStage, RollingWindowStage
 
 
 class PeriodGridPlan:
@@ -20,12 +20,19 @@ class PeriodGridPlan:
         if plan.param_slots or len(plan.root_gids) != 1 or plan.root_gids[0] in plan.batched_gids:
             raise ValueError("The scalar period grid requires one unbatched factor")
         declared = {value for node in plan.graph for value in node.attrs.values()
-                    if isinstance(value, RuntimePeriod)}
+                    if isinstance(value, RUNTIME_VALUES)}
         if declared != set(self.periods.values()):
             raise ValueError("Runtime period declarations do not match the factor graph")
         self.stats = stats
         self.stats["periodPlanBuilds"] = self.stats.get("periodPlanBuilds", 0) + 1
         self.period_stages = self._period_stages(plan.stages)
+        self.scalar_stages = {
+            index: tuple((position, value.name) for position, value in enumerate(stage.lowered.param_values)
+                         if isinstance(value, RUNTIME_VALUES))
+            for index, stage in enumerate(plan.stages)
+            if isinstance(stage, FusedStage) and any(isinstance(value, RUNTIME_VALUES)
+                                                    for value in stage.lowered.param_values)
+        }
 
     @staticmethod
     def _period_stages(stages):
@@ -57,6 +64,12 @@ class PeriodGridPlan:
                 stages[index] = replace(stage, **attrs)
             else:
                 stages[index] = replace(stage, attrs={**stage.attrs, **attrs})
+        for index, locations in self.scalar_stages.items():
+            stage = stages[index]
+            params = list(stage.lowered.param_values)
+            for position, name in locations:
+                params[position] = float(values[name])
+            stages[index] = replace(stage, lowered=replace(stage.lowered, param_values=tuple(params)))
         plan, prepared = replace(self.plan, stages=tuple(stages)), self.prepared
         if fixed_ranks is not None:
             plan, prepared = fixed_ranks.apply(plan, self.config, prepared, storage_dtype=torch.float64)
