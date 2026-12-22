@@ -44,7 +44,12 @@ class FactorCache:
         # The two-axis scheduler visits 16 inner periods at a time. Leave
         # space for the other branch, and never spend the VRAM safety margin.
         self.stride = max(b.size for b in program.cache_inputs.values())
-        self.capacity = min(32, min(512 << 20, room // 4) // self.stride)
+        budget = 512 << 20
+        if all(b.dtype == np.float64 for b in program.cache_inputs.values()):
+            # Leave space for a working set of FP64 axes without crowding
+            # out the computation or reserving a fixed amount on small GPUs.
+            budget = min(1 << 30, max(budget, 24 * self.stride))
+        self.capacity = min(32, min(budget, room // 4) // self.stride)
         if self.capacity <= len(program.cache_inputs):
             return
         size = self.stride * self.capacity

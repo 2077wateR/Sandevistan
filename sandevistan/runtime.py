@@ -79,7 +79,7 @@ def _execute_stage(stage: Stage, env, shape, device, config: CompileConfig, *, b
         output_shape = (batch, *shape) if stage.is_batched else shape
         return rolling_triton.execute(stage.operations, operands, output_shape, stage.window,
                                       stage.ddof, block_n=config.block_n, epilogues=stage.epilogues,
-                                      dtype=storage_dtype, output_rows=output_rows)
+                                      dtype=storage_dtype, output_rows=output_rows, state=carry[0] if carry else None)
 
     if isinstance(stage, (StandaloneStage, RollingMeanStdStage)):
         if stage.scalar_input is None:
@@ -1015,7 +1015,7 @@ def _grid_search(expr, params, forward_returns, *, metrics=("ic",), slices=None,
 
         if forward_returns.dtype != torch.float64:
             raise TypeError("Studio forward returns must be float64")
-        return FactorTiles.prepare(expr, params)
+        return FactorTiles.prepare(expr, params, fixed_ranks=fixed_ranks)
     auto = isinstance(param_chunk_size, str) and param_chunk_size == "auto"
     if not auto and (isinstance(param_chunk_size, bool) or not isinstance(param_chunk_size, int)
                      or param_chunk_size < 1):

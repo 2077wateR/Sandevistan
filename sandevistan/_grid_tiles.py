@@ -12,17 +12,19 @@ PARAM_BATCH = 16
 DAY_BLOCK = 32
 
 
-def day_blocks(length, start):
+def day_blocks(length, start, *, block=None):
     """Warm up separately so the first score tile starts on the first trade day."""
-    for first in range(0, start, DAY_BLOCK):
-        yield first, min(start, first + DAY_BLOCK)
-    for first in range(start, length, DAY_BLOCK):
-        yield first, min(length, first + DAY_BLOCK)
+    if block is None:
+        block = DAY_BLOCK
+    for first in range(0, start, block):
+        yield first, min(start, first + block)
+    for first in range(start, length, block):
+        yield first, min(length, first + block)
 
 
 def history_rows(stage):
     if isinstance(stage, RollingWindowStage):
-        return stage.window - 1
+        return stage.window if stage.operations[0] == "decay_linear" else stage.window - 1
     attrs = getattr(stage, "attrs", {})
     if getattr(stage, "op", None) == "shift":
         return attrs["periods"]
@@ -41,6 +43,10 @@ class FactorTiles:
         self.history = {}
         self.launch = partial(rt._execute_stage, batch=batch, params=params, storage_dtype=torch.float64)
         for stage in plan.stages:
+            if isinstance(stage, RollingWindowStage) and stage.operations[0] == "decay_linear":
+                self.states[id(stage)] = torch.zeros(
+                    (batch if stage.is_batched else 1, 7, self.width), dtype=torch.float64, device=self.device,
+                )
             if isinstance(stage, FusedStage) and stage.lowered.is_stateful:
                 rows = batch if stage.lowered.is_batched else 1
                 self.states[id(stage)] = torch.empty(
@@ -48,9 +54,11 @@ class FactorTiles:
                 )
 
     @classmethod
-    def prepare(cls, expr, vectors):
+    def prepare(cls, expr, vectors, *, fixed_ranks=None):
         plan, config, prepared = rt._grid_plan(expr, None, storage_dtype=torch.float64)
         batch, params, _ = rt._parameter_vectors(plan, vectors, prepared[1], config)
+        if fixed_ranks is not None:
+            plan, prepared = fixed_ranks.apply(plan, config, prepared, storage_dtype=torch.float64)
         return cls(plan, config, prepared, params, batch)
 
     def _stage(self, first, stage, env, shape, device, config):
@@ -83,7 +91,8 @@ class FactorTiles:
             if gap < length:
                 shifted[..., gap:, :].copy_(value[..., :length - gap, :])
             return (shifted,)
-        return self.launch(stage, extended, (prefix + length, width), device, config, output_rows=length)
+        carry = (state,) if state is not None else ()
+        return self.launch(stage, extended, (prefix + length, width), device, config, output_rows=length, carry=carry)
 
     def block(self, first, stop):
         if not 0 <= first < stop <= self.days or stop - first > DAY_BLOCK:

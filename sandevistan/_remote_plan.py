@@ -11,7 +11,7 @@ import triton
 from . import _backtest_triton as bt
 from . import cross_triton as cross
 from . import eval as evaluation
-from . import ops_triton
+from . import ops_triton, rolling_triton
 from ._factor_metrics import _ordered_spearman_radix
 from ._launch import launch_warps, online_width
 from ._remote_kernels import (
@@ -30,7 +30,7 @@ from ._shared_rank import factor_options, shared_rank
 from .backtest import _TRITON_MASK_MAX_WIDTH, _rank_parameters
 from .codegen import _get_kernel
 from .epilogue import IDENTITY_EPILOGUE
-from .partition import FusedStage, ParamSlot, RollingMeanStdStage
+from .partition import FusedStage, ParamSlot, RollingMeanStdStage, RollingWindowStage
 from .runtime import _execute_stage
 
 
@@ -80,7 +80,7 @@ def _rank_workspace(program, days, n):
 
 
 def split_plan(plan, prepared, config, metrics, portfolio, *, single=False, native_inputs=False,
-               storage_dtype=torch.float32):
+               storage_dtype=torch.float32, fixed_windows=False):
     """Compute parameter-independent stages once. Send only required operands."""
     (t, n), device, inputs, _ = prepared
     if "rank_ic" in metrics or portfolio is not None:
@@ -94,7 +94,15 @@ def split_plan(plan, prepared, config, metrics, portfolio, *, single=False, nati
                                      storage_dtype=storage_dtype)
             static.update(zip(stage.output_gids, outputs, strict=True))
             continue
-        if not isinstance(stage, (FusedStage, RollingMeanStdStage)):
+        fixed = fixed_windows and single and native_inputs and not plan.param_slots
+        if fixed and isinstance(stage, RollingWindowStage):
+            if (stage.is_batched or stage.window > t or not all(isinstance(v, int) for v in stage.operands)
+                    or plan.root_gids[0] in stage.output_gids):
+                raise UnsupportedRemoteStage("Native FP64 windows require fixed panel operands before the root")
+        elif fixed and getattr(stage, "op", None) == "cs_scale":
+            if stage.is_batched or isinstance(stage.attrs["a"], ParamSlot):
+                raise UnsupportedRemoteStage("Native FP64 scale requires a fixed coefficient")
+        elif not isinstance(stage, (FusedStage, RollingMeanStdStage)):
             op = getattr(stage, "op", type(stage).__name__)
             if op not in ("shift", "rolling_mean", "rolling_std", "cs_rank", "cs_demean", "cs_zscore"):
                 raise UnsupportedRemoteStage(f"RemoteGPU does not support parameter-dependent {op}")
@@ -142,6 +150,38 @@ def _fused(program, stage, inputs, outputs, bindings, config, shape, device, onl
                 fp_fusion=config.compute_dtype == "float32", **block)
 
 
+def _fixed_window(program, stage, inputs, outputs, shape, block):
+    """Mirror rolling_triton.execute on one contiguous, full FP64 panel."""
+    t, n = shape
+    blocks = triton.cdiv(n, block)
+    grid = (blocks * t, 1)
+    dims = t, n, stage.window
+    strides = 0, n, 1
+    epilogues = stage.epilogues or (IDENTITY_EPILOGUE,) * len(outputs)
+    op = stage.operations[0]
+    args = dict(zip(stage.input_gids, inputs, strict=True))
+    x = args[stage.operands[0]]
+    if op == "rolling_sum" or op in rolling_triton._STREAMING or op in rolling_triton._SCANNING:
+        if op == "rolling_sum":
+            kernel = rolling_triton._double_sum
+        elif op in rolling_triton._STREAMING:
+            kernel = rolling_triton._STREAMING[op]
+            grid = (blocks, 1)
+        else:
+            kernel = rolling_triton._SCANNING[op]
+        program.add(kernel, grid, x, outputs[0], *dims, *strides, *epilogues[0], BLOCK=block)
+        return
+    extrema = op in rolling_triton._EXTREMA_OPS
+    names = rolling_triton._EXTREMA_OPS if extrema else rolling_triton._PAIR_WINDOW_OPS
+    flags, pointers, scalars = rolling_triton._output_bindings(names, stage.operations, outputs, epilogues)
+    if extrema:
+        program.add(rolling_triton._rolling_extrema_kernel, grid, x, *pointers, *dims, *strides, *scalars,
+                    BLOCK=block, OUTPUTS=flags)
+    else:
+        program.add(rolling_triton._rolling_pair_kernel, grid, x, args[stage.operands[1]], *pointers,
+                    *dims, stage.ddof, *strides, *strides, *scalars, BLOCK=block, OUTPUTS=flags)
+
+
 def _standalone(program, stage, inputs, outputs, shape, config, radix=None, *, output_rows=None):
     t, n = shape
     attrs = stage.attrs
@@ -156,13 +196,16 @@ def _standalone(program, stage, inputs, outputs, shape, config, radix=None, *, o
                     inputs[0], outputs[-1], outputs[0], t, n, attrs["window"],
                     attrs.get("ddof", 0), attrs.get("lag", 0), *epilogues[-1], *epilogues[0],
                     BLOCK_N=width, STD=both or stage.op == "rolling_std", BOTH=both)
+    elif stage.op == "cs_scale":
+        program.add(cross._cs_scale_kernel, (t, 1), inputs[0], inputs[0], outputs[0], n, t,
+                    attrs["a"], 0, *epilogues[0], BLOCK=1024, PARAMETER=False, warps=8)
     elif stage.op == "shift":
         program.add(_shift, (triton.cdiv(t * n, 256), batches),
                     inputs[0], outputs[0], t, n, attrs["periods"], BLOCK=256)
     elif stage.op == "cs_rank":
         block, warps = _rank_width(n)
         average = attrs.get("ties") == "average"
-        options = factor_options(average, epilogues[0])
+        options = factor_options(average, epilogues[0], fp64=inputs[0].dtype == np.float64)
         kernel = None
         if options and inputs[0].dtype == outputs[0].dtype == np.float64:
             kernel = shared_rank(program.worker.sm, n, "factor_rank64")

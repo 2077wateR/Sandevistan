@@ -1,6 +1,7 @@
 """Lower Studio FP64 date blocks into a native CUDA worker launch sequence."""
 
 from dataclasses import replace
+from os import getenv
 from types import SimpleNamespace
 
 import numpy as np
@@ -9,18 +10,30 @@ import triton
 import triton.language as tl
 
 from . import _backtest_triton as bt
+from . import _window_prefix
 from . import eval as evaluation
 from ._grid_tiles import DAY_BLOCK, FactorTiles, day_blocks, history_rows
 from ._order_cache import load_orders, save_orders
 from ._remote_kernels import _paired_returns, _rank, _return_order, _targets
-from ._remote_plan import _batch, _fused, _rank_width, _Rows, _standalone
+from ._remote_plan import _batch, _fixed_window, _fused, _rank_width, _Rows, _standalone
 from ._remote_program import Program, ResidentPrograms, ReturnOrder
 from ._shared_rank import shared_rank
-from .backtest import _TRITON_MASK_MAX_WIDTH, PortfolioConfig, _rank_parameters
+from .backtest import (
+    _TRITON_MASK_MAX_WIDTH,
+    PortfolioConfig,
+    _rank_parameters,
+    _wide_masked_block,
+)
 from .codegen import _tile_states
 from .epilogue import IDENTITY_EPILOGUE
 from .ir import OpCategory
-from .partition import CompileConfig, FusedStage, RollingMeanStdStage, StandaloneStage
+from .partition import (
+    CompileConfig,
+    FusedStage,
+    RollingMeanStdStage,
+    RollingWindowStage,
+    StandaloneStage,
+)
 from .runtime import _parameter_vectors
 
 
@@ -43,26 +56,41 @@ def _copy_batch(program, src, dst, size, src_stride, dst_stride, batches=_batch)
 class _Factors:
     """Unroll time, reusing the same allocations at every launch boundary."""
 
-    def __init__(self, program, plan, prepared, split, config, bindings, optimize):
+    def __init__(self, program, plan, prepared, split, config, bindings, optimize, day_block):
         (self.t, self.n), self.device, _, _ = prepared
         self.program, self.config, self.bindings = program, config, bindings
         self.root = plan.root_gids[0]
         self.batched = plan.batched_gids
-        self.limit = min(DAY_BLOCK, self.t)
+        self.limit = min(day_block, self.t)
         self.buffers = {}
         stages, panels = split
         self.panels = {gid: program.panel(value) for gid, value in panels.items()}
         self.stages = []
         # Only immutable, parameter-independent features may be reused
         # across grids. Never put the final score in this cache.
-        needed = set()
-        if optimize:
-            for stage in reversed(stages):
-                if (self.root not in stage.output_gids and self.batched.isdisjoint(stage.output_gids)
-                        and (plan.param_slots or getattr(stage, "op", None) == "cs_rank")):
+        needed, cached = set(), set()
+        for stage in reversed(stages):
+            if isinstance(stage, RollingWindowStage):
+                # Even without reuse, decay needs the uninterrupted time axis.
+                needed.update(stage.output_gids)
+                if optimize:
+                    cached.update(stage.output_gids)
+            if optimize and self.root not in stage.output_gids and self.batched.isdisjoint(stage.output_gids):
+                op = getattr(stage, "op", None)
+                # A tiled delay of an intermediate would allocate a new history
+                # layout at each lag. Keep the fixed producer and shift on the
+                # whole time axis so the worker can reuse a single layout.
+                if (op == "shift" and not plan.param_slots and
+                        (stage.input_gids[0] not in self.panels or stage.attrs["periods"] > day_block)):
                     needed.update(stage.output_gids)
-                if not needed.isdisjoint(stage.output_gids):
-                    needed.update(stage.input_gids)
+                # A mean feeding an already cached rank needs no second slot.
+                if op == "cs_rank" or (op in ("rolling_mean", "rolling_std") and needed.isdisjoint(stage.output_gids)):
+                    cached.update(stage.output_gids)
+                if plan.param_slots or not cached.isdisjoint(stage.output_gids):
+                    needed.update(stage.output_gids)
+            if not needed.isdisjoint(stage.output_gids):
+                needed.update(stage.input_gids)
+        remaining = _window_prefix.MAX_BYTES if optimize and not plan.param_slots else 0
         for stage in stages:
             if needed.isdisjoint(stage.output_gids):
                 self.stages.append(stage)
@@ -70,16 +98,30 @@ class _Factors:
             inputs = [self.panels[g] for g in stage.input_gids]
             outputs = [program.array(self.t * self.n, np.float64, fixed=True) for _ in stage.output_gids]
             before = len(program._launches)
-            self._launch(stage, inputs, outputs, self.t)
+            spec = _window_prefix.describe(stage) if remaining else None
+            scratch = ()
+            if spec is not None and self.t * self.n * spec.planes * 8 <= remaining:
+                state = program.array(self.t * self.n * spec.planes, np.float64, fixed=True)
+                remaining -= state.size
+                scratch = (state,)
+                args = spec.args(self.panels, outputs[0], state, self.t, self.n)
+                grid = (self.t * triton.cdiv(self.n, self.config.block_n), 1)
+                program.add(_window_prefix.extend, grid, *args, 0, KIND=spec.kind, BLOCK=self.config.block_n)
+            else:
+                self._launch(stage, inputs, outputs, self.t)
             rank = getattr(stage, "op", None) == "cs_rank"
-            program.mark_fixed(before, inputs, outputs, rank=rank)
-            if rank and before in program._stages:
+            program.mark_fixed(before, inputs, outputs, rank=rank, scratch=scratch)
+            if scratch and before in program._stages:
+                program._prefixes[before] = spec.window, len(args)
+            if not cached.isdisjoint(stage.output_gids) and before in program._stages:
                 program.cache_inputs.update((b.id, b) for b in outputs)
             self.panels.update(zip(stage.output_gids, outputs, strict=True))
 
     def _launch(self, stage, inputs, outputs, length, carry=()):
         shape = length, self.n
-        if isinstance(stage, FusedStage):
+        if isinstance(stage, RollingWindowStage):
+            _fixed_window(self.program, stage, inputs, outputs, shape, self.config.block_n)
+        elif isinstance(stage, FusedStage):
             _fused(self.program, stage, inputs, outputs, self.bindings, self.config, shape, self.device, carry=carry)
         else:
             _standalone(self.program, stage, inputs, outputs, shape, self.config)
@@ -192,7 +234,7 @@ class _ControllerFactors:
 class _Scores:
     """Only the small result series and the portfolio state span all score blocks."""
 
-    def __init__(self, program, data, start, config, optimize, slots):
+    def __init__(self, program, data, start, config, optimize, slots, day_block=DAY_BLOCK):
         self.p, self.config = program, config
         t, n = data.fwd_ret.shape
         days = t - start
@@ -201,7 +243,8 @@ class _Scores:
         self.combined = config.mode == "long_short"
         self.groups = 2 if self.combined and n > _TRITON_MASK_MAX_WIDTH else 1
         self.rank_block, self.warps = _rank_width(n)
-        length = min(days, DAY_BLOCK)
+        self.day_block = day_block
+        length = min(days, day_block)
         self.returns = _at(program.panel(data.fwd_ret), start * n)
         self.mask = _at(program.panel(data.tradable_mask), start * n)
         self.results = {name: program.array(days, np.float64) for name in ("ic", "rank_ic", "gross", "turnover")}
@@ -247,8 +290,22 @@ class _Scores:
         if n <= _TRITON_MASK_MAX_WIDTH:
             self.p.add(bt._masked_portfolio, (1, _batch), *args, *params, COMBINED=self.combined, warps=8)
         else:
-            self.p.add(bt._wide_masked_portfolio, (1, _batch), *args, self.groups, *params,
-                       COMBINED=self.combined, BLOCK=512, warps=8)
+            # The historical worker uses 512 columns. Matching the controller
+            # is opt-in because changing a sum tree can change the last bit.
+            block = _wide_masked_block() if getenv("SDV_STUDIO_MATCH_LOCAL_REDUCTION") == "1" else 512
+            if self.period > 1 and self.config.return_mode == "daily":
+                # Paired Rank IC has consumed x. Reuse it for one vector of
+                # net weights per rebalance, with no extra worker allocation.
+                dims = n, self.days, self.period, day, rows
+                days = min(self.days - day, self.period * rows)
+                self.p.add(bt._wide_weights, (1, _batch), self.ranks, self.counts, self.mask,
+                           self.weights, self.x, self.results["turnover"], *dims, *_rank_parameters(self.config, n),
+                           n, 1, COMBINED=self.combined, BLOCK=block, warps=8)
+                self.p.add(bt._wide_daily_returns, (days, _batch), self.x, self.returns,
+                           self.results["gross"], self.results["turnover"], *dims, n, 1, BLOCK=block, warps=8)
+            else:
+                self.p.add(bt._wide_masked_portfolio, (1, _batch), *args, self.groups, *params,
+                           COMBINED=self.combined, BLOCK=block, warps=8)
 
     def _rank_pair(self, factor, labels, out, length, *, reverse):
         grid = length, _batch
@@ -296,7 +353,7 @@ class _Scores:
             return
         p = self.p
         before = len(p._launches)
-        for first, end in day_blocks(self.days, 0):
+        for first, end in day_blocks(self.days, 0, block=self.day_block):
             length = end - first
             rows = len(range(-first % self.period, length, self.period))
             p.add(load_orders, (length, _batch), *self.cache, self.period, rows, first, BLOCK=512)
@@ -362,7 +419,9 @@ def _signals(program, factors, data, start, bindings):
 
 
 def build_tiled_program(worker, plan, prepared, split, config, data, start, portfolio, *,
-                        optimize_scores=False, order_slots=0, controller=None):
+                        optimize_scores=False, order_slots=0, controller=None, day_block=DAY_BLOCK):
+    if day_block != DAY_BLOCK and (portfolio is None or controller is not None or not optimize_scores):
+        raise ValueError("Extended date blocks require a native score pipeline")
     program = Program(worker)
     if (config.compute_dtype != "float64" or any(x.dtype != torch.float64 for x in split[1].values())
             or any(x.dtype != torch.float64 for x in (
@@ -370,7 +429,8 @@ def build_tiled_program(worker, plan, prepared, split, config, data, start, port
         raise TypeError("Studio native panels must be FP64")
     if controller is None:
         bindings = {slot: program.array(1, np.int64 if slot.is_period else np.float64) for slot in plan.param_slots}
-        factors = _Factors(program, plan, prepared, split, config, bindings, optimize_scores and not order_slots)
+        factors = _Factors(program, plan, prepared, split, config, bindings,
+                           optimize_scores and not order_slots, day_block)
     else:
         if optimize_scores or order_slots:
             raise ValueError("Streaming factors cannot use a fixed-factor cache")
@@ -380,8 +440,8 @@ def build_tiled_program(worker, plan, prepared, split, config, data, start, port
     if portfolio is None:
         results = _signals(program, factors, data, start, bindings)
     else:
-        scores = _Scores(program, data, start, portfolio, optimize_scores, order_slots)
-        for first, stop in day_blocks(factors.t, start):
+        scores = _Scores(program, data, start, portfolio, optimize_scores, order_slots, day_block)
+        for first, stop in day_blocks(factors.t, start, block=day_block):
             factor = factors.block(first, stop, merge=optimize_scores and stop == factors.t)
             if first >= start:
                 before = len(program._launches)

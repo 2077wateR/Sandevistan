@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import struct
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from weakref import ref
 
@@ -110,6 +110,7 @@ class _FixedState:
     panels: dict
     stages: dict
     complete: bool = False
+    prefixes: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -279,6 +280,7 @@ class ResidentPrograms:
         # A preceding producer in the same ordered queue is safe to use.
         # Across submissions only successfully downloaded results count.
         same_panels = False
+        valid = set()
         if reuse and prior is not None and (prior.complete or prior is queued) and program._stages:
             valid = {i for i, token in tokens.items() if prior.panels.get(i) is token}
             same_panels = len(valid) == len(tokens)
@@ -290,6 +292,22 @@ class ResidentPrograms:
         if not same_panels:
             self.order_ids.clear()
         unused = self.factors.bind(program, same_panels, bindings, skip)
+        for i, (window, arg) in program._prefixes.items():
+            if i in skip or i in unused:
+                # A cache hit provides a result but does not write raw moments.
+                continue
+            op, inputs, _, _ = program._stages[i]
+            # The first seven arguments of extend identify both input slots,
+            # the scratch/output layout, shape and lag. Epilogues and divisors
+            # affect only the published result, never the saved moments.
+            key = op.kernel, op.grid, op.args[:7]
+            state.prefixes[i] = key, window
+            if inputs <= valid and prior is not None and i in prior.prefixes:
+                previous, end = prior.prefixes[i]
+                if previous == key and end < window:
+                    args = (*op.args[:arg], end, *op.args[arg + 1:])
+                    program._launches[i] = replace(op, args=args)
+                    self.stats["windowExtensions"] = self.stats.get("windowExtensions", 0) + 1
         if unused:
             # No fresh contents were written for these ancestors. A later
             # program must not treat them as valid adjacent-stage hits.
@@ -331,6 +349,7 @@ class Program:
         self.before_launch = None
         self._modules = {}
         self._stages = {}
+        self._prefixes = {}
         self.cache_inputs = {}
         self.return_order = None
         self.score_factor = None

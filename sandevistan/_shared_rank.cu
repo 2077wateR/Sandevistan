@@ -159,7 +159,24 @@ __device__ __forceinline__ int bounds64(const double *x, const u32 *sorted, int 
     return (lo << 16) | (key == FULL ? 8191 : hi);
 }
 
-#ifdef PORTFOLIO
+#ifdef PERMUTE
+extern "C" __global__ __launch_bounds__(THREADS, 1)
+void sort64(const double *factor, double *values, int *order, i64 time, i64 width, i64 top) {
+    i64 row = blockIdx.y * time + blockIdx.x;
+    const double *x = factor + row * width;
+    extern __shared__ u32 shared[];
+    int first = threadIdx.x / 32 * ITEMS * 32 + threadIdx.x % 32;
+    u32 keys[ITEMS], ids[ITEMS];
+    radix64(x, width, nullptr, nullptr, top, true, keys, ids, shared);
+    #pragma unroll
+    for (int j = 0; j < ITEMS; ++j) {
+        int pos = first + j * 32;
+        if (pos >= width) continue;
+        order[row * width + pos] = ids[j];
+        values[row * width + pos] = x[ids[j]];
+    }
+}
+#elif defined(PORTFOLIO)
 extern "C" __global__ __launch_bounds__(THREADS, 1)
 void portfolio_order64(const double *factor, const unsigned char *mask, int *ranks, int *counts,
                        i64 time, i64 width, i64 start, i64 period, i64 rows, i64 top) {

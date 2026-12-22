@@ -95,7 +95,7 @@ def session(package):
 
 
 def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, signals=None,
-                prefetch=None, stats=None):
+                prefetch=None, stats=None, fixed_windows=False):
     """Stream ordered replies while preparing at most one further assignment."""
     import numpy as np
 
@@ -119,7 +119,8 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, signals
             if hits:
                 # Lower only one representative. It supplies this request's
                 # period, sizes, cutoffs and fee-independent portfolio kernel.
-                programs = _programs(resident, *hits[0], data, metrics, start, portfolio, replay=True)
+                programs = _programs(resident, *hits[0], data, metrics, start, portfolio,
+                                     replay=True, fixed_windows=fixed_windows)
                 built = next(programs, None)
                 if built is not None:
                     (program, _, outputs), _, _ = built
@@ -132,7 +133,7 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, signals
         scores = ScoreGroups(queue)
         for expr, indices, vectors in assignment:
             for built, group, params in _programs(
-                resident, expr, indices, vectors, data, metrics, start, portfolio,
+                resident, expr, indices, vectors, data, metrics, start, portfolio, fixed_windows=fixed_windows,
             ):
                 program, bindings, outputs = built
                 rules = bindings.pop("rules", None)
@@ -175,15 +176,17 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, signals
                 full = np.full((len(part), len(fwd)), np.nan, dtype=result[key].dtype)
                 full[:, start:] = result[key]
                 result[key] = full
-        yield part, _summaries(result, fwd.device, portfolio, start, aligned,
-                               reduction_rows=getattr(part, "reduction_rows", None))
+        # The controller's FP64 CUDA scans and moments are row independent.
+        # Preserve the old reduction width on CPU.
+        rows = None if fwd.is_cuda else getattr(part, "reduction_rows", None)
+        yield part, _summaries(result, fwd.device, portfolio, start, aligned, reduction_rows=rows)
 
 
 def _programs(resident, expr, indices, vectors, data, metrics, start, portfolio,
-              *, replay=False):
+              *, replay=False, fixed_windows=False):
     import torch
 
-    from sandevistan._grid_tiles import PARAM_BATCH
+    from sandevistan._grid_tiles import DAY_BLOCK, PARAM_BATCH
     from sandevistan._remote_plan import UnsupportedRemoteStage, split_plan
     from sandevistan._remote_tiles import build_tiled_program
     from sandevistan.runtime import _grid_plan
@@ -194,20 +197,34 @@ def _programs(resident, expr, indices, vectors, data, metrics, start, portfolio,
     signals = metrics == ("signals",)
     single = len(indices) == 1 or (signals and not plan.param_slots)
 
-    def build(split, *, optimize_scores=False, slots=0, controller=None):
+    def build(split, *, optimize_scores=False, slots=0, controller=None, day_block=DAY_BLOCK):
         return build_tiled_program(
             resident, plan, prepared, split, config, data, start, portfolio,
-            optimize_scores=optimize_scores, order_slots=slots, controller=controller,
+            optimize_scores=optimize_scores, order_slots=slots, controller=controller, day_block=day_block,
         )
 
     try:
-        remote = split_plan(plan, prepared, config, metrics, portfolio, single=single, native_inputs=True)
+        # Only a grid can amortize the full operand panels. Preserve the
+        # controller-tile path for isolated expressions, even with a lag.
+        remote = split_plan(plan, prepared, config, metrics, portfolio, single=single, native_inputs=True,
+                            fixed_windows=fixed_windows and not signals)
     except UnsupportedRemoteStage:
         remote = None
     if remote is not None:
         optimize_scores = not signals and worker.supports_pipeline
         slots = resident.order_slots if optimize_scores and not plan.param_slots and single else 0
-        built = build(remote, optimize_scores=optimize_scores, slots=slots)
+        # ScoreGroups can combine the final date tile across vectors. Prefer
+        # a whole trading window, but keep the original parameter group intact.
+        # fits() drops pending modules on a miss, before any uploads or orders.
+        days = prepared[0][0] - start
+        block = min(512, days) if optimize_scores and not slots and not replay else DAY_BLOCK
+        while block > DAY_BLOCK:
+            built = build(remote, optimize_scores=True, day_block=block)
+            if resident.fits(built[0], max(PARAM_BATCH, len(indices))):
+                break
+            block //= 2
+        else:
+            built = build(remote, optimize_scores=optimize_scores, slots=slots)
         if replay:
             if resident.replay_orders(built[0]):
                 yield built, indices, vectors

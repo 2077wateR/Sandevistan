@@ -12,7 +12,7 @@ from typing import NamedTuple
 import torch
 from triton.runtime.cache import get_cache_manager
 
-from .epilogue import FP32, NEGATE
+from .epilogue import ABSOLUTE, FP32, MULTIPLY, NEGATE
 
 _LOCK = Lock()
 _LOG = logging.getLogger(__name__)
@@ -63,6 +63,8 @@ def _kernel(sm, warps, items, name):
             options.append(b"-DPORTFOLIO")
         elif name in ("factor_rank", "factor_rank64"):
             options.append(b"-DFACTOR")
+        elif name == "sort64":
+            options.append(b"-DPERMUTE")
         elif name == "return_order64":
             options.append(b"-DORDER")
         elif name not in ("ordered_spearman", "pair_rank64"):
@@ -109,8 +111,9 @@ def _load(driver, context, kernel):
 
 def _local_kernel(factor, name):
     batch, days, width = factor.shape
-    if (not factor.is_cuda or not 0 < batch <= 65535 or days < 64 or factor.dtype != torch.float32
-            or factor.stride()[1:] != (width, 1)):
+    dtype, minimum_days = (torch.float64, 1) if name.endswith("64") else (torch.float32, 64)
+    if (not factor.is_cuda or not 0 < batch <= 65535 or days < minimum_days or factor.dtype != dtype
+            or factor.stride()[1:] != (width, 1) or factor.is_neg()):
         return None
     major, minor = torch.cuda.get_device_capability(factor.device)
     with torch.cuda.device(factor.device):
@@ -139,26 +142,46 @@ def _launch(compiled, rows, tensors, dims):
                                      kernel.shared, stream, (values, types), 0))
 
 
-def factor_options(average, epilogue):
+def factor_options(average, epilogue, *, fp64=False):
+    scale, _, flags = epilogue
+    if fp64:
+        # Nonmissing percentile ranks are positive. x * -1 and -x have
+        # the same FP64 bits, including when a formula writes -1 on the left.
+        if flags == ABSOLUTE:
+            return int(average), 0
+        if flags == MULTIPLY and scale in (-1., 1.):
+            return int(average), int(scale < 0)
+        if flags & FP32:
+            return None
     # Other scalar transforms require the original Triton epilogue, which
     # can include an intervening FP64 computation and another FP32 rounding.
-    _, _, flags = epilogue
     if flags & ~(NEGATE | FP32):
         return None
     return int(average), int(bool(flags & NEGATE))
 
 
 def try_factor_rank(x, out, average, epilogue):
-    options = factor_options(average, epilogue)
+    options = factor_options(average, epilogue, fp64=x.dtype == torch.float64)
     if (options is None or not x.is_contiguous() or not out.is_contiguous()
             or out.device != x.device or out.dtype != x.dtype or out.shape != x.shape):
         return False
     panel = x.unsqueeze(0)
-    compiled = _local_kernel(panel, "factor_rank")
+    compiled = _local_kernel(panel, "factor_rank64" if x.dtype == torch.float64 else "factor_rank")
     if compiled is None:
         return False
     _launch(compiled, len(x), (panel, out), (*x.shape, *options))
     return True
+
+
+def sorted_scores(scores, descending):
+    """Stable finite scores for paired ranks. Both consumers ignore non-finite values."""
+    if scores.is_contiguous() and (compiled := _local_kernel(scores, "sort64")):
+        _, days, width = scores.shape
+        values = torch.empty_like(scores)
+        indices = torch.empty_like(scores, dtype=torch.int32)
+        _launch(compiled, days, (scores, values, indices), (days, width, int(descending)))
+        return values, indices
+    return scores.contiguous().sort(dim=-1, descending=descending, stable=True)
 
 
 def try_spearman(factor, returns, bounds, indices, out):

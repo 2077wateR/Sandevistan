@@ -493,14 +493,14 @@ def _signal_inputs(cfg, formula, raw, mask, market):
     return SimpleNamespace(close=raw["close"], terminal=terminal, tradable_mask=mask, lag=cfg["lag"], rules=rules)
 
 
-def _signal_batches(expr, vectors, indices, data, start, *, capture=False):
+def _signal_batches(expr, vectors, indices, data, start, *, capture=False, fixed=None):
     import torch
 
     from sandevistan._grid_tiles import FactorTiles
     from sandevistan.signals import _run_signals
 
     def execute():
-        plan = FactorTiles.prepare(expr, vectors or {"combination": indices})
+        plan = FactorTiles.prepare(expr, vectors or {"combination": indices}, fixed_ranks=fixed)
         controls = torch.tensor(data.rules(indices), dtype=torch.float64, device=data.close.device)
         return _run_signals(plan, data.close, data.terminal, data.tradable_mask, controls, start,
                             data.lag, capture=capture)
@@ -508,10 +508,14 @@ def _signal_batches(expr, vectors, indices, data, start, *, capture=False):
     try:
         result = execute()
     except (torch.OutOfMemoryError, MemoryError):
-        if len(indices) == 1:
+        if fixed is None and len(indices) == 1:
             raise
     else:
         yield indices, result
+        return
+    if fixed is not None:
+        fixed.clear()
+        yield from _signal_batches(expr, vectors, indices, data, start, capture=capture)
         return
     # No orders were published. Retry with independent, smaller FP64 batches.
     width = len(indices) // 2
@@ -602,6 +606,11 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
                 for group in claim:
                     yield (group,)
 
+    signal_cache = None
+    if signals is not None and worker is None and len(formula.combos) > 1:
+        from sandevistan._fixed_ranks import FixedRanks
+
+        signal_cache = FixedRanks()
     for bundle in bundles():
         begin = time.monotonic()
         before = finished
@@ -619,6 +628,7 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
             for part, result in remote_package.run_batches(
                 worker, tasks, fwd, mask, start, portfolio,
                 resident=resident, signals=signals, stats=stats,
+                fixed_windows=len(formula.combos) > 1,
                 prefetch=next_tasks if prefetch else None,
             ):
                 collect(result, part, "正在汇总远端组合表现")
@@ -626,7 +636,8 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
             sync = worker.transfer_stats()["syncSeconds"] - previous_sync
         elif signals is not None:
             (expr, indices, vectors), = tasks
-            for part, result in _signal_batches(expr, vectors, indices, signals, start, capture=capture is not None):
+            for part, result in _signal_batches(expr, vectors, indices, signals, start,
+                                                capture=capture is not None, fixed=signal_cache):
                 if capture is not None:
                     capture(result, signals)
                 collect(result, part, "正在汇总条件交易")

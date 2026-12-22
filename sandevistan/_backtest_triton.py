@@ -259,20 +259,12 @@ def _masked_portfolio(
         )
 
 
-@triton.jit(
-    do_not_specialize=(
-        "width", "time", "period", "first_day", "rank_rows", "out_groups", "state_groups",
-        "quantiles", "top_k", "pct", "long_bps", "short_bps", "sparse_returns", "r_stride_t", "r_stride_n", "m_stride_t", "m_stride_n",
-    ),
-    do_not_specialize_on_alignment=("ranks", "counts", "returns", "mask", "state", "gross", "turnover"),
-)
-def _wide_masked_portfolio(
-    ranks, counts, returns, mask, state, gross, turnover,
-    width: tl.int64, time: tl.int64, period: tl.int64, first_day: tl.int64, rank_rows: tl.int64,
-    out_groups: tl.int64, state_groups: tl.int64, quantiles: tl.int32, top_k: tl.int32, pct: tl.float64,
-    long_bps: tl.int32, short_bps: tl.int32, sparse_returns: tl.int32,
-    r_stride_t: tl.int64, r_stride_n: tl.int64, m_stride_t: tl.int64, m_stride_n: tl.int64,
-    COMBINED: tl.constexpr, BLOCK: tl.constexpr,
+@triton.jit
+def _wide_masked_steps(
+    ranks, counts, returns, mask, state, gross, turnover, weights,
+    width, time, period, first_day, rank_rows, out_groups, state_groups,
+    quantiles, top_k, pct, long_bps, short_bps, sparse_returns,
+    r_stride_t, r_stride_n, m_stride_t, m_stride_n, COMBINED: tl.constexpr, BLOCK: tl.constexpr,
 ):
     rules = (quantiles, top_k, pct, long_bps, short_bps)
     group = tl.program_id(0)
@@ -327,28 +319,103 @@ def _wide_masked_portfolio(
                 tl.store(state_ptr + width + asset, upd_bot, valid)
                 traded_acc += tl.abs(upd_bot - old_bot)
                 weight = upd_top - upd_bot
-            ret_val = tl.load(returns + day * r_stride_t + asset * r_stride_n, valid, other=0.0).to(tl.float64)
-            gross_day_acc += weight * tl.where(tl.abs(ret_val) < float("inf"), ret_val, 0.0)
+            if weights is not None:
+                tl.store(weights + row * width + asset, weight, valid)
+            else:
+                value = tl.load(returns + day * r_stride_t + asset * r_stride_n, valid, other=0.).to(tl.float64)
+                gross_day_acc += weight * tl.where(tl.abs(value) < float("inf"), value, 0.)
 
-        tl.store(gross + out + day, tl.sum(gross_day_acc, 0))
+        if weights is None:
+            tl.store(gross + out + day, tl.sum(gross_day_acc, 0))
         tl.store(turnover + out + day, tl.sum(traded_acc, 0))
 
-        stop = tl.minimum(day + period, time)
-        for current in range(day + 1, stop):
-            result = tl.full((), 0.0, tl.float64)
-            if sparse_returns == 0:
-                acc = tl.zeros((BLOCK,), tl.float64)
-                for col_start in range(0, width, BLOCK):
-                    asset = col_start + lanes
-                    valid = asset < width
-                    weight = tl.load(state_ptr + asset, valid, other=0.0)
-                    if COMBINED:
-                        weight = weight - tl.load(state_ptr + width + asset, valid, other=0.0)
-                    ret_val = tl.load(returns + current * r_stride_t + asset * r_stride_n, valid, other=0.0).to(tl.float64)
-                    acc += weight * tl.where(tl.abs(ret_val) < float("inf"), ret_val, 0.0)
-                result = tl.sum(acc, 0)
-            tl.store(gross + out + current, result)
-            tl.store(turnover + out + current, 0.0)
+        if weights is None:
+            stop = tl.minimum(day + period, time)
+            for current in range(day + 1, stop):
+                result = tl.full((), 0.0, tl.float64)
+                if sparse_returns == 0:
+                    acc = tl.zeros((BLOCK,), tl.float64)
+                    for col_start in range(0, width, BLOCK):
+                        asset = col_start + lanes
+                        valid = asset < width
+                        weight = tl.load(state_ptr + asset, valid, other=0.0)
+                        if COMBINED:
+                            weight = weight - tl.load(state_ptr + width + asset, valid, other=0.0)
+                        ret_val = tl.load(returns + current * r_stride_t + asset * r_stride_n, valid, other=0.0).to(tl.float64)
+                        acc += weight * tl.where(tl.abs(ret_val) < float("inf"), ret_val, 0.0)
+                    result = tl.sum(acc, 0)
+                tl.store(gross + out + current, result)
+                tl.store(turnover + out + current, 0.0)
+
+
+@triton.jit(
+    do_not_specialize=(
+        "width", "time", "period", "first_day", "rank_rows", "out_groups", "state_groups",
+        "quantiles", "top_k", "pct", "long_bps", "short_bps", "sparse_returns", "r_stride_t", "r_stride_n", "m_stride_t", "m_stride_n",
+    ),
+    do_not_specialize_on_alignment=("ranks", "counts", "returns", "mask", "state", "gross", "turnover"),
+)
+def _wide_masked_portfolio(
+    ranks, counts, returns, mask, state, gross, turnover,
+    width: tl.int64, time: tl.int64, period: tl.int64, first_day: tl.int64, rank_rows: tl.int64,
+    out_groups: tl.int64, state_groups: tl.int64, quantiles: tl.int32, top_k: tl.int32, pct: tl.float64,
+    long_bps: tl.int32, short_bps: tl.int32, sparse_returns: tl.int32,
+    r_stride_t: tl.int64, r_stride_n: tl.int64, m_stride_t: tl.int64, m_stride_n: tl.int64,
+    COMBINED: tl.constexpr, BLOCK: tl.constexpr,
+):
+    _wide_masked_steps(
+        ranks, counts, returns, mask, state, gross, turnover, None,
+        width, time, period, first_day, rank_rows, out_groups, state_groups,
+        quantiles, top_k, pct, long_bps, short_bps, sparse_returns,
+        r_stride_t, r_stride_n, m_stride_t, m_stride_n, COMBINED, BLOCK,
+    )
+
+
+@triton.jit(
+    do_not_specialize=("width", "time", "period", "first_day", "rank_rows", "quantiles", "top_k",
+                       "pct", "long_bps", "short_bps", "m_stride_t", "m_stride_n"),
+    do_not_specialize_on_alignment=("ranks", "counts", "mask", "state", "weights", "turnover"),
+)
+def _wide_weights(
+    ranks, counts, mask, state, weights, turnover,
+    width: tl.int64, time: tl.int64, period: tl.int64, first_day: tl.int64, rank_rows: tl.int64,
+    quantiles: tl.int32, top_k: tl.int32, pct: tl.float64, long_bps: tl.int32, short_bps: tl.int32,
+    m_stride_t: tl.int64, m_stride_n: tl.int64, COMBINED: tl.constexpr, BLOCK: tl.constexpr,
+):
+    # Only rebalance decisions depend on previous holdings, including locks.
+    _wide_masked_steps(
+        ranks, counts, None, mask, state, None, turnover, weights,
+        width, time, period, first_day, rank_rows, 1, 2 if COMBINED else 1,
+        quantiles, top_k, pct, long_bps, short_bps, 0,
+        0, 0, m_stride_t, m_stride_n, COMBINED, BLOCK,
+    )
+
+
+@triton.jit(
+    do_not_specialize=("width", "time", "period", "first_day", "rank_rows", "r_stride_t", "r_stride_n"),
+    do_not_specialize_on_alignment=("weights", "returns", "gross", "turnover"),
+)
+def _wide_daily_returns(
+    weights, returns, gross, turnover,
+    width: tl.int64, time: tl.int64, period: tl.int64, first_day: tl.int64, rank_rows: tl.int64,
+    r_stride_t: tl.int64, r_stride_n: tl.int64, BLOCK: tl.constexpr,
+):
+    # One program per holding day. Keep the original column order and sum tree.
+    offset = tl.program_id(0).to(tl.int64)
+    batch = tl.program_id(1).to(tl.int64)
+    day = first_day + offset
+    row = batch * rank_rows + offset // period
+    lanes = tl.arange(0, BLOCK).to(tl.int64)
+    acc = tl.zeros((BLOCK,), tl.float64)
+    for col_start in range(0, width, BLOCK):
+        asset = col_start + lanes
+        valid = asset < width
+        weight = tl.load(weights + row * width + asset, valid, other=0.)
+        value = tl.load(returns + day * r_stride_t + asset * r_stride_n, valid, other=0.).to(tl.float64)
+        acc += weight * tl.where(tl.abs(value) < float("inf"), value, 0.)
+    tl.store(gross + batch * time + day, tl.sum(acc, 0))
+    if offset % period != 0:
+        tl.store(turnover + batch * time + day, 0.)
 
 
 KERNELS = (_inverse_ranks, _steady_portfolio, _masked_portfolio)
