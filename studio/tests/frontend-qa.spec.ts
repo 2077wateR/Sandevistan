@@ -191,7 +191,7 @@ test('1024 像素宽度可完整显示三参数网格和因子分析，再缩窄
 
 test('复制策略保留收藏过滤和活动策略，只有点打开才切换工作台', async ({ page }) => {
   await page.goto('/#library')
-  const cards = page.locator('.strategy')
+  const cards = page.locator('.library-cards .strategy')
   await expect(cards).toHaveCount(1)
   const name = await cards.locator('h3').innerText()
   await button(page, '收藏策略').click()
