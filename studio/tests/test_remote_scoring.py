@@ -1,6 +1,7 @@
 """Native scoring reuse, exact paired ranks and bounded factor storage."""
 
 import itertools
+import json
 
 import numpy as np
 import pytest
@@ -123,9 +124,12 @@ def test_combined_native_results_match_every_legacy_value(fixture, monkeypatch, 
         monkeypatch.setattr(remote.FactorCache, "__init__", fit)
     rows, batches, stats = _stream(cfg, package, sizes)
     assert stats["scoreBatches"] > 0 and stats["scoreGroups"] > stats["scoreBatches"]
-    assert max(batches) == stats["scoreMaxCombinations"] <= 16
+    # The controller may publish several GPU scoring groups in one batch.
+    assert 0 < stats["scoreMaxCombinations"] <= 16
+    assert stats["scoreMaxCombinations"] <= max(batches) <= 32
     assert stats["returnOrderHits"] > 0
-    if kind == "uneven":
+    runtime_periods = getattr(engine.validate(cfg, stream=True), "period_slots", None)
+    if kind == "uneven" and not runtime_periods:
         assert stats["returnOrderBuilds"] > 2
     else:
         assert stats["returnOrderBuilds"] == 2
@@ -138,8 +142,10 @@ def test_combined_native_results_match_every_legacy_value(fixture, monkeypatch, 
         assert not stats.get("factorCacheBytes") and not stats.get("factorCacheHits")
     legacy_handshake(wire, monkeypatch)
     expected, _, old = _stream(cfg, package, sizes)
-    assert not old.get("scoreBatches") and not old.get("returnOrderBuilds")
-    assert rows == expected
+    assert not old.get("asyncPackets") and not old.get("bulkRequests")
+    assert old.get("scoreBatches", 0) == (stats["scoreBatches"] if runtime_periods else 0)
+    assert old.get("returnOrderBuilds", 0) == (2 if runtime_periods else 0)
+    assert json.dumps(rows, sort_keys=True) == json.dumps(expected, sort_keys=True)
 
 
 def test_factor_slots_eviction_panel_version_incomplete_and_shared_ancestor():

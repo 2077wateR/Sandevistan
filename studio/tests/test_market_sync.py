@@ -478,17 +478,20 @@ def test_saved_close_only_needs_no_daily_data_and_has_a_clear_size_limit(fixture
         with pytest.raises(market_check.MarketNotReady):
             server.post("/api/jobs", payload)
     else:
-        assert f"{width:,}" in tasks.status(key)["error"]
+        warning = tasks.status(key)["error"]
+        assert f"{width:,}" in warning and "更小的股票池或使用本机 GPU" in warning
         with pytest.raises(market_sync.MarketTooWide, match="8,192"):
             tasks.start({"action": "sync", "confirmAction": "sync", "dataset": key, "targets": [node]})
-        with pytest.raises(market_sync.MarketTooWide, match="8,192"):
+        with pytest.raises(market_sync.MarketTooWide, match="8,192") as exc:
             server.post("/api/jobs", payload)
+        assert str(exc.value) == warning
     target["confirmReplica"] = "existing-replica"
     if width == 8191:
         assert server.post("/api/jobs", payload) == "accepted"
     else:
-        with pytest.raises(market_sync.MarketTooWide, match="8,192"):
+        with pytest.raises(market_sync.MarketTooWide, match="8,192") as exc:
             server.post("/api/jobs", payload)
+        assert str(exc.value) == warning
     with tasks.checking({"config": {"dataset": key}, "devices": [{"ordinal": 0}]}):
         assert not tasks.checks
     assert not tasks.job
