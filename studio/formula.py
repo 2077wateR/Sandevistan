@@ -450,12 +450,13 @@ class Formula:
         """Validate bounded axes for the opt-in scalar-period execution plan."""
         from sandevistan._runtime_period import RuntimePeriod, RuntimeScalar
 
-        supported = {"delay": 1, "rolling_mean": 2, "rolling_corr": 2}
+        supported = {"delay": 1, "pct_change": 1, "rolling_mean": 1, "rolling_corr": 2}
         if self.registered:
             supported.update(rolling_std=2, rolling_cov=2, rolling_prod=2, rolling_sum=1,
                              rolling_min=1, rolling_max=1, decay_linear=1, ts_rank=1, ts_argmax=1, ts_argmin=1)
-        if not self.stream or self.signals or not self.params or self.static != self.params.keys():
-            raise ValueError("运行时周期只支持全部参数均为窗口的流式组合回测")
+        if (not self.stream or self.signals or not self.static
+                or not self.period_params.issubset(self.static)):
+            raise ValueError("运行时周期只支持使用固定窗口算子的流式组合回测")
         for _, expression in self.steps:
             valid_uses = set()
             for node in ast.walk(expression):
@@ -467,14 +468,14 @@ class Formula:
                         self.fail(period, "运行时周期低于该算子支持的最小值")
                     valid_uses.add(id(period))
             for node in ast.walk(expression):
-                if (not self.registered and isinstance(node, ast.Name) and node.id in self.params
+                if (not self.registered and isinstance(node, ast.Name) and node.id in self.static
                         and id(node) not in valid_uses):
-                    self.fail(node, "运行时周期仅支持 delay、rolling_mean 和 rolling_corr 的窗口位置")
+                    self.fail(node, "运行时周期仅支持 delay、pct_change、rolling_mean 和 rolling_corr 的窗口位置")
         if any(type(value) is not int for key in self.period_params for value in self.params[key]):
             raise ValueError("运行时周期参数值必须为整数")
         return tuple(
             (RuntimePeriod if name in self.period_params else RuntimeScalar)(name, min(axis), max(axis))
-            for name, axis in self.params.items()
+            for name, axis in self.params.items() if name in self.static
         )
 
 

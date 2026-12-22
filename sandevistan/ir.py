@@ -393,7 +393,7 @@ def diff(x, n=1) -> Expr:
 
 def pct_change(x, n=1) -> Expr:
     """Return the fractional change from n bars earlier."""
-    _check_int("n", n, 1)
+    _check_window("n", n, 1)
     node = _wrap(x)
     if n == 1:
         return _node("pct_change1", node)
@@ -544,11 +544,7 @@ def cross_down(x, y) -> Expr:
 
 def rolling_mean(x, window: int | RuntimePeriod) -> Expr:
     """Compute a trailing mean requiring a complete, non-NaN window."""
-    if isinstance(window, RuntimePeriod):
-        if window.minimum < 2:
-            raise ValueError("A runtime rolling_mean window must be at least 2")
-    else:
-        _check_int("window", window, 1)
+    _check_window("window", window, 1)
     node = _wrap(x)
     if window == 1:
         return node

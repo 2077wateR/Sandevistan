@@ -143,7 +143,7 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, signals
         for expr, indices, vectors in assignment:
             programs = (_programs(
                 resident, expr, indices, vectors, data, metrics, start, portfolio, fixed_windows=fixed_windows,
-            ) if period_grid is None else ((period_grid.bind(vectors), indices, {}),))
+            ) if period_grid is None else ((period_grid.bind(expr), indices, vectors),))
             for built, group, params in programs:
                 program, bindings, outputs = built
                 rules = bindings.pop("rules", None)

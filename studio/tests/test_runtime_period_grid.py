@@ -11,7 +11,7 @@ from sandevistan._period_grid import PeriodGridPlan
 from sandevistan._remote_program import RuntimeArgument
 from sandevistan._runtime_period import RuntimePeriod, RuntimeScalar
 from studio.engine import validate
-from studio.templates import default_config
+from studio.templates import TEMPLATES, default_config
 
 PERIODS = (
     RuntimePeriod("momentum_lag", 1, 20),
@@ -134,4 +134,52 @@ def test_bound_periods_reuse_one_local_plan_without_stale_cache(monkeypatch):
         assert actual.dtype == reference.dtype == torch.float64
         assert torch.equal(actual.view(torch.int64), reference.view(torch.int64))
     assert builds == [expr]
+    assert stats == {"periodPlanBuilds": 1, "periodBinds": len(cases)}
+
+def test_reversal_runtime_keeps_weight_vector_and_accepts_one_bar():
+    template = TEMPLATES[0]
+    cfg = default_config() | {
+        "code": template["code"], "runtimePeriods": True,
+        "axes": [axis | {"values": [1, 11]} if axis["name"] != "weight" else axis for axis in template["axes"]],
+    }
+    formula = validate(cfg, stream=True)
+    assert formula.static == {"window", "period"}
+    assert formula.period_slots == (RuntimePeriod("window", 1, 11), RuntimePeriod("period", 1, 11))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_reversal_runtime_mixed_plan_preserves_all_fp64_scores():
+    from studio.engine import _factor_operator
+
+    rng = torch.Generator(device="cuda").manual_seed(263)
+    close, volume = (torch.rand((92, 79), device="cuda", dtype=torch.float64, generator=rng) + 1. for _ in range(2))
+    close[3, 9] = torch.nan
+    volume[7:10, 3] = torch.tensor([-0., float("inf"), float("nan")], device="cuda", dtype=torch.float64)
+    weights = {"weight": [0.2, 0.4]}
+    template = TEMPLATES[0]
+    cfg = default_config() | {
+        "code": template["code"], "runtimePeriods": True,
+        "axes": [axis | {"values": [1, 13]} if axis["name"] != "weight" else axis for axis in template["axes"]],
+    }
+    formula = validate(cfg, stream=True)
+    inputs = {"close": close, "volume": volume}
+
+    def expr(window, period):
+        values = {"window": window, "period": period, "weight": sdv.param("weight")}
+        return formula.build(inputs, values, lambda op, *args: _factor_operator(sdv, op, *args))
+
+    def collect(tiles):
+        return torch.cat([tiles.block(first, stop) for first, stop in day_blocks(92, 0)], dim=1)
+
+    stats = {}
+    plan = PeriodGridPlan(expr(*formula.period_slots), formula.period_slots, stats)
+    reuse = FixedRanks()
+    cases = [(1, 1), (1, 13), (13, 1), (13, 13), (1, 1), (3, 5)]
+    for lag, mean in cases:
+        expected = collect(FactorTiles.prepare(expr(lag, mean), weights, fixed_ranks=FixedRanks()))
+        actual = collect(plan.local({"window": lag, "period": mean}, reuse, vectors=weights))
+        assert expected.dtype == actual.dtype == torch.float64
+        assert torch.equal(actual.isnan(), expected.isnan())
+        valid = ~expected.isnan()
+        assert torch.equal(actual[valid].view(torch.int64), expected[valid].view(torch.int64))
     assert stats == {"periodPlanBuilds": 1, "periodBinds": len(cases)}

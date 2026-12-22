@@ -497,7 +497,8 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
         if runtime_periods is not None:
             result["periodExecution"] = {
                 key: reuse_stats.get(key, 0) for key in
-                ("periodFormulaBuilds", "periodPlanBuilds", "periodProgramBuilds", "periodBinds", "returnOrderBuilds")
+                ("periodFormulaBuilds", "periodPlanBuilds", "periodProgramBuilds", "periodProgramAttempts",
+                 "periodBinds", "returnOrderBuilds", "nativeLayoutBuilds")
             }
         if emit is not None:
             return dict(result, shard=shard, completed=completed)
@@ -627,9 +628,10 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
         from sandevistan._period_grid import PeriodGridPlan
 
         arguments = {period.name: period for period in runtime_periods}
-        if arguments.keys() != formula.params.keys():
-            raise ValueError("Experimental period grids require all axes to be bounded period slots")
-        expr = formula.build(inputs, arguments, call)
+        if arguments.keys() != formula.static:
+            raise ValueError("Runtime periods must match the scalar formula axes")
+        vectors = {name: sdv.param(name) for name in formula.params if name not in arguments}
+        expr = formula.build(inputs, arguments | vectors, call)
         reuse_stats["periodFormulaBuilds"] = reuse_stats.get("periodFormulaBuilds", 0) + 1
         if cfg["lag"]:
             expr = sdv.delay(expr, cfg["lag"])
@@ -645,9 +647,7 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
 
     def build(fixed, indices, vectors):
         if runtime_periods is not None:
-            if len(indices) != 1 or vectors:
-                raise ValueError("Experimental scalar period grids require one parameter combination per task")
-            return None, indices, fixed
+            return fixed, indices, vectors
         args = fixed | {key: sdv.param(key) for key in vectors}
         expr = formula.build(inputs, args, call)
         if cfg["lag"] and not formula.signals:

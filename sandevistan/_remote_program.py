@@ -259,6 +259,7 @@ class ResidentPrograms:
         reuse = layout == self.layout and limit <= self.limit
         if not reuse:
             self.close()
+            self.stats["nativeLayoutBuilds"] = self.stats.get("nativeLayoutBuilds", 0) + 1
             for i, args in enumerate(modules):
                 if worker.module(*args) != i:
                     raise RuntimeError("Inconsistent worker kernel numbering")

@@ -265,6 +265,9 @@ def _rolling_double(
         mean = libdevice.div_rn(total + residual, w)
         mean = tl.where(positive, float("inf"), tl.where(negative, -float("inf"), mean))
         mean = tl.where((positive & negative) | libdevice.isnan(total), float("nan"), mean)
+        if not STD and window == 1:
+            # The static one-bar mean preserves the original value and signed zero.
+            mean = tl.load(src + start, mask, 0.)
         if BOTH:
             tl.store(mean_dst + offset, _finish_as(mean, mean_epilogue[0], mean_epilogue[1],
                                                    mean_epilogue[2], tl.float64), mask)

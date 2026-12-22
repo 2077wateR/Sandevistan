@@ -181,7 +181,7 @@ class WindowScores:
         for expr, ids, vectors in tasks:
             params = vectors or {"combination": ids}
             if self.period_plan is not None:
-                plan = self.period_plan.local(params, self.fixed if self.capacity else None)
+                plan = self.period_plan.local(expr, self.fixed if self.capacity else None, vectors=vectors)
             elif self.capacity:
                 plan = rt._grid_search(expr, params, self.fwd, metrics=metrics, defer_scores=True,
                                        fixed_ranks=self.fixed)

@@ -1,4 +1,4 @@
-"""Bind scalar periods to one native FP64 program per market window."""
+"""Bind runtime periods to one native FP64 program per market window."""
 
 from copy import copy
 from dataclasses import replace
@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import torch
 
-from ._grid_tiles import PARAM_BATCH
+from ._grid_tiles import DAY_BLOCK, PARAM_BATCH
 from ._remote_plan import split_plan
 from ._remote_program import RuntimeArgument
 from ._remote_tiles import build_tiled_program
@@ -14,10 +14,10 @@ from ._runtime_period import RuntimePeriod
 
 
 class RemotePeriodGrid:
-    """Retain the compiled plan and substitute only launch-time integers.
+    """Retain the compiled plan and bind scalar slots in each launch.
 
-    The Studio queue still owns order and result IDs. Each submitted row
-    gets its own scalar arguments and cache signatures.
+    Studio supplies the result IDs and any vectors for that scalar binding.
+    Cache signatures include the bound values of the fixed producers.
     """
 
     def __init__(self, resident, template, fwd, mask, start, portfolio):
@@ -25,19 +25,24 @@ class RemotePeriodGrid:
         self.period_plan = template
         self.resident = resident
         metrics = ("ic", "rank_ic", portfolio.mode)
-        split = split_plan(plan, prepared, config, metrics, portfolio, single=True, native_inputs=True,
-                           fixed_windows=True, allow_window_root=True, storage_dtype=torch.float64)
+        split = split_plan(plan, prepared, config, metrics, portfolio, single=not plan.param_slots,
+                           native_inputs=True, fixed_windows=True, allow_window_root=True, storage_dtype=torch.float64)
         data = SimpleNamespace(fwd_ret=fwd.contiguous(), tradable_mask=mask.contiguous())
         day_block = min(512, len(fwd) - start)
-        program, slots, outputs = build_tiled_program(
-            resident, plan, prepared, split, config, data, start, portfolio,
-            optimize_scores=True, day_block=day_block,
-        )
-        if slots or not resident.fits(program, PARAM_BATCH):
-            raise ValueError("The experimental scalar grid requires space for one native score batch")
+        while True:
+            resident.stats["periodProgramAttempts"] = resident.stats.get("periodProgramAttempts", 0) + 1
+            program, slots, outputs = build_tiled_program(
+                resident, plan, prepared, split, config, data, start, portfolio,
+                optimize_scores=True, day_block=day_block,
+            )
+            if resident.fits(program, PARAM_BATCH):
+                break
+            if day_block <= DAY_BLOCK:
+                raise ValueError("The runtime period grid requires space for one native score batch")
+            day_block = max(DAY_BLOCK, day_block // 2)
         self.modules = tuple(resident.pending)
         resident.pending.clear()
-        self.template, self.outputs = program, outputs
+        self.template, self.slots, self.outputs = program, slots, outputs
         self.locations = {
             index: tuple((place, arg) for place, arg in enumerate(launch.args)
                          if isinstance(arg, RuntimeArgument))
@@ -74,4 +79,4 @@ class RemotePeriodGrid:
         }
         self.resident.pending.extend(self.modules)
         self.period_plan.record_binding()
-        return program, {}, self.outputs
+        return program, self.slots.copy(), self.outputs
