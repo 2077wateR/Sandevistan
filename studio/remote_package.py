@@ -157,11 +157,18 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, signals
         assignment = tasks
         try:
             while assignment:
+                # Reserve the successor before preparing the first packet.
+                # The parameter expressions themselves stay lazy until that
+                # packet is on the wire. Only one reservation may be pending.
+                early = prefetch() if prefetch is not None and queue.pipeline and queue.flight is None else None
                 yield from enqueue(assignment)
                 yield from queue.dispatch(prefetch=prefetch is not None)
-                if queue.flight is None:
+                if early is not None:
+                    assignment = early
+                elif queue.flight is not None:
+                    assignment = prefetch()
+                else:
                     break
-                assignment = prefetch()
             yield from queue.flush()
         finally:
             queue.close()

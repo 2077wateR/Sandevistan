@@ -657,7 +657,8 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
         return expr, indices, vectors
 
     def next_tasks():
-        return [build(*group) for group in batches(formula, prefetch())]
+        ids = prefetch()
+        return (build(*group) for group in batches(formula, ids)) if ids else ()
 
     def bundles():
         # Preserve assignment boundaries for native packets and local scoring.

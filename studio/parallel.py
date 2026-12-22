@@ -11,10 +11,12 @@ from .market import requested_ranges
 
 # One native assignment can contain several device batches. Keep the
 # transaction limit and the legacy project-worker contract at 32 rows.
-REMOTE_CLAIM = 256
+REMOTE_CLAIM = 512
 _TAPER_SECONDS = 10.
 _DRAIN_SECONDS = 3.
+_PREFETCH_DRAIN_SECONDS = 1.
 _BATCH_SECONDS = .5
+_NATIVE_BATCH_SECONDS = .75
 
 
 def native_target(rate, minimum=32):
@@ -130,9 +132,9 @@ class Guided:
         rate = self.rates[rank]
         if delay is None:
             return native_target(rate, minimum)
-        # Half a second of useful work, plus two refill intervals to cover
+        # Three quarters of a second of useful work, plus two refill intervals to cover
         # link jitter. Taper once per job, not at each window boundary.
-        seconds = min(1.5, _BATCH_SECONDS + 2 * delay)
+        seconds = min(1.5, _NATIVE_BATCH_SECONDS + 2 * delay)
         remaining = self.remaining / self._pool_rate(window)
         scale = .5 + .5 * min(1., remaining / _TAPER_SECONDS)
         return native_target(rate * seconds * scale, 1)
@@ -219,10 +221,15 @@ class Guided:
         if starting and target < 32:
             # A short probe on another lane can leave a partial vector.
             target += self.group
-        # Already assigned rows still contribute to the completion time.
-        # Leave at least one packet free for peers in the current window.
-        if (self.left[window] - self.reserved < 2 * target
-                or self.remaining + outstanding - self.reserved <= _DRAIN_SECONDS * self._pool_rate(window)):
+        # Keep room for other devices to claim work without leaving the
+        # native pipeline empty as soon as the full-size packet no longer fits.
+        available = self.left[window] - self.reserved
+        if available < 2 * target and not starting:
+            target = self._aligned_count(window, available // 2)
+            if target < min(16, self.probes[rank]):
+                return 0
+        if (available < 2 * target or self.remaining + outstanding - self.reserved
+                <= _PREFETCH_DRAIN_SECONDS * self._pool_rate(window)):
             return 0
         self.left[window] -= target
         self.remaining -= target

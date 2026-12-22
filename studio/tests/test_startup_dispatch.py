@@ -126,6 +126,7 @@ def test_taper_is_once_per_run_but_packets_cannot_cross_a_window(adaptive):
         q.samples = [8, 8]
         q.refill[1] = .05
         q.inflight[1] = (64, 0.)
+        q.probes[1] = 32
         q.reserved = 0
         q.left = remaining.copy()
         q.remaining = sum(q.left)
@@ -133,9 +134,11 @@ def test_taper_is_once_per_run_but_packets_cannot_cross_a_window(adaptive):
         assert q.left == [remaining[0] - extra, remaining[1]] and q.remaining == sum(q.left)
         return extra
 
-    assert offered([1500, 4000]) == 120
-    assert 0 < offered([1500, 0]) < 120
-    assert offered([1200, 0]) == offered([50, 4000]) == 0
+    full_packet = offered([1500, 4000])
+    assert full_packet == 170
+    assert 0 < offered([1500, 0]) < full_packet
+    assert offered([400, 0]) == offered([30, 4000]) == 0
+    assert 0 < offered([50, 4000]) <= 25
 
 
 @pytest.mark.parametrize("group", [1, 3, 8, 9, 15, 16, 17, 25, 32])
@@ -198,10 +201,11 @@ def test_refill_delay_changes_packet_budget_and_tapers_at_the_end(tmp_path, monk
             return count
 
     fast = offer(3800, .005, .01)
-    assert fast < offer(3800, .2, .01) <= 256
-    assert fast < offer(3800, .005, .35) <= 256
+    assert fast < offer(3800, .2, .01) <= parallel.REMOTE_CLAIM
+    assert fast < offer(3800, .005, .35) <= parallel.REMOTE_CLAIM
     assert 0 < offer(1500, .005, .01) < fast
-    assert offer(650, .005, .01) == 0
+    assert 0 < offer(650, .005, .01) < fast
+    assert offer(30, .005, .01) == 0
 
 
 def test_steady_rate_weights_completed_work_not_short_reply_bursts():
@@ -253,13 +257,26 @@ def test_drain_counts_rows_in_transit_and_keeps_a_packet_free_for_peers():
         q.samples = [8, 8]
         q.refill[1] = .02
         q.inflight[1] = (100, 0.)
+        q.probes[1] = 32
         q.reserved = 0
         q.remaining = q.left[0] = left
         return q.reserve_next(1, 0, outstanding=outstanding)
 
-    assert offer(1100, 100) == 0
-    assert offer(1100, 300) > 0
-    assert offer(80, 1200) == 0
+    assert offer(300, 100) == 0
+    assert 0 < offer(300, 120) <= 150
+    assert 0 < offer(80, 1200) <= 40
+    assert offer(30, 1200) == 0
+
+
+def test_native_lookahead_can_fill_512_combinations():
+    q = parallel.Guided(20000, 1, 3, pending=[20000], adaptive=True, group=2)
+    q.rates = [140., 810., 775.]
+    q.samples = [8, 8, 8]
+    q.inflight[1] = (512, 0.)
+    q.refill[1] = .12
+    q.reserved = 0
+    assert q.reserve_next(1, 0, outstanding=512) == 512
+    assert q.inflight[1] == (512, 0.) and q.remaining == 20000 - 512
 
 
 def test_smart_last_claim_accounts_for_a_busy_peer():

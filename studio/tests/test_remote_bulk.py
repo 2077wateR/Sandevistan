@@ -56,14 +56,14 @@ def test_native_claims_grow_after_probe_and_preserve_the_tail():
         assert len(chunk := q.claim(1, 0, .04, bulk=True)) <= 32
         got.append(chunk)
         got.append(q.claim(1, 0, .08, bulk=True))
-        assert 32 < len(got[-1]) <= 256
+        assert 32 < len(got[-1]) <= parallel.REMOTE_CLAIM
         running = {0, 1}
         for now in itertools.count(1):
             if not running:
                 break
             for rank in sorted(running):
                 ids = q.claim(rank, 0, now, bulk=rank == 1)
-                assert len(ids) <= (256 if rank else 32)
+                assert len(ids) <= (parallel.REMOTE_CLAIM if rank else 32)
                 if not ids:
                     running.remove(rank)
                 got.append(ids)
@@ -732,14 +732,14 @@ def test_guided_lookahead_preserves_reservations_and_sparse_windows(adaptive, sp
                 heappush(clock, (now, rank))
                 continue
             assign(w, n)
-        assert 0 < n <= (256 if rank else 32)
+        assert 0 < n <= (parallel.REMOTE_CLAIM if rank else 32)
         reserved[rank] += n
         if rank:
             before = (list(q.samples), list(q.inflight), q.reserved)
             extra = q.reserve_next(rank, w)
             assert before == (q.samples, q.inflight, q.reserved)
             if extra:
-                assert q.samples[rank] >= 2 and 0 < extra <= 256 and extra % q.group == 0
+                assert q.samples[rank] >= 2 and 0 < extra <= parallel.REMOTE_CLAIM and extra % q.group == 0
                 assert q.remaining >= q.reserved and q.left[w] >= q.reserved
                 assign(w, extra)
                 pending[rank] = extra
