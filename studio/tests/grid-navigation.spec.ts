@@ -193,25 +193,35 @@ test('网格翻页保留滚动位置和分页焦点，包括只有一行的末�
   expect(await scroll()).toBe(original)
 })
 
-test('翻页期间保留总数，页码与选中框不做位移动画', async ({ page }) => {
+test('翻页期间保留总数，选中框始终居中且页码原位更新', async ({ page }) => {
   const gate = deferred()
   await openGrid(page, { pageGate: gate.promise, count: 101 })
   const pager = page.getByRole('navigation', { name: '报表分页' })
   const footer = page.locator('.reports .pages')
   const total = footer.getByText('共 101 组', { exact: true })
   const buttons = pager.locator('button[data-page]')
+  const current = pager.locator('button[aria-current="page"]')
   const slots = () =>
-    buttons.evaluateAll((items) =>
+    pager.locator(':scope > :not(:first-child, :last-child)').evaluateAll((items) =>
       items.map((item) => {
         const rect = item.getBoundingClientRect()
-        return [rect.x, rect.y, getComputedStyle(item).transform]
+        return [rect.x, rect.width, getComputedStyle(item).transform]
       }),
     )
-  await expect(buttons).toHaveText(['1', '2', '3', '4', '5'])
-  const fourth = pager.getByRole('button', { name: '第 4 页', exact: true })
-  await fourth.scrollIntoViewIfNeeded()
+  const currentPosition = () =>
+    current.evaluate((button) => {
+      const rect = button.getBoundingClientRect()
+      return rect.x + rect.width / 2
+    })
+  await expect(current).toHaveText('1')
+  const third = pager.getByRole('button', { name: '第 3 页', exact: true })
+  await third.scrollIntoViewIfNeeded()
+  const nav = (await pager.boundingBox())!
+  const center = nav.x + nav.width / 2
+  expect(await currentPosition()).toBeCloseTo(center, 1)
+  await expect(buttons).toHaveText(['1', '2', '3'])
   const positions = await slots()
-  await fourth.click()
+  await third.click()
   try {
     await expect(footer.getByText('正在加载', { exact: true })).toBeVisible()
     await expect(total).toBeVisible()
@@ -219,8 +229,9 @@ test('翻页期间保留总数，页码与选中框不做位移动画', async ({
   } finally {
     gate.resolve()
   }
-  await expect(fourth).toHaveAttribute('aria-current', 'page')
-  await expect(fourth).toBeFocused()
+  await expect(current).toHaveText('3')
+  expect(await currentPosition()).toBeCloseTo(center, 1)
+  await expect(third).toBeFocused()
   await expect(buttons).toHaveText(['1', '2', '3', '4', '5'])
   expect(await slots()).toEqual(positions)
   await pager.getByRole('button', { name: '第 5 页', exact: true }).click()
@@ -230,11 +241,9 @@ test('翻页期间保留总数，页码与选中框不做位移动画', async ({
   )
   const next = pager.getByRole('button', { name: '下一页', exact: true })
   await next.press('Enter')
-  await expect(pager.getByRole('button', { name: '第 6 页', exact: true })).toHaveAttribute(
-    'aria-current',
-    'page',
-  )
-  await expect(buttons).toHaveText(['6', '7', '8', '9', '10'])
+  await expect(current).toHaveText('6')
+  expect(await currentPosition()).toBeCloseTo(center, 1)
+  await expect(buttons).toHaveText(['4', '5', '6', '7', '8'])
   expect(await slots()).toEqual(positions)
   await expect(next).toBeFocused()
 })

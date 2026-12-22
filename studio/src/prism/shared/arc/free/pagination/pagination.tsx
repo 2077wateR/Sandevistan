@@ -10,17 +10,16 @@ export interface PaginationProps {
   label?: string;
 }
 
-const windowSize = 5;
+const maxNeighbors = 2;
 
 export function Pagination({ page, pageCount, onPageChange, label = "Pagination" }: PaginationProps) {
   const count = Math.max(0, Math.floor(pageCount));
   if (!count) return <nav className={styles.nav} aria-label={label} />;
 
   const currentPage = Math.min(Math.max(1, Math.floor(page)), count);
-  // Keep the same buttons throughout each group. Fit the last five at the end.
-  const groupStart = Math.floor((currentPage - 1) / windowSize) * windowSize + 1;
-  const start = Math.min(groupStart, Math.max(1, count - windowSize + 1));
-  const visible = Array.from({ length: Math.min(count, windowSize) }, (_, index) => start + index);
+  // Reserve equal space on each side of the current page, including at the ends.
+  const neighbors = Math.min(maxNeighbors, count - 1);
+  const slots = Array.from({ length: 2 * neighbors + 1 }, (_, index) => currentPage - neighbors + index);
   return (
     <nav className={styles.nav} aria-label={label}>
       <button
@@ -32,18 +31,23 @@ export function Pagination({ page, pageCount, onPageChange, label = "Pagination"
       >
         <NavArrowLeft width={16} height={16} aria-hidden="true" />
       </button>
-      {visible.map((number) => (
-        <button
-          type="button"
-          key={number}
-          data-page={number}
-          onClick={() => onPageChange(number)}
-          aria-label={tr("第 {0} 页", number)}
-          aria-current={currentPage === number ? "page" : undefined}
-        >
-          {number}
-        </button>
-      ))}
+      {slots.map((number) => {
+        if (number < 1 || number > count) {
+          return <span key={number} className={styles.emptySlot} aria-hidden="true" />;
+        }
+        return (
+          <button
+            type="button"
+            key={number}
+            data-page={number}
+            onClick={() => onPageChange(number)}
+            aria-label={tr("第 {0} 页", number)}
+            aria-current={currentPage === number ? "page" : undefined}
+          >
+            {number}
+          </button>
+        );
+      })}
       <button
         type="button"
         className={styles.step}

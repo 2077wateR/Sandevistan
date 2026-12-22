@@ -20,6 +20,9 @@ async function checkPageMarker(p: Page, index: number) {
   const current = nav.locator('button[aria-current="page"]')
   await expect(current).toHaveCount(1)
   expect(await current.evaluate((el) => getComputedStyle(el).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)')
+  const navBounds = (await nav.boundingBox())!
+  const currentBounds = (await current.boundingBox())!
+  expect(currentBounds.x + currentBounds.width / 2).toBeCloseTo(navBounds.x + navBounds.width / 2, 1)
   const tops = await nav
     .locator('button')
     .evaluateAll((buttons) => buttons.map((element) => element.getBoundingClientRect().top))
