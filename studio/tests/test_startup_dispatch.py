@@ -193,6 +193,19 @@ def test_startup_preserves_vector_boundaries_after_a_short_peer_probe(group):
     assert not q.reserved and q.remaining + len(local) + len(first) + ahead == width
 
 
+@pytest.mark.parametrize(("width", "expected"), [(4096, 64), (20000, 256)])
+def test_startup_lookahead_uses_spare_grid_capacity(width, expected):
+    q = parallel.Guided(width, 1, 3, pending=[width], adaptive=True, group=16)
+    for rank in range(3):
+        q.prime(rank, 0)
+    assert len(q.claim(1, 0, 1., bulk=True)) == 32
+    assert q.reserve_next(1, 0) == expected
+    assert len(q.claim(2, 0, 1., bulk=True)) == 32
+    assert q.reserve_next(2, 0) == expected
+    assert len(q.claim(0, 0, 1., bulk=False)) == 32
+    assert q.remaining == width - 3 * 32 - 2 * expected
+
+
 def test_smart_tail_includes_prefetched_work_on_an_otherwise_idle_faster_peer():
     def claim(ahead):
         q = parallel.Guided(256, 1, 2, pending=[256], adaptive=True)

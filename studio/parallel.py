@@ -211,10 +211,15 @@ class Guided:
         # Until the first steady sample, size B and C independently of A's
         # compilation/transfer time. Never wait for another rank to report.
         starting = self.samples[rank] - self.window_start[rank] < 2
+        available = self.left[window] - self.reserved
         if starting:
             target = self.startup[rank]
-            if not target or self.left[window] - self.reserved < 128 * len(self.rates):
+            if not target or available < 128 * len(self.rates):
                 return 0
+            # The first probe stays short. A large free grid can keep the
+            # successor stocked while that probe and its replies are timed.
+            if self.adaptive and available >= 8 * REMOTE_CLAIM * len(self.rates):
+                target *= 4
         else:
             target = self._packet_size(rank, window, self.probes[rank])
         target = self._aligned_count(window, target)
@@ -223,7 +228,6 @@ class Guided:
             target += self.group
         # Keep room for other devices to claim work without leaving the
         # native pipeline empty as soon as the full-size packet no longer fits.
-        available = self.left[window] - self.reserved
         if available < 2 * target and not starting:
             target = self._aligned_count(window, available // 2)
             if target < min(16, self.probes[rank]):
