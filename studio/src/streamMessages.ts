@@ -78,8 +78,6 @@ export const streamMessages = {
     '매개변수별로 최대 {0}개 값을 지원합니다.',
     '各パラメータに最大 {0} 個の値を設定できます。',
   ],
-  '浏览横轴 {0}': ['Browse X axis: {0}', '가로축 {0} 탐색', '横軸 {0} を移動'],
-  '浏览纵轴 {0}': ['Browse Y axis: {0}', '세로축 {0} 탐색', '縦軸 {0} を移動'],
   请在回测完成后导出全量网格: [
     'Export the full grid once the backtest finishes.',
     '백테스트 완료 후 전체 그리드를 내보내세요.',

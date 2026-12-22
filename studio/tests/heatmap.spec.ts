@@ -90,14 +90,14 @@ test('参数热图以零为界，按显示值区分正负、零与缺失', async
   }
 })
 
-test('热图使用轴滑块逐个浏览参数值，拖动结束才读取结果', async ({ page }) => {
+test('热图窗口内的两根滚动条可拖到最右和最下，坐标和格子保持对应', async ({ page }) => {
   const info: Bootstrap = await (await page.request.get('/api/bootstrap')).json()
   const axis = (name: string, first: number, length: number) => ({
     name,
     values: Array.from({ length }, (_, i) => first + i),
   })
-  const x = axis('window', 2, 25)
-  const y = axis('lag', 30, 20)
+  const x = axis('window', 2, 45)
+  const y = axis('lag', 30, 45)
   const brief = (id: number) => ({
     id,
     params: { window: x.values[Math.floor(id / y.values.length)], lag: y.values[id % y.values.length] },
@@ -145,47 +145,80 @@ test('热图使用轴滑块逐个浏览参数值，拖动结束才读取结果',
   await expect(page.locator('.metrics')).toBeVisible()
   await page.getByRole('tab', { name: '参数热图' }).click()
 
-  const horizontal = page.getByRole('slider', { name: '浏览横轴 window' })
-  const vertical = page.getByRole('slider', { name: '浏览纵轴 lag' })
-  const matrix = page.locator('.sensitivity')
-  const firstColumn = matrix.locator('thead th').nth(1)
-  const firstRow = matrix.locator('tbody th').first()
-  const cells = matrix.locator('tbody button')
+  const region = page.getByRole('region', { name: '参数热图' })
+  const matrix = region.getByRole('grid')
+  const horizontal = page.locator('.heat-window > [data-axis="x"]')
+  const vertical = page.locator('.heat-window > [data-axis="y"]')
+  await expect(page.locator('.reports').getByRole('slider')).toHaveCount(0)
   await expect(page.getByRole('navigation', { name: '报表分页' })).toHaveCount(0)
-  await expect(horizontal).toHaveAttribute('aria-valuetext', '2 – 17')
-  await expect(vertical).toHaveAttribute('aria-valuetext', '30 – 45')
-  await expect(cells).toHaveCount(256)
+  await expect(horizontal).toBeVisible()
+  await expect(vertical).toBeVisible()
+  await expect(matrix.getByRole('button', { name: /组合 #01 ·/ })).toBeVisible()
 
-  await horizontal.press('ArrowRight')
-  await expect(horizontal).toBeFocused()
-  await expect(horizontal).toHaveAttribute('aria-valuetext', '3 – 18')
-  await expect(firstColumn).toHaveText('3')
-  await expect(cells).toHaveCount(256)
-  await vertical.press('End')
-  await expect(vertical).toHaveAttribute('aria-valuetext', '34 – 49')
-  await expect(firstRow).toHaveText('34')
-  await expect(cells).toHaveCount(256)
-  expect(reads.at(-1)?.[0]).toBe(24)
+  await region.scrollIntoViewIfNeeded()
+  const state = () =>
+    region.evaluate((el) => ({
+      left: el.scrollLeft,
+      top: el.scrollTop,
+      maxLeft: el.scrollWidth - el.clientWidth,
+      maxTop: el.scrollHeight - el.clientHeight,
+      pageY: window.scrollY,
+    }))
+  const before = await state()
+  expect(before.maxLeft).toBeGreaterThan(100)
+  expect(before.maxTop).toBeGreaterThan(100)
+  expect(before.left).toBe(0)
+  expect(before.top).toBe(0)
 
-  await horizontal.press('Home')
-  await expect(cells).toHaveCount(256)
-  await expect(horizontal).toHaveAttribute('aria-valuenow', '0')
-  await horizontal.scrollIntoViewIfNeeded()
-  const slider = (await horizontal.boundingBox())!
-  const rail = (await page.locator('.heat-axis-sliders > div').first().boundingBox())!
-  const point = { x: slider.x + slider.width / 2, y: slider.y + slider.height / 2 }
-  const beforeDrag = reads.length
-  await page.mouse.move(point.x, point.y)
-  await page.mouse.down()
-  await page.mouse.move(rail.x + rail.width - 10, point.y, { steps: 8 })
-  await expect(horizontal).toHaveAttribute('aria-valuetext', '11 – 26')
-  expect(reads.length).toBe(beforeDrag)
-  await page.mouse.up()
-  await expect(firstColumn).toHaveText('11')
-  await expect(cells).toHaveCount(256)
-  expect(reads.length).toBe(beforeDrag + 1)
-  expect(reads.at(-1)?.[0]).toBe(184)
+  const bar = (await horizontal.boundingBox())!
+  const side = (await vertical.boundingBox())!
+  const box = (await region.boundingBox())!
+  expect(bar.y + bar.height).toBeLessThanOrEqual(box.y + box.height)
+  expect(bar.y).toBeGreaterThan(box.y + box.height - 16)
+  expect(side.x + side.width).toBeLessThanOrEqual(box.x + box.width)
+  expect(side.x).toBeGreaterThan(box.x + box.width - 16)
 
-  await cells.first().click()
-  await expect(page.locator('.performance .plot')).toHaveAttribute('aria-valuetext', /\+18\.40%/)
+  const dragToEnd = async (axis: 'x' | 'y') => {
+    const track = axis === 'x' ? horizontal : vertical
+    const grip = (await track.locator(':scope > div').boundingBox())!
+    const rail = (await track.boundingBox())!
+    const x = grip.x + grip.width / 2
+    const y = grip.y + grip.height / 2
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(
+      axis === 'x' ? rail.x + rail.width - 1 : x,
+      axis === 'y' ? rail.y + rail.height - 1 : y,
+      {
+        steps: 8,
+      },
+    )
+    await page.mouse.up()
+  }
+
+  await dragToEnd('x')
+  await expect
+    .poll(async () => {
+      const pos = await state()
+      return [pos.maxLeft - pos.left, pos.top, pos.pageY - before.pageY]
+    })
+    .toEqual([0, 0, 0])
+  await dragToEnd('y')
+  await expect
+    .poll(async () => {
+      const pos = await state()
+      return [pos.maxLeft - pos.left, pos.maxTop - pos.top, pos.pageY - before.pageY]
+    })
+    .toEqual([0, 0, 0])
+
+  const last = matrix.getByRole('button', { name: /组合 #2025/ })
+  await expect(last).toBeVisible()
+  await expect(last).toBeInViewport()
+  await expect(matrix.getByRole('columnheader', { name: '46', exact: true })).toBeInViewport()
+  await expect(matrix.getByRole('rowheader', { name: '74', exact: true })).toBeInViewport()
+  expect(reads.at(-1)).toContain(count - 1)
+  expect(reads.every((ids) => ids.length <= 512)).toBeTruthy()
+
+  await last.click()
+  await expect(page.locator('.performance .plot')).toHaveAttribute('aria-valuetext', /\+202\.40%/)
 })

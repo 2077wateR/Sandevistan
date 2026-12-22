@@ -1,5 +1,5 @@
 import { tr } from './i18n.ts'
-import { useState, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { Grid2x2 } from 'lucide-react'
 import {
   idLabel,
@@ -15,7 +15,7 @@ import {
   type RunView as Run,
 } from './model.ts'
 import { Empty, SelectField } from './ui.tsx'
-import { Slider } from './prism/shared/arc/free/slider/slider'
+import { ScrollArea } from './prism/shared/arc/free/scroll-area/scroll-area'
 import { combinationId, useStreamQuery } from './useStream.ts'
 
 const factorFields: Field[] = [
@@ -49,38 +49,14 @@ function heatColor(value: Metric, low: number, high: number) {
   return `color-mix(in srgb, ${color} ${Math.round(9 + strength * 27)}%, var(--surface))`
 }
 
-function HeatAxisSlider({
-  values,
-  width,
-  offset,
-  label,
-  move,
-}: {
-  values: number[]
-  width: number
-  offset: number
-  label: string
-  move: (offset: number) => void
-}) {
-  const [preview, setPreview] = useState<number>()
-  return (
-    <Slider
-      label={label}
-      value={preview ?? offset}
-      max={values.length - width}
-      format={(start) => `${values[start]} – ${values[start + width - 1]}`}
-      onValueChange={setPreview}
-      onValueCommit={(next) => {
-        move(next)
-        setPreview(undefined)
-      }}
-    />
-  )
-}
+const columnWidth = 112
+const rowHeight = 68
+const labelWidth = 108
+const headerHeight = 41
+const chunk = 4
 
-function axisOffset(values: number[], selected: number, width: number) {
-  const block = Math.floor(Math.max(0, values.indexOf(selected)) / width) * width
-  return Math.min(block, Math.max(0, values.length - width))
+function windowStart(pixels: number, size: number) {
+  return Math.max(0, Math.floor(pixels / (size * chunk)) * chunk - 1)
 }
 
 export function Sensitivity({ run, row, select, rangeIndex }: Props) {
@@ -89,32 +65,65 @@ export function Sensitivity({ run, row, select, rangeIndex }: Props) {
   const [field, changeField] = useState<Field>('sharpe')
   const [[x, y], setAxes] = useState([axes[0]?.name, axes[1]?.name])
   const [focus, focusCell] = useState<number | null>(null)
-  const [offsets, setOffsets] = useState<[number, number]>()
+  const [start, setStart] = useState({ left: 0, top: 0 })
+  const viewport = useRef<HTMLDivElement>(null)
   const horizontal = axes.find((a) => a.name === x)
   const vertical = axes.find((a) => a.name === y)
   const across = horizontal?.values ?? []
   const down = vertical?.values ?? [0]
-  const width = run.paged ? 16 : Math.max(1, across.length, down.length)
-  const [left, top] = offsets ?? [
-    axisOffset(across, row.params[x], width),
-    axisOffset(down, row.params[y], width),
-  ]
-  const shown = across.slice(left, left + width)
-  const levels = down.slice(top, top + width)
+  const paged = !!run.paged
+  const left = paged ? Math.min(start.left, Math.max(0, across.length - 1)) : 0
+  const top = paged ? Math.min(start.top, down.length - 1) : 0
+  // Cover the 1800×520 viewport and the scroll distance between window updates.
+  const shown = paged ? across.slice(left, left + 22) : across
+  const levels = paged ? down.slice(top, top + 14) : down
+  const afterRight = across.length - left - shown.length
+  const afterBottom = down.length - top - levels.length
+  const renderedColumns = 1 + Number(left > 0) + shown.length + Number(afterRight > 0)
+
+  function trackScroll(el: HTMLDivElement) {
+    const left = windowStart(el.scrollLeft, columnWidth)
+    const top = windowStart(el.scrollTop, rowHeight)
+    setStart((previous) => (previous.left === left && previous.top === top ? previous : { left, top }))
+  }
+
+  const selectedColumn = across.indexOf(row.params[x])
+  const selectedRow = vertical ? down.indexOf(row.params[y]) : 0
+  useLayoutEffect(() => {
+    const el = viewport.current
+    if (!paged || !el) return
+    function reveal(index: number, size: number, offset: number, visible: number) {
+      if (index < 0) return offset
+      const first = index * size
+      return first < offset ? first : Math.max(offset, first + size - visible)
+    }
+    el.scrollLeft = reveal(selectedColumn, columnWidth, el.scrollLeft, el.clientWidth - labelWidth - 12)
+    el.scrollTop = reveal(selectedRow, rowHeight, el.scrollTop, el.clientHeight - headerHeight - 12)
+    trackScroll(el)
+  }, [paged, x, y, selectedColumn, selectedRow])
   const fixed = axes.filter((a) => a.name !== x && a.name !== y)
-  const ids = run.paged
+  const scope = JSON.stringify([run.id, rangeIndex, x, y, fixed.map(({ name }) => row.params[name])])
+  const ids = paged
     ? levels.flatMap((b) =>
         shown.map((a) => combinationId(run, { ...row.params, [x]: a, ...(vertical ? { [y]: b } : {}) })),
       )
     : []
+  const queryKey = JSON.stringify({ scope, ids })
+  const [requestKey, setRequestKey] = useState(queryKey)
+  useEffect(() => {
+    if (!paged || queryKey === requestKey) return
+    const timer = window.setTimeout(() => setRequestKey(queryKey), 70)
+    return () => window.clearTimeout(timer)
+  }, [paged, queryKey, requestKey])
+  const requested: { scope: string; ids: number[] } = JSON.parse(requestKey)
   const { data, previousData, error, retry } = useStreamQuery<Brief[][]>(
     'runs/selection',
-    ids.length ? { id: run.id, ids, window: rangeIndex } : null,
+    paged && requested.scope === scope && requested.ids.length
+      ? { id: run.id, ids: requested.ids, window: rangeIndex }
+      : null,
     run.counts?.[rangeIndex],
     false,
-    run.paged
-      ? JSON.stringify([run.id, rangeIndex, x, y, fixed.map(({ name }) => row.params[name])])
-      : undefined,
+    paged ? scope : undefined,
   )
   if (!axes.length)
     return (
@@ -126,13 +135,9 @@ export function Sensitivity({ run, row, select, rangeIndex }: Props) {
     )
   const showing = new Set(shown)
   const showingLevels = new Set(levels)
-  const loading = !!ids.length && !data && !error
-  const slice = run.paged
-    ? (data?.[0] ??
-      previousData?.[0].filter(
-        (r) => showing.has(r.params[x]) && showingLevels.has(vertical ? r.params[y] : 0),
-      ) ??
-      [])
+  const loading = paged && (queryKey !== requestKey || (!data && !error))
+  const slice = paged
+    ? (data?.[0] ?? previousData?.[0] ?? [])
     : run.rows.filter((r) => fixed.every(({ name }) => r.params[name] === row.params[name]))
   const position = (a: number, b: number) => a + ',' + b
   const cells = slice.map((r) => ({ row: r, ...heatMetric(field, r.metrics[field]) }))
@@ -148,12 +153,14 @@ export function Sensitivity({ run, row, select, rangeIndex }: Props) {
   const fill = (v: Metric) => heatColor(v, low, high)
   const zeroAt = low < 0 && high > 0 ? `${(-low / (high - low)) * 100}%` : null
   const zeroStop = zeroAt ? `, ${fill(0)} ${zeroAt}` : ''
+  const inWindow = paged
+    ? slice.filter((r) => showing.has(r.params[x]) && showingLevels.has(vertical ? r.params[y] : 0))
+    : slice
   const tabStop =
-    slice.find((r) => r.id === focus)?.id ?? slice.find((r) => r.id === row.id)?.id ?? slice[0]?.id
+    inWindow.find((r) => r.id === focus)?.id ?? inWindow.find((r) => r.id === row.id)?.id ?? inWindow[0]?.id
   const options = axes.map(({ name }) => ({ value: name, label: name }))
   function fixAxis(name: string, value: number) {
     select(combinationId(run, { ...row.params, [name]: value }))
-    setOffsets(undefined)
     focusCell(null)
   }
   function move(e: KeyboardEvent<HTMLButtonElement>, i: number, j: number) {
@@ -168,7 +175,9 @@ export function Sensitivity({ run, row, select, rangeIndex }: Props) {
     }
     if (!Object.hasOwn(to, e.key)) return
     const [r, c] = to[e.key]
-    const next = e.currentTarget.closest('table')?.tBodies[0].rows[r]?.cells[c + 1]?.querySelector('button')
+    const next = e.currentTarget
+      .closest('table')
+      ?.querySelector<HTMLButtonElement>(`tr[data-heat-row="${r}"] button[data-heat-column="${c}"]`)
     if (!next || c < 0) return
     e.preventDefault()
     next.focus({ preventScroll: true })
@@ -191,7 +200,6 @@ export function Sensitivity({ run, row, select, rangeIndex }: Props) {
           options={options}
           onValueChange={(next) => {
             setAxes([next, next === y ? x : y])
-            setOffsets(undefined)
             focusCell(null)
           }}
         />
@@ -203,7 +211,6 @@ export function Sensitivity({ run, row, select, rangeIndex }: Props) {
             options={options}
             onValueChange={(next) => {
               setAxes([next === x ? y : x, next])
-              setOffsets(undefined)
               focusCell(null)
             }}
           />
@@ -231,31 +238,7 @@ export function Sensitivity({ run, row, select, rangeIndex }: Props) {
           </div>
         )}
       </div>
-      {(across.length > width || down.length > width) && (
-        <div className="arc-ui studio-control heat-axis-sliders">
-          {across.length > width && (
-            <HeatAxisSlider
-              key={x}
-              values={across}
-              width={width}
-              offset={left}
-              label={tr('浏览横轴 {0}', x)}
-              move={(offset) => setOffsets([offset, top])}
-            />
-          )}
-          {down.length > width && (
-            <HeatAxisSlider
-              key={y}
-              values={down}
-              width={width}
-              offset={top}
-              label={tr('浏览纵轴 {0}', y)}
-              move={(offset) => setOffsets([left, offset])}
-            />
-          )}
-        </div>
-      )}
-      {error && (
+      {error && queryKey === requestKey && (
         <p className="warning" role="alert">
           {error}
           <button className="plain" onClick={retry}>
@@ -263,33 +246,77 @@ export function Sensitivity({ run, row, select, rangeIndex }: Props) {
           </button>
         </p>
       )}
-      <div className="table-scroll heat-scroll">
+      <ScrollArea
+        className="arc-ui studio-control heat-window"
+        viewportClassName="table-scroll heat-scroll"
+        viewportRef={viewport}
+        label={tr('参数热图')}
+        orientation="both"
+        scrollbars="always"
+        fade={0}
+        maxHeight={520}
+        onScroll={(event) => {
+          if (paged) trackScroll(event.currentTarget)
+        }}
+      >
         <table
           className="sensitivity"
           role="grid"
+          data-virtual={paged || undefined}
+          aria-rowcount={down.length + 1}
+          aria-colcount={across.length + 1}
+          style={
+            paged
+              ? ({
+                  width: labelWidth + across.length * columnWidth,
+                  '--heat-row-height': `${rowHeight}px`,
+                } as CSSProperties)
+              : undefined
+          }
           aria-busy={loading}
           aria-label={tr('{0}参数热图，方向键移动，回车选中组合', reportLabel(field, mode))}
         >
+          {paged && (
+            <colgroup>
+              <col style={{ width: labelWidth }} />
+              {left > 0 && <col style={{ width: left * columnWidth }} />}
+              <col span={shown.length} style={{ width: columnWidth }} />
+              {afterRight > 0 && <col style={{ width: afterRight * columnWidth }} />}
+            </colgroup>
+          )}
           <thead>
             <tr>
               <th scope="col">
                 {vertical && <span>{y} ↓</span>}
                 <span>{x} →</span>
               </th>
-              {shown.map((v) => (
-                <th key={v} scope="col">
+              {left > 0 && <th aria-hidden="true" className="heat-spacer" />}
+              {shown.map((v, j) => (
+                <th key={v} scope="col" aria-colindex={j + left + 2}>
                   {v}
                 </th>
               ))}
+              {afterRight > 0 && <th aria-hidden="true" className="heat-spacer" />}
             </tr>
           </thead>
           <tbody>
+            {top > 0 && (
+              <tr aria-hidden="true">
+                <td className="heat-spacer" colSpan={renderedColumns} style={{ height: top * rowHeight }} />
+              </tr>
+            )}
             {levels.map((level, i) => (
-              <tr key={level}>
+              <tr key={level} data-heat-row={i} aria-rowindex={i + top + 2}>
                 <th scope="row">{vertical ? level : reportLabel(field, mode)}</th>
+                {left > 0 && <td aria-hidden="true" className="heat-spacer" />}
                 {shown.map((v, j) => {
                   const cell = lookup.get(position(v, level))
-                  if (!cell) return <td key={v}>—</td>
+                  if (!cell)
+                    return (
+                      <td key={v} aria-colindex={j + left + 2}>
+                        —
+                      </td>
+                    )
                   const { row: r, value, label } = cell
                   const title = tr(
                     '组合 #{0} · {1} · {2} {3}',
@@ -299,13 +326,14 @@ export function Sensitivity({ run, row, select, rangeIndex }: Props) {
                     label,
                   )
                   return (
-                    <td key={r.id}>
+                    <td key={r.id} aria-colindex={j + left + 2}>
                       <button
                         type="button"
                         title={title}
                         aria-label={title}
                         aria-pressed={row.id === r.id}
                         tabIndex={tabStop === r.id ? 0 : -1}
+                        data-heat-column={j}
                         onFocus={() => focusCell(r.id)}
                         onKeyDown={(e) => move(e, i, j)}
                         onClick={() => select(r.id)}
@@ -318,11 +346,21 @@ export function Sensitivity({ run, row, select, rangeIndex }: Props) {
                     </td>
                   )
                 })}
+                {afterRight > 0 && <td aria-hidden="true" className="heat-spacer" />}
               </tr>
             ))}
+            {afterBottom > 0 && (
+              <tr aria-hidden="true">
+                <td
+                  className="heat-spacer"
+                  colSpan={renderedColumns}
+                  style={{ height: afterBottom * rowHeight }}
+                />
+              </tr>
+            )}
           </tbody>
         </table>
-      </div>
+      </ScrollArea>
       <p className="table-note heat-note">
         <span data-sign="positive">{tr('正值')}</span>
         <span data-sign="negative">{tr('负值')}</span>
