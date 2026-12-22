@@ -17,6 +17,7 @@ from triton.experimental.gluon import _runtime as gluon_runtime
 from ._device_model import memory_reserve
 from ._remote_cuda import Buffer
 from ._remote_factors import FactorCache
+from ._runtime_period import RuntimePeriod
 
 # Launch dimensions and explicit kernel arguments can depend on the final
 # (possibly partial) batch. All other dimensions are fixed for the sweep.
@@ -41,8 +42,12 @@ def _compile(fn, arguments, constants, arch, warps, fp_fusion, *, compiler=None)
         else:
             ty = param.annotation or "i64"
             signature[param.name] = ty
-            if arg is BATCH:
-                operands.append(BATCH)
+            if isinstance(arg, RuntimePeriod):
+                if ty != "i64":
+                    raise TypeError("Runtime periods require an int64 launch argument")
+                operands.append(arg)
+            elif arg is BATCH:
+                operands.append(arg)
             else:
                 operands.append(int.from_bytes(struct.pack("<" + _SCALAR[ty], arg), "little"))
     signature.update(dict.fromkeys(constants, "constexpr"))

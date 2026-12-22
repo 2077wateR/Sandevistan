@@ -17,6 +17,7 @@ from ._order_cache import load_orders, save_orders
 from ._remote_kernels import _paired_returns, _rank, _return_order, _targets
 from ._remote_plan import _batch, _fixed_window, _fused, _rank_width, _Rows, _standalone
 from ._remote_program import Program, ResidentPrograms, ReturnOrder
+from ._runtime_period import RuntimePeriod, period_bound
 from ._shared_rank import shared_rank
 from .backtest import (
     _TRITON_MASK_MAX_WIDTH,
@@ -70,6 +71,11 @@ class _Factors:
         # across grids. Never put the final score in this cache.
         needed, cached = set(), set()
         for stage in reversed(stages):
+            period_args = getattr(stage, "attrs", {}).values()
+            if any(isinstance(arg, RuntimePeriod) for arg in period_args):
+                # A scalar slot can change at every launch. Keep the panel
+                # shape fixed by scanning the full axis before date tiling.
+                needed.update(stage.output_gids)
             if isinstance(stage, RollingWindowStage):
                 # Even without reuse, decay needs the uninterrupted time axis.
                 needed.update(stage.output_gids)
@@ -81,7 +87,7 @@ class _Factors:
                 # layout at each lag. Keep the fixed producer and shift on the
                 # whole time axis so the worker can reuse a single layout.
                 if (op == "shift" and not plan.param_slots and
-                        (stage.input_gids[0] not in self.panels or stage.attrs["periods"] > day_block)):
+                        (stage.input_gids[0] not in self.panels or period_bound(stage.attrs["periods"]) > day_block)):
                     needed.update(stage.output_gids)
                 # A mean feeding an already cached rank needs no second slot.
                 if op == "cs_rank" or (op in ("rolling_mean", "rolling_std") and needed.isdisjoint(stage.output_gids)):

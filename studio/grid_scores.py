@@ -131,6 +131,7 @@ class WindowScores:
         self.capacity = _capacity(fwd, portfolio, True)
         self.first = True
         self.order = self.version = self.cache = None
+        self.period_plan = None
         self.window, self.stats = window, stats
         if window is not None:
             if self.capacity and window.orders is None:
@@ -179,7 +180,9 @@ class WindowScores:
         plans = []
         for expr, ids, vectors in tasks:
             params = vectors or {"combination": ids}
-            if self.capacity:
+            if self.period_plan is not None:
+                plan = self.period_plan.local(params, self.fixed if self.capacity else None)
+            elif self.capacity:
                 plan = rt._grid_search(expr, params, self.fwd, metrics=metrics, defer_scores=True,
                                        fixed_ranks=self.fixed)
                 if plan is None:

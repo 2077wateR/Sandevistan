@@ -527,7 +527,7 @@ def _signal_batches(expr, vectors, indices, data, start, *, capture=False, fixed
 
 def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, groups, sample,
                      *, panels=None, emit=None, reuse_stats=None, capture=None, binary_curves=False, prefetch=None,
-                     cached=None, stats=None):
+                     cached=None, stats=None, runtime_periods=None):
     """Keep GPU tensors scoped to one fresh portfolio, including its own warmup."""
     import torch
 
@@ -551,6 +551,12 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
         return getattr(sdv, op)(*args)
 
     resident = None
+    period_grid = None
+    if runtime_periods is not None:
+        if cached is not None or signals is not None:
+            raise ValueError("Experimental periods require a fresh portfolio window")
+        if reuse_stats is None:
+            reuse_stats = {}
     if worker:
         from sandevistan._remote_program import ResidentPrograms
 
@@ -583,7 +589,30 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
         scores = WindowScores(fwd, mask, start, portfolio, window=cached,
                               count=len(formula.combos), stats=stats)
 
+    if runtime_periods is not None:
+        from sandevistan._period_grid import PeriodGridPlan
+
+        arguments = {period.name: period for period in runtime_periods}
+        if arguments.keys() != formula.params.keys():
+            raise ValueError("Experimental period grids require all axes to be bounded period slots")
+        expr = formula.build(inputs, arguments, call)
+        if cfg["lag"]:
+            expr = sdv.delay(expr, cfg["lag"])
+        if sdv.infer_lookback(expr) > start:
+            raise ValueError("预热数据不足，请缩短窗口")
+        template = PeriodGridPlan(expr, runtime_periods, reuse_stats)
+        if worker is None:
+            scores.period_plan = template
+        else:
+            from sandevistan._remote_period_grid import RemotePeriodGrid
+
+            period_grid = RemotePeriodGrid(resident, template, fwd, mask, start, portfolio)
+
     def build(fixed, indices, vectors):
+        if runtime_periods is not None:
+            if len(indices) != 1 or vectors:
+                raise ValueError("Experimental scalar period grids require one parameter combination per task")
+            return None, indices, fixed
         args = fixed | {key: sdv.param(key) for key in vectors}
         expr = formula.build(inputs, args, call)
         if cfg["lag"] and not formula.signals:
@@ -629,6 +658,7 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
                 worker, tasks, fwd, mask, start, portfolio,
                 resident=resident, signals=signals, stats=stats,
                 fixed_windows=len(formula.combos) > 1,
+                period_grid=period_grid,
                 prefetch=next_tasks if prefetch else None,
             ):
                 collect(result, part, "正在汇总远端组合表现")

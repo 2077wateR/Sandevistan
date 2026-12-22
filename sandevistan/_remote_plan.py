@@ -26,6 +26,7 @@ from ._remote_kernels import (
     _targets_radix,
 )
 from ._remote_program import BATCH, Program, ReturnOrder
+from ._runtime_period import period_bound
 from ._shared_rank import factor_options, shared_rank
 from .backtest import _TRITON_MASK_MAX_WIDTH, _rank_parameters
 from .codegen import _get_kernel
@@ -96,7 +97,7 @@ def split_plan(plan, prepared, config, metrics, portfolio, *, single=False, nati
             continue
         fixed = fixed_windows and single and native_inputs and not plan.param_slots
         if fixed and isinstance(stage, RollingWindowStage):
-            if (stage.is_batched or stage.window > t or not all(isinstance(v, int) for v in stage.operands)
+            if (stage.is_batched or period_bound(stage.window) > t or not all(isinstance(v, int) for v in stage.operands)
                     or plan.root_gids[0] in stage.output_gids):
                 raise UnsupportedRemoteStage("Native FP64 windows require fixed panel operands before the root")
         elif fixed and getattr(stage, "op", None) == "cs_scale":
@@ -110,7 +111,7 @@ def split_plan(plan, prepared, config, metrics, portfolio, *, single=False, nati
                 _rank_width(n)
         if getattr(stage, "scalar_input", None) is not None:
             raise UnsupportedRemoteStage("RemoteGPU requires panel inputs for standalone stages")
-        if getattr(stage, "attrs", {}).get("lag", 0) > t:
+        if period_bound(getattr(stage, "attrs", {}).get("lag", 0)) > t:
             raise UnsupportedRemoteStage("RemoteGPU rolling lag exceeds the panel length")
         dynamic.append(stage)
         needed.update(gid for gid in stage.input_gids if gid in static)

@@ -5,6 +5,7 @@ from collections.abc import Mapping, Sequence
 
 import torch
 
+from ._runtime_period import period_bound
 from .ir import _WINDOW_OPS, _canonicalize
 from .partition import _normalize_roots, _period_inputs, _value_inputs
 
@@ -65,9 +66,9 @@ def _max_lookback(graph, root_gids, periods):
             elif node.op in ("trange", "diff1", "pct_change1"):
                 delay = 1
             elif node.op == "shift":
-                delay = node.attrs["periods"]
+                delay = period_bound(node.attrs["periods"])
             elif node.op in (*_WINDOW_OPS, "rolling_mean", "rolling_std", "mean_projection", "std_projection"):
-                delay = node.attrs["window"] - 1 + node.attrs.get("lag", 0)
+                delay = period_bound(node.attrs["window"]) - 1 + period_bound(node.attrs.get("lag", 0))
             tf = node.attrs.get("timeframe")
             if tf is None:
                 lookback += delay

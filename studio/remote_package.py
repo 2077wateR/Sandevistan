@@ -95,7 +95,7 @@ def session(package):
 
 
 def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, signals=None,
-                prefetch=None, stats=None, fixed_windows=False):
+                prefetch=None, stats=None, fixed_windows=False, period_grid=None):
     """Stream ordered replies while preparing at most one further assignment."""
     import numpy as np
 
@@ -132,9 +132,10 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, signals
                     assignment = misses
         scores = ScoreGroups(queue)
         for expr, indices, vectors in assignment:
-            for built, group, params in _programs(
+            programs = (_programs(
                 resident, expr, indices, vectors, data, metrics, start, portfolio, fixed_windows=fixed_windows,
-            ):
+            ) if period_grid is None else ((period_grid.bind(vectors), indices, {}),))
+            for built, group, params in programs:
                 program, bindings, outputs = built
                 rules = bindings.pop("rules", None)
                 values = {buf: params[slot.name] for slot, buf in bindings.items()}
@@ -143,6 +144,8 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, signals
                 if program.order_keys is not None:
                     values[program.order_keys] = group
                 yield from scores.add(program, group, values, outputs)
+                if period_grid is not None and getattr(worker, "daily", None) is not None:
+                    worker.daily.stats["remoteFactors"] += len(group)
                 if program.order_keys is not None:
                     # IDs are unique within a window. Only a fully committed
                     # job can hand its session to the next request.

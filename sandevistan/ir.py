@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Literal, Mapping
 
 import torch
 
+from ._runtime_period import RuntimePeriod
 from .timeframe import TimeframeIndex
 
 if TYPE_CHECKING:
@@ -504,9 +505,10 @@ def _check_int(name: str, value: int, minimum: int) -> None:
         raise ValueError(f"{name} must be at least {minimum}")
 
 
-def shift(x, periods: int) -> Expr:
+def shift(x, periods: int | RuntimePeriod) -> Expr:
     """Lag each column by a nonnegative number of bars."""
-    _check_int("periods", periods, 0)
+    if not isinstance(periods, RuntimePeriod):
+        _check_int("periods", periods, 0)
     node = _wrap(x)
     if periods == 0:
         return node
@@ -530,14 +532,18 @@ def cross_down(x, y) -> Expr:
     return cross_up(y, x)
 
 
-def rolling_mean(x, window: int) -> Expr:
+def rolling_mean(x, window: int | RuntimePeriod) -> Expr:
     """Compute a trailing mean requiring a complete, non-NaN window."""
-    _check_int("window", window, 1)
+    if isinstance(window, RuntimePeriod):
+        if window.minimum < 2:
+            raise ValueError("A runtime rolling_mean window must be at least 2")
+    else:
+        _check_int("window", window, 1)
     node = _wrap(x)
     if window == 1:
         return node
     attrs = {"window": window}
-    if node.op == "shift":
+    if node.op == "shift" and isinstance(node.attrs["periods"], int):
         attrs["lag"] = node.attrs["periods"]
         (node,) = node.inputs
     return Expr("rolling_mean", (node,), attrs)
@@ -608,7 +614,10 @@ def rolling_cov(x, y, d, ddof=1) -> Expr:
 
 def rolling_corr(x, y, d) -> Expr:
     """Return trailing Pearson correlation, with NaN for a degenerate window."""
-    if isinstance(d, bool) or not isinstance(d, int) or d < 2:
+    if isinstance(d, RuntimePeriod):
+        if d.minimum < 2:
+            raise ValueError("A runtime correlation window must be at least 2")
+    elif isinstance(d, bool) or not isinstance(d, int) or d < 2:
         raise ValueError("rolling_corr requires integer d >= 2")
     return Expr("rolling_corr", (_wrap(x), _wrap(y)), {"window": d})
 
@@ -698,7 +707,7 @@ def cs_rank(x, ties="first") -> Expr:
 class GraphNode:
     op: str
     input_gids: tuple[int, ...]
-    attrs: Mapping[str, torch.Tensor | TimeframeIndex | int | float | str]
+    attrs: Mapping[str, torch.Tensor | TimeframeIndex | RuntimePeriod | int | float | str]
 
     @property
     def category(self) -> OpCategory:
