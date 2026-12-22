@@ -94,7 +94,10 @@ def _saved(dataset, load):
                     or type(meta.get("count")) is not int or not isinstance(meta.get("name"), str)
                     or meta.get("fields") != fields + derived):
                 raise ValueError("日线字段维度或类型不匹配")
-            expected = market.dataset_meta(dataset, meta["name"], dates, meta["count"], meta["fields"])
+            expected = market.dataset_meta(
+                dataset, meta["name"], dates, meta["count"], meta["fields"],
+                min_count=1 if market.single_instrument(meta) else 2,
+            )
             if any(meta.get(k) != v for k, v in expected.items()):
                 raise ValueError("日线日期维度不匹配")
             arrays = {}

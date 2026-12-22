@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   api,
   autoPrepare,
+  availableDatasets,
   message,
   MarketCheckError,
+  singleInstrument,
   type MarketIssues,
   type Bootstrap,
   type Choice,
@@ -12,6 +14,7 @@ import {
 import { serviceText } from './serviceText.ts'
 import { datasetLabel } from './display.ts'
 import { listSeparator, tr } from './i18n.ts'
+import { marketDatasetCatalog } from './marketData.ts'
 
 export type SyncAction = 'sync' | 'verify' | 'clear'
 export type Replica = {
@@ -64,16 +67,27 @@ function statusLabel(copy?: Replica, item?: SyncItem, action?: SyncAction) {
 // GET reads local receipts only. Only an explicit POST may open an SSH session.
 export function useMarketSync(
   view: 'devices' | 'run' | null,
-  { nodes, datasets }: Pick<Bootstrap, 'datasets' | 'nodes'>,
+  { nodes, datasets: registered, draftDatasets }: Pick<Bootstrap, 'datasets' | 'draftDatasets' | 'nodes'>,
   strategyDataset: string,
   cards: Choice[],
 ) {
   const [selection, selectDataset] = useState<string>()
   const [generation, setGeneration] = useState(0)
+  const datasets = useMemo(
+    () => marketDatasetCatalog([...registered, ...(draftDatasets ?? []).filter(singleInstrument)]),
+    [registered, draftDatasets],
+  )
+  const current = availableDatasets(datasets)
   // Choosing a copy to manage must never change the strategy or its run confirmation.
   const strategy = datasets.find((d) => d.id === strategyDataset)
-  const selected = datasets.find((d) => d.id === selection) ?? strategy ?? datasets[0]
+  const selected =
+    datasets.find((d) => d.id === selection) ??
+    current.find((d) => d.id === strategyDataset) ??
+    current.find((d) => d.supersedes?.includes(strategyDataset)) ??
+    current.find((d) => d.id === 'daily') ??
+    current[0]
   const dataset = view === 'run' ? strategyDataset : selected?.id
+  const revision = (view === 'run' ? strategy : selected)?.revision
   // Several GPUs may share one replica. Use the probed execution mode, since
   // legacy installations can support both a package and an existing project.
   const remote = [
@@ -87,7 +101,9 @@ export function useMarketSync(
   const eligible =
     view === 'run' ? remote.filter((r) => r.managed).map((r) => r.node) : nodes.filter(autoPrepare)
   const scope =
-    view && dataset ? JSON.stringify([view, dataset, view === 'run' ? remote : eligible, generation]) : ''
+    view && dataset
+      ? JSON.stringify([view, dataset, revision, view === 'run' ? remote : eligible, generation])
+      : ''
   const [failure, setFailure] = useState<{ scope: string; issues: MarketIssues }>()
   const readCopies = !!scope && eligible.length > 0
   const [snapshot, setSnapshot] = useState<{ scope: string; data?: SyncStatus; error?: string }>()

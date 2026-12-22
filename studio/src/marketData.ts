@@ -54,12 +54,16 @@ export function instrumentTrend(
   return { start: first[0], end: last[0], values }
 }
 
-// File imports are user-defined collections too. Built-in prices and feeds
-// populate the library, never the user's list of datasets.
+// The workbench can open user-managed datasets directly in the database.
 export function userDatasets(datasets: Dataset[]) {
   return datasets
     .filter((d) => d.custom || (!d.provider && d.id !== 'demo' && d.id !== 'daily'))
     .sort((a, b) => a.name.localeCompare(b.name, locale))
+}
+
+export function marketDatasetCatalog(datasets: Dataset[]) {
+  const current = new Set(availableDatasets(datasets).map((dataset) => dataset.id))
+  return [...datasets].sort((a, b) => Number(current.has(b.id)) - Number(current.has(a.id)))
 }
 
 const columns = () =>

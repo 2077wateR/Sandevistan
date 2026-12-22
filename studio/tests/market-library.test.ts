@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { availableDatasets, datasetSelection, type Dataset } from '../src/model.ts'
 import {
   instrumentTrend,
+  marketDatasetCatalog,
   libraryIndex,
   marketGroups,
   searchInstruments,
@@ -43,13 +44,16 @@ const row = (code: string, group: Stock['group'], d: Dataset): Stock => ({
   end: d.end,
 })
 
-test('only user collections appear below three permanent markets', () => {
+test('the dataset catalog includes built-in and older snapshots alongside user collections', () => {
   const datasets = [base, old, feed, demo, empty, upload]
   assert.deepEqual(
     marketGroups().map((g) => g.value),
     ['CN', 'HK', 'US'],
   )
   assert.deepEqual(userDatasets(datasets), [upload, empty])
+  const catalog = marketDatasetCatalog(datasets)
+  assert.deepEqual(new Set(catalog), new Set(datasets))
+  assert.equal(catalog.at(-1), old)
   const index = libraryIndex(
     [
       row('600000.SH', 'CN', base),

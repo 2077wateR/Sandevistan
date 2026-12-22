@@ -341,6 +341,42 @@ test('行情预同步在四种语言和深浅主题无横向溢出，窄屏弹�
   }
 })
 
+test('预同步默认选最新快照，同时接受历史版本和数据库里的单标的数据', async ({ page }) => {
+  const old = { ...basket, name: '历史行情', provider: 'Twelve Data' }
+  const latest = { ...sibling, name: '当前行情', provider: 'combined', supersedes: [old.id] }
+  const single = { ...basket, id: 'csv-' + '3'.repeat(20), name: '单标的行情', count: 1, draft: true }
+  const empty = { ...single, id: 'csv-' + '4'.repeat(20), name: '空数据集', count: 0 }
+  await page.route('**/api/bootstrap', async (route) => {
+    const state = (await (await route.fetch()).json()) as Bootstrap
+    state.nodes = [linux]
+    state.history = []
+    state.job = null
+    state.defaults.dataset = old.id
+    state.datasets = [source, old, latest]
+    state.draftDatasets = [single, empty]
+    await route.fulfill({ json: state })
+  })
+  const reads: string[] = []
+  await page.route('**/api/market-sync?dataset=*', (route) => {
+    const id = new URL(route.request().url()).searchParams.get('dataset')!
+    reads.push(id)
+    const selected = [source, old, latest, single].find((item) => item.id === id)
+    return route.fulfill({ json: { dataset: id, source: selected, copies: {}, task: null } })
+  })
+  await page.goto('/#devices')
+  const choose = section(page).getByRole('combobox', { name: '选择同步行情' })
+  await expect(choose).toContainText('当前行情')
+  await expect.poll(() => reads.at(-1)).toBe(latest.id)
+  await choose.click()
+  const options = page.getByRole('listbox')
+  await expect(options.getByRole('option', { name: /空数据集/ })).toHaveCount(0)
+  await options.getByRole('option', { name: /历史行情/ }).click()
+  await expect.poll(() => reads.at(-1)).toBe(old.id)
+  await choose.click()
+  await options.getByRole('option', { name: /单标的行情/ }).click()
+  await expect.poll(() => reads.at(-1)).toBe(single.id)
+})
+
 test('键盘切换同名行情并独立同步、校验和清除，其他任务不能串到当前列表', async ({ page }) => {
   const { posts, probes, reads } = await setup(page)
   const panel = section(page)

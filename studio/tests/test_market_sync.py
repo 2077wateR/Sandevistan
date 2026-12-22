@@ -468,6 +468,18 @@ def test_saved_close_only_needs_no_daily_data_and_has_a_clear_size_limit(fixture
     assert not tasks.job
 
 
+def test_single_security_dataset_can_be_synchronized(fixture):
+    raw = b"date,code,close\n2024-03-01,A,10\n2024-03-04,A,11\n2024-03-05,A,9\n"
+    dataset = market.import_csv(raw, "Single security")
+    assert dataset["draft"]
+    info, arrays, layout = market_sync._source(dataset["id"])
+    assert info["id"] == dataset["id"]
+    assert info["count"] == 1
+    assert layout["close"] == (3, 8)
+    assert arrays["close"].ravel().tolist() == [10, 11, 9]
+    assert market_tasks.MarketTasks().status(dataset["id"])["source"] == info
+
+
 @NATIVE
 def test_two_database_copies_and_demo_survive_other_updates_and_clear(fixture):
     node, _ = fixture
