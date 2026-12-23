@@ -1,0 +1,21 @@
+--- a/sandevistan/_fixed_ranks.py
++++ b/sandevistan/_fixed_ranks.py
+@@ -3,6 +3,7 @@
+ from collections import OrderedDict
+ from dataclasses import replace
+ from functools import partial
++from os import getenv
+ 
+ import torch
+ 
+@@ -71,6 +72,10 @@
+         size = shape[0] * shape[1] * storage_dtype.itemsize
+         room = _device_room(device, _grid_memory(device), margin, peak) - workspace
+         panels_max, bytes_max = (48, 1 << 30) if fp64 else (24, 256 << 20)
++        if fp64 and getenv("SDV_C_FIXED_RANK_CACHE") == "expanded":
++            # Keep the existing limit of one quarter of usable headroom.
++            # The additional ceiling allows all 100 period panels to compete for space.
++            panels_max, bytes_max = 384, 6 << 30
+         limit = min(panels_max, bytes_max // size, (room // size + len(self.entries)) // 4)
+         if limit < len(candidates) or room < size * len(candidates):
+             self.clear()
