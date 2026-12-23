@@ -192,14 +192,14 @@ class WindowScores:
             plans.append(plan)
         return plans
 
-    def _metrics(self, scores, first, stop, mask, top):
+    def _metrics(self, scores, first, stop, mask, top, *, period=1):
         labels = self.labels[first:stop]
         ic = scores.new_empty(scores.shape[:2])
         ric = torch.empty_like(ic)
         rt._daily_pearson(scores, labels, ic)
         order = self.order
         if isinstance(order, WideRanks):
-            targets = order.paired(scores, labels, mask, first, top, ric)
+            targets = order.paired(scores, labels, mask, first, top, ric, period=period)
             return ic, ric, targets
         if order is not None:
             order = rt.grid_eval._ReturnOrder(order.values[first:stop], order.indices[first:stop], order.ranks[first:stop])
@@ -217,10 +217,7 @@ class WindowScores:
             plans = self._factors(tasks, metrics)
             version = None if self.source.is_inference() else self.source._version
             if self.capacity and (version is None or version != self.version):
-                if 4096 < self.labels.shape[1] <= 8192:
-                    self.order = WideRanks(self.labels)
-                else:
-                    self.order = rt._prepare_return_order(self.labels)
+                self.order = WideRanks.prepare(self.labels) or rt._prepare_return_order(self.labels)
                 self.version = version
 
         for left, right in day_blocks(len(self.fwd), self.start):
@@ -232,7 +229,8 @@ class WindowScores:
                     continue
                 scores = torch.cat(parts) if len(parts) > 1 else parts[0]
                 del parts
-                x, y, ordered = self._metrics(scores, first, stop, mask[first:stop], account.top)
+                period = 1 if self.cache is not None else account.period
+                x, y, ordered = self._metrics(scores, first, stop, mask[first:stop], account.top, period=period)
                 if self.cache is not None:
                     self.cache.store(ids, scores, mask[first:stop], x, y, account.top, first, ordered=ordered)
                 else:
@@ -244,7 +242,7 @@ class WindowScores:
                             _, counts, ranks = _rank_tile(target, eligible, descending=account.top)
                             del _, target
                         else:
-                            counts, ranks = (v[:, begin::account.period].contiguous() for v in ordered)
+                            counts, ranks = ordered
                         account.apply(first, counts, ranks)
                         del counts, ranks
                 del scores, ordered

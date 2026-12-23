@@ -90,9 +90,12 @@ def test_failed_bundle_replays_only_unreported_ids(monkeypatch, failure):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA")
-def test_orders_follow_return_version_and_skip_warmup_in_full_vectors(monkeypatch):
+@pytest.mark.parametrize("algorithm", ["auto", "bitonic"])
+def test_orders_follow_return_version_and_skip_warmup_in_full_vectors(monkeypatch, algorithm):
     import sandevistan as sdv
+    from sandevistan import _shared_rank as shared
 
+    monkeypatch.setenv("SANDEVISTAN_RANK_ALGO", algorithm)
     returns = torch.randn((79, 111), generator=torch.Generator(device="cuda").manual_seed(97), device="cuda")
     mask = torch.ones_like(returns, dtype=torch.bool)
     start = 20
@@ -103,17 +106,19 @@ def test_orders_follow_return_version_and_skip_warmup_in_full_vectors(monkeypatc
     expr = sdv.Expr("input", attrs={"tensor": returns.clone()}) * sdv.param("weight")
     scores = grid_scores.WindowScores(returns, mask, start, cfg, None)
     calls = []
-    original = grid_scores.rt._prepare_return_order
+    original = grid_scores.WideRanks.prepare
+    shared_available = shared._local_kernel(returns.double().unsqueeze(0), "return_order64") is not None
 
     def record(labels):
         calls.append(labels.shape)
         return original(labels)
 
-    monkeypatch.setattr(grid_scores.rt, "_prepare_return_order", record)
+    monkeypatch.setattr(grid_scores.WideRanks, "prepare", staticmethod(record))
     for i in range(3):
         if i == 2:
             returns.neg_()
         res = scores.run([(expr, ids, params)], metrics)
+        assert isinstance(scores.order, grid_scores.WideRanks) is shared_available
         assert res.daily_ic[:, :start].isnan().all() and res.daily_rank_ic[:, :start].isnan().all()
         assert torch.allclose(res.daily_rank_ic[:, start:], torch.full_like(res.daily_rank_ic[:, start:],
                                                                            -1. if i == 2 else 1.))

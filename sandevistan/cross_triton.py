@@ -628,7 +628,7 @@ def rank(x, *, ties, epilogue=IDENTITY_EPILOGUE):
     t, n = x.shape
     out = torch.empty(x.shape, dtype=x.dtype, device=x.device)
     average = ties == "average"
-    if x.dtype == torch.float64 and 4096 < n <= 8192:
+    if x.dtype == torch.float64 and 0 < n < 8192:
         from ._shared_rank import try_factor_rank
 
         if try_factor_rank(x, out, average, epilogue):
