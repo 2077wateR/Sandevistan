@@ -1,0 +1,11 @@
+--- a/studio/remote_package.py
++++ b/studio/remote_package.py
+@@ -188,6 +188,8 @@
+             queue.close()
+ 
+     def summarize(part, result):
++        if "c_metrics" in result:
++            return result["c_metrics"]
+         if signals is not None:
+             import torch
+ 
