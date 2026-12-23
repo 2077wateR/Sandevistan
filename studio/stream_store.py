@@ -112,6 +112,8 @@ def summary(db):
 
 
 def _pack(row):
+    if "curves" not in row:
+        return b""
     # Preserve input float64 values and missing points. Never downsample stored curves.
     values = np.asarray([row["curves"][name] for name in CURVES], dtype="<f8")
     if np.isinf(values).any():
@@ -129,6 +131,8 @@ def _unpack(blob, days):
 
 
 def _preview(row):
+    if "curves" not in row:
+        return row["preview"]
     gains = row["curves"]["gain"]
     sampled = [gains[i * (len(gains) - 1) // 31] for i in range(32)] if len(gains) > 32 else gains
     if isinstance(gains, np.ndarray):
@@ -278,16 +282,18 @@ class Store:
     def append(self, w, rows):
         self.commit([self.prepare(w, rows)])
 
-    def prepare(self, w, rows):
+    def prepare(self, w, rows, *, allow_summary=False):
         part = self.parts.get(w)
         if part is None or not 1 <= len(rows) <= 32:
             raise ValueError("显卡返回的批次无效")
         ids = [row["id"] for row in rows]
         parallel.check_part(dict(part, rows=rows), ids, self.combos, self.windows[w],
-                            use_benchmark=self.cfg.get("useBenchmark", True))
+                            use_benchmark=self.cfg.get("useBenchmark", True), allow_summary=allow_summary)
         # zlib releases the GIL. Use at most four tasks per batch to avoid
         # dispatching one future for each result.
-        if len(rows) >= 4 and len(rows) * len(part["dates"]) >= 2048:
+        if all("curves" not in row for row in rows):
+            packed = (b"" for _ in rows)
+        elif len(rows) >= 4 and len(rows) * len(part["dates"]) >= 2048:
             if self._compressors is None:
                 self._compressors = ThreadPoolExecutor(max_workers=4, thread_name_prefix="studio-compress")
             size = (len(rows) + 3) // 4
@@ -304,12 +310,12 @@ class Store:
             if (not metrics.keys() >= set(FIELDS)
                     or any(v is not None and (type(v) not in (int, float) or not math.isfinite(v))
                            for v in metrics.values())
-                    or any(type(v) not in (int, float) or not math.isfinite(v) for v in row["periods"].values())):
+                    or any(type(v) not in (int, float) or not math.isfinite(v) for v in row.get("periods", {}).values())):
                 raise ValueError("显卡返回的组合指标无效")
             risk_free.adjust_sharpe(metrics, adjustment)
             records.append((w, i, _json(row["params"]), _json(metrics), metrics["sharpe"],
                             metrics["ic_mean"], metrics["total"], _json(_preview(row))))
-            periods.append(_json(row["periods"]))
+            periods.append(_json(row.get("periods", {})))
         details = [(w, i, period, blob) for i, period, blob in zip(ids, periods, packed, strict=True)]
         return w, records, details
 
@@ -344,8 +350,14 @@ def _brief(record):
     return {"id": i, "params": json.loads(params), "metrics": json.loads(metrics), "preview": json.loads(preview)}
 
 
+class DeferredCurve(ValueError):
+    """Only ranking data and the preview have been persisted for this combination."""
+
+
 def _detail(record, days):
     i, params, metrics, periods, curves = record
+    if not curves:
+        raise DeferredCurve("该组合的完整曲线需要回放")
     return {"id": i, "params": json.loads(params), "metrics": json.loads(metrics),
             "periods": json.loads(periods), "curves": _unpack(curves, days)}
 

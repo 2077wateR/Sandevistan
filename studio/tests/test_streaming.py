@@ -11,7 +11,7 @@ from threading import Event
 
 import pytest
 
-from studio import engine, jobs, market, server, stream_wire
+from studio import curve_replay, engine, jobs, market, market_sync, server, stream_wire
 from studio import stream_store as store
 from studio.templates import default_config
 from studio.tests.market_fixture import ready_target
@@ -711,3 +711,38 @@ print(json.dumps(dict(result=dict(config=req['config'], source=dict(id='demo'), 
             assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
             assert store.summary(db)["devices"][1]["reclaimed"] == 8
             assert all(store.detail(db, 0, i) == row(i) for i in range(80))
+
+
+def test_compact_native_rows_keep_ranking_and_resume_without_eager_curves():
+    cfg = config(300)
+    full = row(0)
+    brief = {k: full[k] for k in ("id", "params", "metrics")} | {"preview": store._preview(full)}
+    with closing(create(cfg)) as s:
+        s.register(0, calendar())
+        with pytest.raises(ValueError, match="日期或逐日结果"):
+            s.append(0, [brief])
+        s.commit([s.prepare(0, [brief], allow_summary=True)])
+        with pytest.raises(store.DeferredCurve):
+            store.detail(s.db, 0, 0)
+        assert store.page(s.db, {})["rows"] == [brief]
+        assert list(store.export_rows(s.db, 0, "grid", "en-US"))[1][0] == 1
+    with closing(create(cfg, resume=True)) as s:
+        assert s.counts == [1]
+        assert list(s.missing(0, range(3))) == [1, 2]
+
+
+def test_market_snapshot_does_not_invalidate_verified_replica(tmp_path, monkeypatch):
+    monkeypatch.setattr(market, "STATE", tmp_path)
+    dataset = "csv-" + "1" * 20
+    base = market.csv_path(dataset)
+    base.parent.mkdir()
+    path = tmp_path / "test.sqlite"
+    for ext in (".npz", ".json", ".bars"):
+        base.with_suffix(ext).write_bytes(ext.encode())
+    stamp = market_sync._stamp(dataset)
+    assert curve_replay.retain_market(path, dataset, resume=False)
+    assert market_sync._stamp(dataset) == stamp
+    assert curve_replay.retain_market(path, dataset, resume=True)
+    market.remove_dataset(dataset)
+    for ext in (".npz", ".json", ".bars"):
+        assert path.with_suffix(".source" + ext).read_bytes() == ext.encode()

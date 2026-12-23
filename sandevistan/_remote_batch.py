@@ -34,15 +34,16 @@ class ScoreRows(list):
 class ScoreGroups:
     """Coalesce small factor vectors within one native assignment."""
 
-    def __init__(self, queue):
+    def __init__(self, queue, *, limit=_SCORE_LIMIT):
         self.queue = queue
+        self.limit = limit
         self.parts = []
 
     def add(self, program, ids, values, outputs):
         queue = self.queue
         width = len(ids)
-        merge = program.score_factor is not None and 2 * width <= _SCORE_LIMIT
-        limit = _SCORE_LIMIT if merge else width
+        merge = program.score_factor is not None and 2 * width <= self.limit
+        limit = self.limit if merge else width
         if self.parts:
             prev, group, inputs, results = self.parts[-1]
             if (not merge or width != len(group) or (len(self.parts) + 1) * width > min(prev.capacity, limit)

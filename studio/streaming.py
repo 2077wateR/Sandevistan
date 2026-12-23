@@ -10,7 +10,7 @@ from queue import Empty, Queue
 from threading import Condition, Thread
 from time import monotonic
 
-from . import parallel
+from . import curve_replay, parallel
 from .records import file_lock
 from .stream_store import Store
 
@@ -43,7 +43,14 @@ class Pipeline:
         self.lock = Condition()
         self.size = size = len(targets)
         with file_lock:
-            self.store = store = Store(path, job["id"], targets[0][1]["config"], combos, resume=job["resuming"])
+            cfg = targets[0][1]["config"]
+            self.store = store = Store(path, job["id"], cfg, combos, resume=job["resuming"])
+            native = [req for _, req in targets if req.get("package", {}).get("marketVersion")]
+            if (native and cfg["mode"] in ("top_k", "long_short") and len(combos) > 256
+                    and cfg["dataset"].startswith("csv-") and curve_replay.enabled(cfg)
+                    and curve_replay.retain_market(path, cfg["dataset"], resume=job["resuming"])):
+                for request in native:
+                    request["summaryPreview"] = True
         self.periods = n = len(store.windows)
         self.window = [0] * size
         self.ready = [False] * size
@@ -203,7 +210,7 @@ class Pipeline:
 
     def _prepare(self, rank, w, rows, saved):
         try:
-            prepared = self.store.prepare(w, rows)
+            prepared = self.store.prepare(w, rows, allow_summary=self.targets[rank][1].get("summaryPreview") is True)
         except Exception as exc:
             saved.set_exception(exc)
         else:

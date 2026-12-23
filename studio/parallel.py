@@ -331,7 +331,7 @@ def valid_benchmark(benchmark, days, *, enabled):
     )
 
 
-def check_part(part, ids, combos, window, *, use_benchmark=True):
+def check_part(part, ids, combos, window, *, use_benchmark=True, allow_summary=False):
     rows = part["rows"]
     if len(rows) != len(ids) or any(
         type(row["id"]) is not int or row["id"] != i or row["params"] != combos[i]
@@ -341,19 +341,24 @@ def check_part(part, ids, combos, window, *, use_benchmark=True):
     dates = part["dates"]
     required = {"gain", "draw", "daily", "ic", "rankIc", "turnover"}
     period_keys = {day[:n] for day in dates for n in (4, 7)}
+
+    def valid_row(row):
+        if "sharpe" not in row["metrics"]:
+            return False
+        if "curves" in row:
+            return (set(row["curves"]) == required and set(row["periods"]) == period_keys
+                    and all(len(series) == len(dates) for series in row["curves"].values()))
+        return (allow_summary and row.keys() == {"id", "params", "metrics", "preview"}
+                and isinstance(row["preview"], list) and len(row["preview"]) == min(32, len(dates))
+                and all(type(v) in (int, float) and math.isfinite(v) for v in row["preview"]))
+
     if not (
         len(dates) >= 2
         and window["start"] <= part["baseDate"] < dates[0]
         and dates[-1] <= window["end"]
         and all(a < b for a, b in pairwise(dates))
         and valid_benchmark(part["benchmark"], len(dates), enabled=use_benchmark)
-        and all(
-            set(row["curves"]) == required
-            and "sharpe" in row["metrics"]
-            and set(row["periods"]) == period_keys
-            for row in rows
-        )
-        and all(len(series) == len(dates) for row in rows for series in row["curves"].values())
+        and all(valid_row(row) for row in rows)
     ):
         raise ValueError("显卡返回的日期或逐日结果不完整")
 

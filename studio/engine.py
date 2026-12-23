@@ -266,6 +266,17 @@ def _windows(dates):
 
 
 def _rows(result, start, indices, formula, dates, *, binary=False):
+    if isinstance(result, dict):
+        from sandevistan._remote_summary import FIELDS
+
+        metrics, previews = result["summaryMetrics"], result["summaryPreview"]
+        if metrics.shape != (len(indices), len(FIELDS)) or previews.shape != (len(indices), min(32, len(dates))):
+            raise ValueError("远端返回的指标或收益预览尺寸无效")
+        for index, values, preview in zip(indices, metrics.tolist(), previews.tolist(), strict=True):
+            yield {"id": index, "params": formula.combos[index], "preview": preview,
+                   "metrics": {k: v if math.isfinite(v) else None for k, v in zip(FIELDS, values, strict=True)}}
+        return
+
     import torch
 
     from sandevistan._grid_report import FULL_FIELDS, field_tensor
@@ -327,7 +338,7 @@ def _rows(result, start, indices, formula, dates, *, binary=False):
 
 def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None, demo_ordinal=None,
              allocation=None, pull=None, mining_session=None, emit=None, binary_curves=False, prefetch=None,
-             session=None):
+             session=None, summary_preview=False):
     started = time.monotonic()
     if emit is not None and (pull is None or mining_session is not None):
         raise ValueError("流式回测需要双向任务队列")
@@ -487,7 +498,7 @@ def evaluate(cfg, ordinal, progress=lambda *_: None, *, package=None, shard=None
                 panels=panels, emit=emit, reuse_stats=reuse_stats, binary_curves=binary_curves,
                 prefetch=(lambda w=i: claim(w, ahead=True)) if worker and emit is not None and prefetch else None,
                 cached=cached, stats=session.stats if session is not None else None,
-                runtime_periods=runtime_periods,
+                runtime_periods=runtime_periods, summary_preview=summary_preview and emit is not None,
             )
             del panels
             if emit is None:
@@ -589,7 +600,7 @@ def _signal_batches(expr, vectors, indices, data, start, *, capture=False, fixed
 
 def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, groups, sample,
                      *, panels=None, emit=None, reuse_stats=None, capture=None, binary_curves=False, prefetch=None,
-                     cached=None, stats=None, runtime_periods=None):
+                     cached=None, stats=None, runtime_periods=None, summary_preview=False):
     """Keep GPU tensors scoped to one fresh portfolio, including its own warmup."""
     import torch
 
@@ -671,7 +682,8 @@ def _evaluate_window(cfg, formula, market, device, portfolio, report, worker, gr
             )
 
             try:
-                period_grid = RemotePeriodGrid(resident, template, fwd, mask, start, portfolio)
+                period_grid = RemotePeriodGrid(resident, template, fwd, mask, start, portfolio,
+                                               summary_preview=summary_preview)
             except RuntimePeriodCapacityError:
                 if not formula.auto_runtime_periods:
                     raise

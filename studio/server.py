@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from . import (
     ai_settings,
     assistant,
+    curve_replay,
     devices,
     gpu_history,
     market,
@@ -189,10 +190,10 @@ def post(path, obj, *, precompiler=None):
         return mining.remove(SCHEDULER, obj.get("id"))
     if path == "/api/runs/trades":
         return trades.page(SCHEDULER, obj)
-    if path in ("/api/runs/page", "/api/runs/row", "/api/runs/selection"):
+    if path == "/api/runs/row":
+        return curve_replay.detail(SCHEDULER, obj)
+    if path in ("/api/runs/page", "/api/runs/selection"):
         with stream_store.reader(run_path(obj["id"]).with_suffix(".sqlite")) as db:
-            if path == "/api/runs/row":
-                return stream_store.detail(db, obj["window"], obj["index"])
             if path == "/api/runs/selection":
                 return stream_store.selection(db, obj)
             return stream_store.page(db, obj)

@@ -399,6 +399,8 @@ Studio 调用 [Microsoft RD-Agent](https://github.com/microsoft/RD-Agent) 1.0.0 
 
 可在 `transfer` 中查看收益排序的构建和复用次数 `returnOrderBuilds`、`returnOrderHits`，以及参与合并的原始小组数 `scoreGroups` 和合并后的批次数 `scoreBatches`。`factorCacheHits` 包含相邻复用，`factorCacheRevisits` 只统计超出原相邻复用范围的命中，`factorStagesPruned` 是命中后省去的上游步骤数。`factorCacheBytes` 记录因子缓存的峰值分配字节数。未启用或未触发的计数可能不显示。
 
+采用运行时周期的导入行情选股网格，自动准备的 SSH 卡可在扫描阶段回传 FP64 指标和收益缩略图，并将兼容评分组的合批上限提高到 32。排名和 CSV 导出直接读取已保存的指标。完整曲线及月年收益在查看单个组合时用留存行情在本机 CUDA 上回放，核对原指标后随报告缓存。首次回放需要本机 GPU 空闲。
+
 ### 提前同步日线行情
 
 同步格式已升级为 FP64。升级前用自动准备功能同步的旧副本需要重新同步。

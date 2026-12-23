@@ -75,7 +75,9 @@ def remove_run(identifier):
 def remove_runs(identifiers):
     if not isinstance(identifiers, list) or not identifiers:
         raise ValueError("请求格式无效")
-    remove_records([run_path(key) for key in identifiers], ".gz", optional=(gpu_history.SUFFIX,),
+    from .curve_replay import MARKET_SUFFIXES
+
+    remove_records([run_path(key) for key in identifiers], ".gz", optional=(gpu_history.SUFFIX, *MARKET_SUFFIXES),
                    standalone=".sqlite")
 
 

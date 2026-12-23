@@ -139,7 +139,8 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, signals
                         part = ScoreRows(keys[first:first + program.capacity], 1)
                         yield from queue.submit(program, part, {program.order_keys: part}, outputs)
                     assignment = misses
-        scores = ScoreGroups(queue)
+        score_limit = 32 if period_grid and period_grid.summary_preview else 16
+        scores = ScoreGroups(queue, limit=score_limit)
         for expr, indices, vectors in assignment:
             programs = (_programs(
                 resident, expr, indices, vectors, data, metrics, start, portfolio, fixed_windows=fixed_windows,
@@ -188,6 +189,8 @@ def run_batches(worker, tasks, fwd, mask, start, portfolio, *, resident, signals
             queue.close()
 
     def summarize(part, result):
+        if "summaryMetrics" in result:
+            return result
         if signals is not None:
             import torch
 

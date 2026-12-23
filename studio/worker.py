@@ -51,6 +51,8 @@ def main(*, pull=None, line=None, session=None):
                     keys.add("demoUuid")
                 if "package" in request:
                     keys.update(("package", "prefetch"))
+                    if request.get("summaryPreview") is True:
+                        keys.add("summaryPreview")
             elif request.get("stream") is True and request.get("shard") == [0, 1]:
                 keys.update(("stream", "shard"))
             if set(request) != keys or not request["uuid"]:
@@ -76,7 +78,7 @@ def main(*, pull=None, line=None, session=None):
             binary = os.environ.get(stream_wire.FORMAT_ENV) == stream_wire.FORMAT
 
         def emit(**data):
-            if binary and "batch" in data:
+            if binary and data.get("batch") and "curves" in data["batch"][0]:
                 stream_wire.write_batch(sys.stdout.buffer, data["batch"])
             else:
                 send(**data)
@@ -104,6 +106,7 @@ def main(*, pull=None, line=None, session=None):
                 binary_curves=binary,
                 prefetch=prefetch,
                 session=session if streaming else None,
+                summary_preview=streaming and request.get("summaryPreview") is True,
             )
         send(result=result)
         return True

@@ -24,7 +24,7 @@ class RemotePeriodGrid:
     Cache signatures include the bound values of the fixed producers.
     """
 
-    def __init__(self, resident, template, fwd, mask, start, portfolio):
+    def __init__(self, resident, template, fwd, mask, start, portfolio, *, summary_preview=False):
         plan, config, prepared = template.plan, template.config, template.prepared
         self.period_plan = template
         self.resident = resident
@@ -32,13 +32,19 @@ class RemotePeriodGrid:
         split = split_plan(plan, prepared, config, metrics, portfolio, single=not plan.param_slots,
                            native_inputs=True, fixed_windows=True, allow_window_root=True, storage_dtype=torch.float64)
         data = SimpleNamespace(fwd_ret=fwd.contiguous(), tradable_mask=mask.contiguous())
-        day_block = min(512, len(fwd) - start)
+        days = len(fwd) - start
+        self.summary_preview = summary_preview and portfolio.mode in ("top_k", "long_short") and 2 <= days <= 4096
+        day_block = min(512, days)
         while True:
             resident.stats["periodProgramAttempts"] = resident.stats.get("periodProgramAttempts", 0) + 1
             program, slots, outputs = build_tiled_program(
                 resident, plan, prepared, split, config, data, start, portfolio,
                 optimize_scores=True, day_block=day_block,
             )
+            if self.summary_preview:
+                from ._remote_summary import append_summary
+
+                outputs = append_summary(program, outputs, days, portfolio)
             if resident.fits(program, PARAM_BATCH):
                 break
             if day_block <= DAY_BLOCK:
